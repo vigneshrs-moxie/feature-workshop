@@ -17,7 +17,7 @@ Your Orbit tickets (the Portal Feedback tickets assigned to you), in the order o
 - **Tabs:** `Mine` (open tickets assigned to you), `Auto` when Auto start is set up (tickets carrying your tag: `Next up`, `Auto is working on these`, `Too big for Auto`, `Couldn’t start`), then your saved views from Orbit.
 - **A row** shows severity, key and title, age, who is on it, and `Start` (or a link to the job already on that ticket). Click a row to open the ticket: its facts, description, links and timeline.
 - **`Start`** (`s`) opens New job with the ticket filled in. The Foreman reads the ticket first and writes a brief. **`Shift+S`** starts it as a stack, for a big ticket.
-- While the page is open Starbase checks Orbit every 3 minutes (every 15 otherwise).
+- While the page is open Starbase checks Orbit every 3 minutes (every 15 otherwise). While Auto start is on, it checks every minute, page open or not.
 
 ## Stacks
 

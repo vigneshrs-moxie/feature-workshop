@@ -105,3 +105,20 @@ test('places given by the runner win over the cards', () => {
   const counted = view({ cards: [card('a', on()), card('b', on())] });
   assert.deepEqual({ working: counted.working, unfinished: counted.unfinished }, { working: 2, unfinished: 2 });
 });
+
+test('a couldn\'t start ticket with a retry coming says when; not while Auto start is off, nor for one that had a job, nor before the starter has looked', () => {
+  const nextAt = '2026-11-12T10:10:00.000Z';
+  const items = [item(1), item(2)];
+  const failed = [{ key: 'ORBIT-1', reason: 'Orbit said no.', nextAt }, { key: 'ORBIT-2', reason: 'No.' }];
+  const q = view({ items, failed });
+  assert.deepEqual(q.tickets, [
+    { key: 'ORBIT-1', title: 'Ticket 1', group: 'failed', slug: null, reason: 'Orbit said no.', retryAt: nextAt },
+    { key: 'ORBIT-2', title: 'Ticket 2', group: 'failed', slug: null, reason: 'No.' },
+  ]);
+  const retries = (o) => view({ items, failed, ...o }).tickets.map((t) => t.retryAt ?? null);
+  assert.deepEqual(retries({ setting: { ...SETTING, on: false } }), [null, null]);
+  assert.deepEqual(retries({ setting: { ...SETTING, tag: '' } }), []);
+  assert.deepEqual(retries({ hadJobs: ['ORBIT-1'] }), [null, null]);
+  assert.deepEqual(retries({ hadJobs: null }), [null, null]);
+  assert.deepEqual(retries({ failed: [{ ...failed[0], nextAt: 'soon' }, failed[1]] }), [null, null]);
+});

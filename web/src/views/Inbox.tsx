@@ -14,7 +14,7 @@
 // bar, and says when to use one: New job on the same ticket, to run as a stack (views/Stack).
 //
 // While this page is open it holds /api/orbit/events, so the dashboard checks Orbit every 3 minutes
-// instead of every 15; the stream also brings each new list. Nothing here writes to Orbit.
+// instead of every 15 (every minute either way while Auto start is on); the stream also brings each new list. Nothing here writes to Orbit.
 //
 // On the hosted site (packet 2C, `hosted`) the same page reads the inbox the site keeps for you
 // (hosted/site/routes-orbit.js): the site's cron job reads Orbit every 3 minutes with your token,
@@ -44,7 +44,7 @@ import { useWorkshop, useWorkshopPick } from '../state/store';
 export type { InboxAnswer, InboxItem, InboxSuggestion, OrbitStatus } from '../api/types';
 import type { AutoQueue, AutoTicket, InboxAnswer, InboxItem, InboxStart, InboxSuggestion, Job, OrbitStatus } from '../api/types';
 import { BRAND } from '../app/brand';
-import { AUTO_MAX, AUTO_PAUSED, autoPausedLine, TOO_BIG } from '../home/autoTab';
+import { AUTO_MAX, AUTO_PAUSED, autoFullLine, autoPausedLine, retryWords, TOO_BIG } from '../home/autoTab';
 
 interface SavedView { id: string; name: string; isDefault: boolean }
 
@@ -254,7 +254,8 @@ export const autoStartLine = (tag: string, max: number = AUTO_MAX.default) => `A
 export const STARTS_BY_ITSELF = 'Starts by itself';
 /** Mine's mark on a ticket whose job Auto is working on (the queue's `working` group). */
 export const AUTO_WORKING = 'Auto is working on this';
-export const autoFailedLine = (reason: string) => `Couldn't start by itself: ${reason} Press Start to try.`;
+/** A failed start on its row: why, and when it is tried again by itself (retryWords), else that Start tries it. */
+export const autoFailedLine = (reason: string, retry: string | null = null) => `Couldn't start by itself: ${reason} ${retry ?? 'Press Start to try.'}`;
 
 /** Whether this row will start by itself: assigned, open, no job and nothing on its way, the tag on it, not tried before. */
 export const startsByItself = (i: InboxItem, auto: { on: boolean; tag: string } | null | undefined): boolean =>
@@ -499,12 +500,12 @@ export function InboxView({ openStream = defaultOpenStream, hosted }: { openStre
           {hosted?.notice && <p className="field-problem" role="alert">{hosted.notice}</p>}
           {tab === 'mine' && auto?.on && auto.tag.trim() && (
             <p className="muted inbox-auto-line" role="status">
-              {pausedWhy ? AUTO_PAUSED[pausedWhy] : autoStartLine(auto.tag.trim(), autoMax)}
+              {pausedWhy ? AUTO_PAUSED[pausedWhy] : autoFullLine(queue) ?? autoStartLine(auto.tag.trim(), autoMax)}
             </p>
           )}
           {tab === 'mine' && <p className="muted">{SCOPE_LINE}</p>}
           {notApplied && <p className="field-problem" role="alert">{NOT_APPLIED}</p>}
-          {onAuto && queue && <InboxAuto queue={queue} />}
+          {onAuto && queue && <InboxAuto queue={queue} now={now} />}
           {!onAuto && shown.state === 'ready' && !notApplied && (pick ? (
             <NextBar
               tone="stop"
@@ -616,7 +617,7 @@ function ReadLine({ status, now, hosted = false }: { status: OrbitStatus; now: D
   const read = status.lastPoll ? `Read ${relativeTime(status.lastPoll, now)}${/^\d+[mhd]$/.test(relativeTime(status.lastPoll, now)) ? ' ago' : ''}` : 'Not read yet';
   return (
     <span className="muted page-note inbox-read" title={status.lastPoll ? fullTime(status.lastPoll) : undefined}>
-      {read} · {hosted ? `checked every ${minutes(status.everyMs)} minutes, and every minute while this page is open` : `checked every ${minutes(status.everyMs)} minutes while this page is open`}
+      {read} · {hosted ? `checked every ${minutes(status.everyMs)} minutes, and every minute while this page is open` : minutes(status.everyMs) <= 1 ? 'checked every minute' : `checked every ${minutes(status.everyMs)} minutes while this page is open`}
       {status.waitingMs > 0 && <> · Orbit asked to wait, next check in about {Math.max(1, minutes(status.waitingMs))} minutes</>}
     </span>
   );
@@ -711,15 +712,17 @@ const autoTicketsShown = (queue: AutoQueue) => (queue.tickets ?? []).filter((t) 
 
 /**
  * The Inbox's Auto tab: the queue's tickets as the server grouped them, in Inbox order, with why Auto
- * is paused at the top as on Jobs. A working or too-big ticket links to its job; too big and
- * couldn't start say why. The same simple list on a phone.
+ * is paused at the top as on Jobs, or that it is full. A working or too-big ticket links to its job; too big and
+ * couldn't start say why, and couldn't start when it is tried again. The same simple list on a phone.
  */
-function InboxAuto({ queue }: { queue: AutoQueue }) {
+function InboxAuto({ queue, now }: { queue: AutoQueue; now: Date }) {
   const tickets = autoTicketsShown(queue);
   const paused = autoPausedLine(queue.paused);
+  const full = paused ? null : autoFullLine(queue);
   return (
     <div className="sb-inbox-auto">
       {paused && <p className="sb-auto-paused" role="status"><Icon name="pause" size={16} />{paused}</p>}
+      {full && <p className="muted" role="status">{full}</p>}
       {!tickets.length && <p className="muted">{AUTO_NONE}</p>}
       {AUTO_TICKET_GROUPS.map((g) => {
         const rows = tickets.filter((t) => t.group === g.id);
@@ -735,15 +738,17 @@ function InboxAuto({ queue }: { queue: AutoQueue }) {
             </div>
             <ul className="sb-inbox-auto-rows">
               {/* A ticket the server sends twice (one per job) still gets its own key. */}
-              {rows.map((t, i) => (
-                <li key={`${t.key}:${i}`} className="sb-inbox-auto-row" data-ticket={t.key}>
+              {rows.map((t, i) => {
+                const retry = g.id === 'failed' ? retryWords(t.retryAt, now) : null;
+                return <li key={`${t.key}:${i}`} className="sb-inbox-auto-row" data-ticket={t.key}>
                   <span className="num ticket-key">{t.key}</span>
                   {linked && t.slug
                     ? <a className="ticket-title" href={jobHref(t.slug)} title={`Open the job on ${t.key}.`}>{t.title}</a>
                     : <span className="ticket-title">{t.title}</span>}
                   {why && t.reason && <span className="sb-inbox-auto-reason">{t.reason}</span>}
-                </li>
-              ))}
+                  {retry && <span className="sb-inbox-auto-reason">{retry}</span>}
+                </li>;
+              })}
             </ul>
           </section>
         );
@@ -812,7 +817,7 @@ function TicketTable({ items, caption, jobs, pick, suggested, showQueue, now, pe
                   {suggested.has(i.key) && <span className="muted ticket-reason">{suggested.get(i.key)}</span>}
                   {i.job && <span className="muted ticket-job">You are already on this: <a href={jobHref(i.job.slug)} title="Open the job on this ticket.">{i.job.title}</a></span>}
                   {!i.job && i.start?.state === 'failed' && <StartProblem start={i.start} />}
-                  {!i.job && i.autoStartFailed && <span className="inbox-start-problem"><Icon name="warn" size={14} />{autoFailedLine(i.autoStartFailed)}</span>}
+                  {!i.job && i.autoStartFailed && <span className="inbox-start-problem"><Icon name="warn" size={14} />{autoFailedLine(i.autoStartFailed, retryWords(i.autoStartRetryAt, now))}</span>}
                 </th>
                 <td className="cell-age num" title={i.createdAt ? `Opened ${fullTime(i.createdAt)}` : undefined}>{relativeTime(i.createdAt, now) || '—'}</td>
                 <td className="cell-who"><WhoIsOn who={i.assignee} /></td>

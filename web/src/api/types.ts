@@ -75,6 +75,8 @@ export interface AutoTicket {
   slug: string | null;
   /** Why it was set aside or could not start, else null. */
   reason: string | null;
+  /** It could not start, and is tried again by itself: when (may be past: as soon as it can); missing: it is not. */
+  retryAt?: string;
 }
 
 /** The Auto queue (dashboard/lib/auto-queue.js): the snapshot's and the board record's autoQueue. */
@@ -2031,8 +2033,10 @@ export interface InboxItem {
   tags?: string[];
   /** The site: Orbit sent this row's tags, so an empty list means none rather than not shown. */
   tagsKnown?: boolean;
-  /** The laptop: why Auto start could not start this ticket (it is not tried again until Start is pressed). */
+  /** The laptop: why Auto start could not start this ticket. */
   autoStartFailed?: string | null;
+  /** The laptop: when that start is tried again by itself; missing: not until Start is pressed. */
+  autoStartRetryAt?: string;
 }
 
 /**

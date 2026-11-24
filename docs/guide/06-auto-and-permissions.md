@@ -85,7 +85,10 @@ Every risky call and every refusal is listed on the job (`What Auto decided`), w
 
 - `Start a job by itself for tickets with this tag`: tickets assigned to you that carry the Orbit tag you name start as Auto jobs, in Inbox order.
 - `Up to [5] jobs at a time` (1 to 10).
-- Nothing new starts while the Claude limit warning shows.
+- While it is on, Starbase reads the Inbox every minute, so a tagged ticket starts soon after it arrives.
+- Nothing new starts while every place is taken (the Inbox says `5 of 5 working`), while the Claude limit warning shows, or while Orbit can't be reached.
+- A start that fails before a job was made is tried again after ten minutes, twice. After that it stays under `Couldn’t start` until you press Start.
+- While an Auto job works, an open Mac doesn't go to sleep by itself. Closing the lid still puts it to sleep.
 - A ticket the Foreman's first brief calls big enough for a stack is set aside as `Too big for Auto`.
 
 Auto jobs sit on Jobs' `Auto` tab and the Inbox's `Auto` tab. Notifications for Auto jobs are only `Ready for you to try`, `Needs you` and `Too big for Auto`.

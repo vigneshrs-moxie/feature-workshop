@@ -9,7 +9,8 @@
 //   the client    orbitClient: the four v1 GETs, paging, 401 and 429
 //   scrub         scrub / scrubDeep: hides tokens and keys (orbfb_, ghp_, sk-ant-, .env secrets)
 //                 in every record that leaves: the /api/orbit answers and each audit line
-//   the inbox     OrbitInbox: polls what's assigned to you, every 3 minutes
+//   the inbox     OrbitInbox: polls what's assigned to you, every minute while Auto start is on
+//                 (a tagged ticket starts soon after it arrives), else every 3 minutes
 //                 while a browser has the Inbox open, every 15 otherwise; keeps the last list
 //
 // Paths, the store, fetch and the clock are injectable, so tests never touch ~/.claude, the
@@ -371,6 +372,7 @@ export const INBOX_QUERIES = [
 export function assigneeApplied(result) {
   return !(Array.isArray(result?.ignored) && result.ignored.includes('assignee'));
 }
+export const AUTO_EVERY_MS = 60_000; // Auto start is on, whether or not a browser looks
 export const OPEN_EVERY_MS = 3 * 60_000; // a browser has the Inbox open
 export const IDLE_EVERY_MS = 15 * 60_000; // nobody is looking
 const VIEW_LIST_MS = 60_000; // a saved view's tickets, fetched when its tab opens
@@ -431,6 +433,8 @@ export function sortItems(items) {
  *   start() / stop()   poll now (when due) and on the cadence, or not at all
  *   watch()            a browser opened the Inbox: the cadence is OPEN_EVERY_MS until the
  *                      returned function is called (IDLE_EVERY_MS once nobody watches)
+ *   setAutoWatch(on)   Auto start is on: the cadence is AUTO_EVERY_MS, whoever watches (the setting's, so
+ *                      reset() keeps it). Orbit's own wait (a 429's Retry-After) still comes first
  *   refresh()          poll now (always a whole read); while one runs, callers share it (one request in flight)
  *   reset()            forget everything (the token was cleared or replaced)
  * The last list is kept with its time, so the Inbox still shows it while Orbit is out of reach.
@@ -440,6 +444,7 @@ export class OrbitInbox extends EventEmitter {
     super();
     Object.assign(this, { client, orbitUrl, now, setTimer, clearTimer, queries });
     this.watchers = 0;
+    this.autoWatch = false;
     this.running = false;
     this.timer = null;
     this.busy = null;
@@ -458,7 +463,13 @@ export class OrbitInbox extends EventEmitter {
     this.savedViews = null; // { at, views }
   }
 
-  everyMs() { return this.watchers > 0 ? OPEN_EVERY_MS : IDLE_EVERY_MS; }
+  everyMs() { return this.autoWatch ? AUTO_EVERY_MS : this.watchers > 0 ? OPEN_EVERY_MS : IDLE_EVERY_MS; }
+
+  setAutoWatch(on) {
+    if (this.autoWatch === (on === true)) return;
+    this.autoWatch = on === true;
+    this.#schedule();
+  }
 
   view() {
     const url = this.orbitUrl();

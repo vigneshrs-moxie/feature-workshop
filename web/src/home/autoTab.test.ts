@@ -2,7 +2,7 @@
 // the risky calls and the Working heading in words, and the paused line.
 import { describe, expect, it } from 'vitest';
 import { job } from '../state/test-fixtures';
-import { AUTO_PAUSED, AUTO_PAUSED_LINE, autoGroups, autoPausedLine, inAuto, riskyWords, workingHeading } from './autoTab';
+import { AUTO_PAUSED, AUTO_PAUSED_LINE, autoFullLine, autoGroups, autoPausedLine, inAuto, retryWords, riskyWords, workingHeading } from './autoTab';
 
 describe('Jobs: the Auto tab, in words', () => {
   it('inAuto and autoGroups follow the server\'s group', () => {
@@ -55,5 +55,25 @@ describe('Jobs: the Auto tab, in words', () => {
     expect(autoPausedLine('memory')).toBe(AUTO_PAUSED.memory);
     expect(autoPausedLine(null)).toBeNull();
     expect(autoPausedLine(undefined)).toBeNull();
+  });
+
+  it('the full line: every place taken, or ten unfinished; none while a place is free, Auto start is off, or it is not known', () => {
+    const q = { on: true, tag: 'auto', max: 5, working: 5, unfinished: 5, ceiling: 10, paused: null, testing: null, tickets: [] };
+    expect(autoFullLine(q)).toBe('Auto start is full: 5 of 5 working. The next ticket starts when one finishes or stops.');
+    expect(autoFullLine({ ...q, working: 6 })).toBe('Auto start is full: 6 of 5 working. The next ticket starts when one finishes or stops.');
+    expect(autoFullLine({ ...q, working: 2, unfinished: 10 })).toBe('Auto start is full: 10 Auto jobs are unfinished, the most there can be. The next ticket starts when one is finished.');
+    expect(autoFullLine({ ...q, working: 4 })).toBeNull();
+    expect(autoFullLine({ ...q, on: false })).toBeNull();
+    expect(autoFullLine(null)).toBeNull();
+    expect(autoFullLine(undefined)).toBeNull();
+    expect(autoFullLine({ on: true } as never)).toBeNull();
+  });
+
+  it('retryWords: when a failed start is tried again', () => {
+    const now = new Date(2026, 10, 24, 14, 30);
+    expect(retryWords(new Date(2026, 10, 24, 14, 40).toISOString(), now)).toBe('Trying again at 2:40 PM.');
+    expect(retryWords(new Date(2026, 10, 24, 14, 30).toISOString(), now)).toBe('Trying again as soon as it can.');
+    expect(retryWords(new Date(2026, 10, 24, 14, 10).toISOString(), now)).toBe('Trying again as soon as it can.');
+    for (const none of [null, undefined, '', 'soon']) expect(retryWords(none, now)).toBeNull();
   });
 });
