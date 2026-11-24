@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-import { allBut, HIDDEN_ENV, insidePrefix, lockedEnv, lockFor, makeLockTemp } from '../lib/auto-lock.js';
+import { allBut, HIDDEN_ENV, insidePrefix, lineOf, lockedEnv, lockFor, makeLockTemp, seedScratch } from '../lib/auto-lock.js';
 import { SECRET_DIRS } from '../lib/auto-rules.js';
 import { SIGN_IN_NAMES } from '../lib/approver.js';
 import { git, places } from './helpers/lock-places.js';
@@ -83,7 +83,7 @@ test('and what a commit, a rebase and the work itself write is not denied', only
   const record = `${g}/worktrees/${path.basename(j.worktree)}`;
   const list = lockFor(p.lockPlaces(j)).filesystem.denyWrite;
   for (const x of [
-    `${j.worktree}/app/src/a.ts`, `${j.worktree}/.gitignore`, `${j.worktree}/.github/workflows/ci.yml`, `${j.worktree}/node_modules/x/.gitkeep`, `${j.worktree}/.env.example`, `${j.worktree}/refs/heads/main`, `${j.worktree}/logs/x`,
+    `${j.worktree}/app/src/a.ts`, `${j.worktree}/.gitignore`, `${j.worktree}/.github/workflows/ci.yml`, `${j.worktree}/node_modules/x/.gitkeep`, `${j.worktree}/.env.example`, `${j.worktree}/refs/heads/main`, `${j.worktree}/logs/x`, `${temp}/scratch/origin.git/config`, `${temp}/scratch/origin.git/HEAD`, `${j.worktree}/fixtures/x.git/refs/heads/main`,
     `${j.featureDir}/status.json`, `${j.featureDir}/plan.md`,
     ...['HEAD', 'HEAD.lock', 'index', 'index.lock', 'COMMIT_EDITMSG', 'ORIG_HEAD', 'MERGE_HEAD', 'REBASE_HEAD', 'rebase-merge/done', 'logs/HEAD', 'AUTO_MERGE', 'refs/rewritten/x', 'refs/bisect/bad'].map((n) => `${record}/${n}`),
     ...['objects/ab', 'objects/ab/cdef', 'objects/ab/tmp_obj_x', `refs/heads/${j.branch}`, `refs/heads/${j.branch}.lock`, `logs/refs/heads/${j.branch}`, 'packed-refs.lock', 'refs/heads/feature', 'refs/heads', 'refs', 'logs/refs/heads/feature', 'worktrees', 'objects'].map((n) => `${g}/${n}`),
@@ -98,11 +98,11 @@ test('reading: the home folder is closed but for what a job needs', only, () => 
   const nodeBin = path.join(p.home, '.nvm', 'versions', 'node', 'v1', 'bin');
   const lock = lockFor(p.lockPlaces(j, { searchPath: `${nodeBin}:${p.home}/.ssh:${p.home}:/usr/bin:${p.home}/.claude/projects/other:relative`, execPath: path.join(nodeBin, 'node') }));
   const f = lock.filesystem;
-  assert.deepEqual(f.denyRead, [p.home, '/Users', '/Volumes', '/private/tmp', '/opt/homebrew/var', '/usr/local/var', '/Library/PostgreSQL', `${p.home}/.config/git/credentials`]);
+  assert.deepEqual(f.denyRead, [p.home, '/Users', '/Volumes', '/private/tmp', '/private/var/folders', '/private/var/tmp', '/opt/homebrew/var', '/usr/local/var', '/Library/PostgreSQL', `${p.home}/.config/git/credentials`]);
   for (const x of [
     ...SECRET_DIRS.map((n) => `${p.home}/${n}/x`), `${p.home}/.netrc`, `${p.home}/.npmrc`, `${p.home}/.claude.json`, `${p.home}/.zshrc`, `${p.home}/.psql_history`, `${p.home}/.pgpass`, `${p.home}/.viminfo`, `${p.home}/Documents/x`, `${p.home}/Library/Application Support/com.vercel.cli/auth.json`, `${p.home}/Library/Cookies/x`,
     p.stateDir, `${p.home}/.claude/settings.json`, `${p.home}/.claude/projects/other/x`, `${p.home}/.claude/history.jsonl`, p.jobs[1].featureDir, p.jobs[1].worktree, `${p.main}/.env`, `${p.main}/a.txt`, `${p.home}/Projects`, `${p.home}/.config/git/credentials`, `${p.home}/.config/gh/hosts.yml`,
-    `${p.home}/Projects/workflow/README.md`, '/Users/someone/x', '/Volumes/disk/x', `/private/tmp/claude-${uid}/x`, '/opt/homebrew/var/postgresql@17/base',
+    `${p.home}/Projects/workflow/README.md`, '/Users/someone/x', '/Volumes/disk/x', `/private/tmp/claude-${uid}/x`, `${fs.realpathSync(os.tmpdir())}/other-program/x`, '/private/var/tmp/x', '/opt/homebrew/var/postgresql@17/base',
   ]) assert.ok(!readable(f, x), `${x.replace(p.top, '')} is closed`);
   for (const x of [
     `${j.worktree}/.env.example`, `${j.featureDir}/plan.md`, `${p.gitCommonDir}/config`, `${p.gitCommonDir}/packed-refs`, `${p.home}/.gitconfig`, `${p.home}/.config/git/ignore`, `${temp}/out.txt`, `${temp}/claude-${uid}/x`, `${nodeBin}/node`, `${p.home}/.nvm/versions/node/v1/lib/node_modules/npm/x.js`,
@@ -121,7 +121,7 @@ test('the lists stay short: in the prompt of every session, however many checkou
     return text.split(p.home).join('/Users/someone').split(p.home.replace(/[^A-Za-z0-9]/g, '-')).join('-Users-someone').length; // as long as a real home folder's name
   };
   const alone = size({});
-  assert.ok(alone < 6800, String(alone));
+  assert.ok(alone < 7000, String(alone));
   const others = Array.from({ length: 60 }, (_, i) => path.join(p.home, 'Projects', `orbit-${i}-some-other-work`));
   assert.equal(size({ otherCheckouts: others, otherJobs: Array.from({ length: 60 }, (_, i) => p.make('home', '.claude', 'feature-work', `other-${i}`)), secretPaths: [path.join(p.home, 'keys')] }), alone);
 });
@@ -129,11 +129,13 @@ test('the lists stay short: in the prompt of every session, however many checkou
 test('another checkout, another job or a secret that is elsewhere, or inside an open folder, is closed by name', only, () => {
   const p = places();
   const j = p.jobs[0];
-  const away = p.make('elsewhere');
+  const away = fs.mkdtempSync('/private/tmp/sb-test-');
+  const away2 = '/opt/starbase-test/elsewhere';
   const inMine = path.join(j.worktree, 'vendor');
   fs.mkdirSync(inMine);
-  const f = lockFor(p.lockPlaces(j, { otherCheckouts: [away], secretPaths: [inMine, path.join(p.home, 'Documents')] })).filesystem;
-  assert.ok(f.denyRead.includes(away) && f.denyRead.includes(inMine) && f.denyWrite.includes(inMine));
+  const f = lockFor(p.lockPlaces(j, { otherCheckouts: [away, away2], secretPaths: [inMine, path.join(p.home, 'Documents')] })).filesystem;
+  assert.ok(!f.denyRead.includes(away), 'closed already');
+  assert.ok(f.denyRead.includes(away2) && f.denyRead.includes(inMine) && f.denyWrite.includes(inMine));
   assert.ok(!f.denyRead.includes(path.join(p.home, 'Documents')), 'closed already');
 });
 
@@ -293,8 +295,70 @@ test('its Bash commands don\'t see the sign-in either', only, () => {
 
 test('what goes in front of a locked command: its caches in the scratch folder, and the command\'s own exit code', only, () => {
   const prefix = insidePrefix({ temp: '/private/tmp/sb-it\'s' });
-  const out = spawnSync('/bin/sh', ['-c', `${prefix}printf '%s\\n' "$npm_config_cache" "$XDG_CACHE_HOME"; git config gc.auto; git config maintenance.auto; exit 3`], { encoding: 'utf8', cwd: os.tmpdir() });
-  assert.equal(out.stdout, '/private/tmp/sb-it\'s/scratch/npm\n/private/tmp/sb-it\'s/scratch/cache\n0\nfalse\n');
+  const out = spawnSync('/bin/sh', ['-c', `${prefix}printf '%s\\n' "$npm_config_cache" "$XDG_CACHE_HOME"; git config gc.auto; git config maintenance.auto; echo "$HUSKY"; exit 3`], { encoding: 'utf8', cwd: os.tmpdir() });
+  assert.equal(out.stdout, '/private/tmp/sb-it\'s/scratch/npm\n/private/tmp/sb-it\'s/scratch/cache\n0\nfalse\n0\n');
   assert.equal(out.status, 3);
   for (const bad of [undefined, '', 'rel', '/a\nb']) assert.throws(() => insidePrefix({ temp: bad }), /./);
+});
+
+// ---------- the scratch folder's first content ----------
+
+test('Prisma\'s engines are copied into the job\'s own cache once, and never through a link', only, () => {
+  const p = places();
+  const engines = path.join(p.home, '.cache', 'prisma', 'master', 'abc');
+  fs.mkdirSync(engines, { recursive: true });
+  fs.writeFileSync(path.join(engines, 'schema-engine'), 'engine', { mode: 0o755 });
+  const fresh = (i) => makeLockTemp({ featureDir: p.make('home', '.claude', 'feature-work', `seed-${i}`) });
+  const at = (temp) => path.join(temp, 'scratch', 'cache', 'prisma');
+  const a = fresh(1);
+  assert.equal(seedScratch({ home: p.home, temp: a }), true);
+  assert.equal(fs.readFileSync(path.join(at(a), 'master', 'abc', 'schema-engine'), 'utf8'), 'engine');
+  assert.ok(fs.lstatSync(path.join(at(a), 'master', 'abc', 'schema-engine')).mode & 0o100);
+  fs.writeFileSync(path.join(at(a), 'mine'), 'x');
+  assert.equal(seedScratch({ home: p.home, temp: a }), false, 'there already: left as it is');
+  assert.ok(fs.existsSync(path.join(at(a), 'mine')) && !fs.existsSync(path.join(at(a), 'prisma')));
+  // Links on the way or at the end: nothing is copied, and nothing lands where they point.
+  const target = p.make('target');
+  const b = fresh(2);
+  fs.mkdirSync(path.join(b, 'scratch', 'cache'));
+  fs.symlinkSync(target, at(b));
+  assert.equal(seedScratch({ home: p.home, temp: b }), false);
+  const c = fresh(3);
+  fs.symlinkSync(target, path.join(c, 'scratch', 'cache'));
+  assert.equal(seedScratch({ home: p.home, temp: c }), false);
+  const d = fresh(4);
+  fs.renameSync(path.join(d, 'scratch'), path.join(d, 'was'));
+  fs.symlinkSync(target, path.join(d, 'scratch'));
+  assert.equal(seedScratch({ home: p.home, temp: d }), false);
+  const e = fresh(5);
+  fs.mkdirSync(path.join(e, 'scratch', 'cache'));
+  fs.symlinkSync(path.join(p.top, 'nowhere'), at(e));
+  assert.equal(seedScratch({ home: p.home, temp: e }), false, 'a link that goes nowhere');
+  assert.deepEqual(fs.readdirSync(target), []);
+  assert.equal(fs.existsSync(path.join(p.top, 'nowhere')), false);
+  // Nothing to copy, or a link there: nothing, and no failure.
+  assert.equal(seedScratch({ home: p.make('bare-home'), temp: fresh(6) }), false);
+  const linked = p.make('linked-home', '.cache');
+  fs.symlinkSync(path.join(p.home, '.ssh'), path.join(linked, 'prisma'));
+  const f = fresh(7);
+  assert.equal(seedScratch({ home: path.dirname(linked), temp: f }), false);
+  assert.equal(fs.existsSync(at(f)), false);
+  for (const bad of [undefined, 'rel', path.join(p.top, 'nowhere-at-all')]) assert.equal(seedScratch({ home: p.home, temp: bad }), false);
+});
+
+test('one line of a file is read without waiting: a pipe, a folder, a link, a second name and a long file give none', only, () => {
+  const p = places();
+  const f = (n) => path.join(p.top, n);
+  fs.writeFileSync(f('one'), 'a line\n');
+  assert.equal(lineOf(f('one')), 'a line');
+  spawnSync('/usr/bin/mkfifo', [f('pipe')]);
+  fs.symlinkSync(f('one'), f('link'));
+  fs.writeFileSync(f('two'), 'a\nb\n');
+  fs.writeFileSync(f('long'), 'x'.repeat(5000));
+  fs.writeFileSync(f('named'), 'a line\n');
+  fs.linkSync(f('named'), f('again'));
+  for (const n of ['link', 'two', 'long', 'named', 'home', 'nowhere']) assert.equal(lineOf(f(n)), null, n);
+  // In a process of its own: a reading that waits would stop this one for good.
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { lineOf } from ${JSON.stringify(new URL('../lib/auto-lock.js', import.meta.url).href)}; console.log(lineOf(${JSON.stringify(f('pipe'))}));`], { encoding: 'utf8', timeout: 20_000 });
+  assert.equal(r.stdout, 'null\n');
 });

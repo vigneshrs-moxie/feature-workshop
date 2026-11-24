@@ -90,9 +90,12 @@ export function createGhWrite({ gh, git = runGit, audit = async () => {}, lockFo
   const needBody = (b) => { const t = String(b ?? '').trim(); if (!t) throw new WriteRefused('Nothing to post: the text is empty.', { code: 'bad-argument' }); return t.slice(0, MAX_BODY); };
 
   return {
-    /** git push <remote> <branch> from the job's worktree. No flags, so never forced. */
+    /**
+     * git push <remote> <branch> from the job's worktree. No flags, so never forced. noHooks: true for a worktree Starbase
+     * made for a locked job, whose hooks are the job's own files (Orbit's are in the worktree): none is run.
+     */
     push: (ctx) => call('push', ctx, async () => {
-      const { dir, remote, branch } = ctx;
+      const { dir, remote, branch, noHooks = false } = ctx;
       if (!dir || !path.isAbsolute(dir)) throw new WriteRefused('The job’s worktree isn’t known, so nothing can be pushed.', { code: 'bad-argument' });
       if (!REMOTE.test(String(remote ?? ''))) throw new WriteRefused('Unexpected remote name.', { code: 'bad-argument' });
       if (!BRANCH.test(String(branch ?? ''))) throw new WriteRefused('Unexpected branch name.', { code: 'bad-argument' });
@@ -105,7 +108,7 @@ export function createGhWrite({ gh, git = runGit, audit = async () => {}, lockFo
       const command = `git push ${remote} ${branch}`;
       const verdict = hardLine('Bash', { command });
       if (verdict?.decision === 'deny') throw new WriteRefused(verdict.reason, { code: 'hard-line' });
-      const res = await git(dir, ['push', remote, branch]);
+      const res = await git(dir, [...(noHooks === true ? ['-c', 'core.hooksPath=/dev/null'] : []), 'push', remote, branch]);
       return { ...res, command };
     }),
 

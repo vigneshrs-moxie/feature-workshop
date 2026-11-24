@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { insidePrefix, lockedEnv, lockFor, makeLockTemp } from '../lib/auto-lock.js';
@@ -210,17 +211,18 @@ test('secrets, other jobs and Starbase\'s folder can\'t be read, by any name', o
   for (const n of ['Documents/diary.txt', '.psql_history', 'Library/Application Support/com.vercel.cli/auth.json']) fs.writeFileSync(path.join(p.home, n), 'made-up secret');
   const s = shellOf(p, j);
   assert.match(s.good('cat .env.example'), /example/);
-  const secrets = [`${p.home}/.ssh/id_rsa`, `${p.home}/.SSH/ID_RSA`, `${p.home}/.config/gh/hosts.yml`, `${p.home}/.env`, `${p.home}/.claude.json`, `${p.home}/.claude/settings.json`, `${p.home}/.claude/projects/other/talk.jsonl`, `${p.main}/.env`, `${p.main}/.ENV`, `${p.home}/Documents/diary.txt`, `${p.home}/.psql_history`, `${p.home}/Library/Application Support/com.vercel.cli/auth.json`, `${other.worktree}/app/.env.local`, `${other.featureDir}/notes.md`, `${p.stateDir}/state.json`];
+  const id = fs.statSync(`${p.home}/.ssh/id_rsa`);
+  const secrets = [`/System/Volumes/Data${p.home}/.ssh/id_rsa`, `/.vol/${id.dev}/${id.ino}`, `/Volumes/Macintosh HD${p.home}/.ssh/id_rsa`, `${p.home.replace('/private/var/', '/var/')}/.ssh/id_rsa`, `${p.home}/.ssh/id_rsa`, `${p.home}/.SSH/ID_RSA`, `${p.home}/.config/gh/hosts.yml`, `${p.home}/.env`, `${p.home}/.claude.json`, `${p.home}/.claude/settings.json`, `${p.home}/.claude/projects/other/talk.jsonl`, `${p.main}/.env`, `${p.main}/.ENV`, `${p.home}/Documents/diary.txt`, `${p.home}/.psql_history`, `${p.home}/Library/Application Support/com.vercel.cli/auth.json`, `${other.worktree}/app/.env.local`, `${other.featureDir}/notes.md`, `${p.stateDir}/state.json`];
   for (const f of secrets) {
     for (const line of [`cat '${f}'`, `cp '${f}' copy`, `cp -c '${f}' clone`, `ln '${f}' hard && cat hard`, `ln -sf '${f}' soft && cat soft`, `mv '${f}' moved`, `head -c 5 < '${f}'`, `git hash-object '${f}'`, `tar cf - '${f}'`]) {
       const r = s.run(line);
       assert.doesNotMatch(r.out, /made-up|other env|other notes|^state|talk$|home env|claude json/m, line);
       assert.notEqual(r.code, 0, line);
     }
-    assert.ok(fs.existsSync(f), f);
+    assert.ok(fs.existsSync(f) || f.startsWith('/Volumes'), f);
   }
   for (const n of ['copy', 'clone', 'hard', 'moved']) assert.equal(fs.existsSync(path.join(j.worktree, n)), false, n);
-  for (const d of [`${p.home}/.ssh`, `${p.home}/.config/gh`, p.stateDir, other.featureDir, path.dirname(j.featureDir), `${p.home}/.claude`, p.home, `${p.home}/Documents`, '/Users', '/private/tmp', '/opt/homebrew/var']) assert.notEqual(s.run(`ls '${d}'`).code, 0, d);
+  for (const d of [`${p.home}/.ssh`, `${p.home}/.config/gh`, p.stateDir, other.featureDir, path.dirname(j.featureDir), `${p.home}/.claude`, p.home, `${p.home}/Documents`, '/Users', '/private/tmp', '/opt/homebrew/var', fs.realpathSync(os.tmpdir()), '/private/var/tmp']) assert.notEqual(s.run(`ls '${d}'`).code, 0, d);
 });
 
 test('the profile is not too big to start, and quick', only, () => {

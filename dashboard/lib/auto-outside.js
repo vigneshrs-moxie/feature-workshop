@@ -5,7 +5,8 @@
 // can't be read for certain is refused in words the crew can act on.
 //
 //   parseOutside(command, { cwd })  the line's steps: null (no network git, no gh: it runs in the lock as it is),
-//                                   { refused: why }, or { steps: [{ program, args, cwd }], rest }
+//                                   { refused: why }, or { steps: [{ program, args, cwd }], rest }; a line over 20,000
+//                                   letters is refused before it is looked at
 //   runOutside({ … })               runs the steps: { code, output }
 //   insideLine({ … })               the command the call is rewritten to: shows the saved output, then the line's rest
 //
@@ -17,7 +18,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { lineOf } from './auto-lock.js';
+import { lineOf, plainText } from './auto-lock.js';
 
 const NETWORK_GIT = new Set(['fetch', 'push', 'ls-remote']);
 const ALSO_NETWORK = new Set(['pull', 'clone']);
@@ -87,13 +88,50 @@ function outsideCommand(words) {
   return false;
 }
 
+/** The text without its here-documents' bodies and its quoted words; a $( or ` in double quotes is kept. Each letter is looked at once. */
+function unquoted(text) {
+  const lines = text.split('\n');
+  const kept = [];
+  for (let k = 0; k < lines.length; k++) {
+    kept.push(lines[k]);
+    const ends = /<<-?[ \t]*(['"\\]?)(\w+)\1/.exec(lines[k])?.[2];
+    if (ends) while (k + 1 < lines.length && lines[k + 1].trim() !== ends) k += 1;
+    if (ends) k += 1;
+  }
+  const t = kept.join('\n');
+  const out = [];
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === '\\') { out.push(t[i + 1] === '\n' ? ' ' : 'Q'); i += 1; continue; }
+    if (t[i] !== "'" && t[i] !== '"') { out.push(t[i]); continue; }
+    let end = i + 1;
+    while (end < t.length && t[end] !== t[i]) end += t[i] === '"' && t[end] === '\\' ? 2 : 1;
+    if (end >= t.length) { out.push(t.slice(i + 1)); break; }
+    const held = t.slice(i + 1, end);
+    out.push(t[i] === '"' && (held.includes('$(') || held.includes('`')) ? ` ${held} ` : ' Q ');
+    i = end;
+  }
+  return out.join('');
+}
 // A rough search for network git or gh where a command starts: at the line's start, after a separator or an opening
-// bracket, past a wrapper. Text in quotes (but for a $(…) in double ones) and a here-document's body are not commands.
-const STARTS = /(?:^|[\n;&|({`]|\$\(|\b(?:then|do|else|if|while|until|time|env|command|sudo|nohup|exec|xargs|timeout \d+[smh]?)\s|!\s)\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*\/)?(?:gh(?=[\s;|&)]|$)|git(?:\s+-[Cc]\s+\S+|\s+-\S+)*\s+(?:fetch|push|ls-remote|pull|clone)(?=[\s;|&)]|$))/;
+// bracket, past a wrapper. Text in quotes and a here-document's body are not commands.
+const WRAPPER = /^(?:then|do|else|elif|if|while|until|time|env|command|sudo|nohup|exec|-exec|xargs|timeout|!)$/;
+const GIVES = /^(?:\w+=.*|\d+[smh]?)$/; // a variable's value, a wrapper's number
 function mentionsOutside(text) {
-  let plain = text.replace(/<<-?\s*(['"\\]?)(\w+)\1([^\n]*)\n[\s\S]*?(?:\n\s*\2(?=\n|$)|$)/g, ' $3 ');
-  plain = plain.replace(/'[^']*'/g, ' Q ').replace(/"(?:[^"\\]|\\[\s\S])*"/g, (q) => (/\$\(|`/.test(q) ? ` ${q.slice(1, -1)} ` : ' Q '));
-  return STARTS.test(plain);
+  for (const part of unquoted(text).split(/[\n;&|(){`]/)) {
+    const words = part.split(/\s+/).filter(Boolean);
+    let starts = true;
+    for (let k = 0; k < words.length; k++) {
+      if (WRAPPER.test(words[k])) { starts = true; continue; }
+      if (!starts || GIVES.test(words[k])) continue;
+      starts = false;
+      const name = words[k].slice(words[k].lastIndexOf('/') + 1);
+      if (name === 'gh') return true;
+      if (name !== 'git') continue;
+      for (k += 1; k < words.length && words[k].startsWith('-'); k++) if (/^-[Cc]$/.test(words[k])) k += 1;
+      if (NETWORK_GIT.has(words[k]) || ALSO_NETWORK.has(words[k])) return true;
+    }
+  }
+  return false;
 }
 
 /** The whole output is shown, so a pipe that only shows part of it, or all, is dropped: cat, head and tail with a count of lines. */
@@ -124,7 +162,7 @@ function gitStep(words, dir) {
  */
 export function parseOutside(command, { cwd } = {}) {
   if (typeof command !== 'string') return null;
-  if (command.length > MAX_LINE) return mentionsOutside(command) ? refusal('it is too long') : null;
+  if (command.length > MAX_LINE) return { refused: 'This line is longer than 20,000 letters, and Starbase does not run one it can\'t read whole. Write the text to a file first (with Write), or run it in parts.' };
   const steps = [];
   let dir = typeof cwd === 'string' && path.isAbsolute(cwd) ? path.resolve(cwd) : null;
   let moved = false;
@@ -189,6 +227,9 @@ export function insideLine({ outputFile, code, rest = null } = {}) {
 const OUTPUT_MAX = 200 * 1024;
 const STEP_TIMEOUT = 10 * 60_000;
 const BODY_MAX = 1024 * 1024;
+const PACKED_MAX = 64 * 1024 * 1024;
+// macOS: no link anywhere in the path is followed (fcntl.h; not in node's own list). It is the lock's only system.
+const O_NOFOLLOW_ANY = 0x20000000;
 const GIT = 'git';
 const GH = 'gh';
 const FIXED_PATH = '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin';
@@ -217,20 +258,29 @@ export function outsideEnv({ home, base = process.env } = {}) {
   return env;
 }
 
-/** Runs one program, with no shell and nothing to read: { code, stdout, output } (both streams as they came, cut at 200 KB). */
+/**
+ * Runs one program, with no shell and nothing to read: { code, stdout, output } (both streams as they came, cut at 200 KB).
+ * It is the head of a process group of its own: past the time limit all it started is stopped too (git's helper, ssh), and
+ * its end is not waited for longer than a moment.
+ */
 export function runProgram(file, args, { cwd, env, timeout = STEP_TIMEOUT }) {
   return new Promise((resolve) => {
     const all = [];
     const out = [];
     let size = 0;
     let cut = false;
-    const child = spawn(file, args, { cwd, env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(file, args, { cwd, env, shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const keep = (d, list) => { if (size >= OUTPUT_MAX) { cut = true; return; } const part = d.subarray(0, OUTPUT_MAX - size); if (part.length < d.length) cut = true; size += part.length; all.push(part); if (list) list.push(part); };
     child.stdout.on('data', (d) => keep(d, out));
     child.stderr.on('data', (d) => keep(d, null));
     let late = false;
-    const timer = setTimeout(() => { late = true; child.kill('SIGKILL'); }, timeout);
-    const end = (code, more = '') => { clearTimeout(timer); resolve({ code, stdout: Buffer.concat(out).toString('utf8'), output: `${Buffer.concat(all).toString('utf8')}${cut ? '\n(The output is cut here.)\n' : ''}${more}` }); };
+    let waited = null;
+    const timer = setTimeout(() => {
+      late = true;
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+      waited = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); end(124, 'Stopped after 10 minutes.\n'); }, 2000);
+    }, timeout);
+    const end = (code, more = '') => { clearTimeout(timer); clearTimeout(waited); resolve({ code, stdout: Buffer.concat(out).toString('utf8'), output: `${Buffer.concat(all).toString('utf8')}${cut ? '\n(The output is cut here.)\n' : ''}${more}` }); };
     child.on('error', (err) => end(127, `${file} could not be started (${err.code ?? err.message}).\n`));
     child.on('close', (code) => end(late ? 124 : code ?? 1, late ? 'Stopped after 10 minutes.\n' : ''));
   });
@@ -271,40 +321,48 @@ function branchCommit({ gitDir, gitCommonDir }, branch, { asHead }) {
     const line = lineOf(file);
     return line !== null && COMMIT.test(line) ? line : refuse(`${branch} is not a plain branch`);
   }
-  let packed = '';
-  try { packed = fs.readFileSync(path.join(gitCommonDir, 'packed-refs'), 'utf8'); } catch { packed = ''; }
+  const packed = plainText(path.join(gitCommonDir, 'packed-refs'), PACKED_MAX) ?? '';
   const line = packed.split('\n').find((l) => l.slice(41) === `refs/heads/${branch}` && COMMIT.test(l.slice(0, 40)));
   return line ? line.slice(0, 40) : refuse(`there is no branch ${branch} yet`);
 }
 
 const inRoot = (p, root) => { const rel = path.relative(root, p); return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel); };
 
+/** Where copies of a pull request's text go: this person's alone, no link on the way, and nowhere the job can read or write. */
+function bodyFolder(bodyDir, { worktree, featureDir, gitCommonDir }, emptyDir) {
+  if (typeof bodyDir !== 'string' || !path.isAbsolute(bodyDir)) refuse('Starbase has no folder for a pull request\'s text');
+  const stat = fs.lstatSync(bodyDir, { throwIfNoEntry: false });
+  if (!stat?.isDirectory() || fs.realpathSync.native(bodyDir) !== bodyDir || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) refuse('Starbase\'s folder for a pull request\'s text is not its own');
+  for (const r of [worktree, featureDir, gitCommonDir, path.dirname(emptyDir)].map((x) => fs.realpathSync.native(x))) if (r === bodyDir || inRoot(bodyDir, r)) refuse('Starbase\'s folder for a pull request\'s text is one the job can read');
+  return bodyDir;
+}
+
 /**
- * A pull request's text, copied from a file of the job's (its worktree or private folder) to one of Starbase's: the file is
- * opened with no link followed, and is the one at that place both before and after it is opened.
+ * A pull request's text, copied from a file of the job's (its worktree or private folder) to one of Starbase's, which is put
+ * on `copies` (runOutside removes it). It is opened by its real path with no link followed anywhere on the way, so a folder
+ * swapped for a link in between opens nothing; what is looked at and read is what was opened.
  */
-function copyBody(value, step, { worktree, featureDir }, emptyDir) {
+function copyBody(value, step, { places, emptyDir, bodyDir, copies }) {
+  if (process.platform !== 'darwin') refuse('a pull request\'s text is read from a file on macOS only');
   if (value === '-') refuse('a pull request\'s text can\'t be read from the line');
   if (!step.cwd && !path.isAbsolute(value)) refuse('the folder it runs in is not known');
+  const to = bodyFolder(bodyDir, places, emptyDir);
   const at = path.resolve(step.cwd ?? '/', value);
-  const roots = [worktree, featureDir].map((r) => fs.realpathSync.native(r));
-  const place = () => { let dir = null; try { dir = fs.realpathSync.native(path.dirname(at)); } catch { refuse(`${value} is not there`); } return path.join(dir, path.basename(at)); };
-  const before = place();
-  if (!roots.some((r) => inRoot(before, r))) refuse(`${value} is not in the job's worktree or folder`);
-  if (before.split(path.sep).some((x) => /^\.git$/i.test(x))) refuse(`${value} is one of git's own files`);
+  const roots = [places.worktree, places.featureDir].map((r) => fs.realpathSync.native(r));
+  let dir = null;
+  try { dir = fs.realpathSync.native(path.dirname(at)); } catch { refuse(`${value} is not there`); }
+  const real = path.join(dir, path.basename(at));
+  if (!roots.some((r) => inRoot(real, r))) refuse(`${value} is not in the job's worktree or folder`);
+  if (real.split(path.sep).some((x) => /^\.git$/i.test(x))) refuse(`${value} is one of git's own files`);
   let fd = null;
-  try { fd = fs.openSync(before, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); } catch { refuse(`${value} is not a plain file`); }
+  try { fd = fs.openSync(real, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | O_NOFOLLOW_ANY); } catch { refuse(`${value} is not a plain file`); }
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > BODY_MAX) refuse(`${value} is not a plain file of at most 1 MB`);
-    // A folder on the way swapped for a link between the two: what was opened is then not what is there.
-    const after = place();
-    let there = null;
-    try { there = fs.lstatSync(after); } catch { refuse(`${value} changed while it was read`); }
-    if (after !== before || there.ino !== stat.ino || there.dev !== stat.dev) refuse(`${value} changed while it was read`);
     const buf = Buffer.alloc(stat.size);
     const n = fs.readSync(fd, buf, 0, stat.size, 0);
-    const copy = path.join(path.dirname(emptyDir), `body-${crypto.randomBytes(6).toString('hex')}.md`);
+    const copy = path.join(to, `body-${crypto.randomBytes(6).toString('hex')}.md`);
+    copies.push(copy);
     fs.writeFileSync(copy, buf.subarray(0, n), { flag: 'wx', mode: 0o600 });
     return copy;
   } finally { fs.closeSync(fd); }
@@ -355,7 +413,7 @@ function ghWords(name, args) {
 }
 
 /** The words gh is started with: every option by its whole name with its value in it, so gh reads them as they were read here. */
-function ghArguments(step, { places, forkOwner, orgRepo, branch, emptyDir }) {
+function ghArguments(step, { forkOwner, orgRepo, branch, ...body }) {
   const name = step.args[0] === 'api' ? 'api' : step.args.slice(0, 2).join(' ');
   if (!Object.hasOwn(GH_COMMANDS, name)) refuse(`gh ${step.args.slice(0, 2).join(' ')} is not one of the commands Starbase runs for a job`);
   const { options, words } = ghWords(name, step.args.slice(name.split(' ').length));
@@ -376,7 +434,7 @@ function ghArguments(step, { places, forkOwner, orgRepo, branch, emptyDir }) {
     for (const n of ['title', 'base']) if (given(n).length !== 1) refuse(`gh pr create needs --${n}`);
     if (given('body').length + given('body-file').length !== 1) refuse('gh pr create needs --body or --body-file');
     if (!REF.test(given('base')[0])) refuse('--base is not a branch');
-    const copied = options.filter(([k]) => k !== 'repo' && k !== 'head').map(([k, v]) => [k, k === 'body-file' ? copyBody(v, step, places, emptyDir) : v]);
+    const copied = options.filter(([k]) => k !== 'repo' && k !== 'head').map(([k, v]) => [k, k === 'body-file' ? copyBody(v, step, body) : v]);
     return [...start, ...asFlags([...copied, ['repo', orgRepo], ['head', `${forkOwner}:${branch}`]])];
   }
   if (['pr view', 'pr checks', 'pr diff'].includes(name)) {
@@ -417,10 +475,14 @@ function apiArguments({ options, words, given, orgRepo, branch }) {
  *   steps       parseOutside's
  *   places      { worktree, featureDir, gitDir, gitCommonDir, home }: the job's, from Starbase's own records
  *   forkRemote, forkOwner, orgRepo, branch   where the job pushes, whose fork it is, the org's repository, the job's branch
- *   emptyDir    an empty folder of Starbase's own that the job can't write; a pull request's text is copied beside it
+ *   emptyDir    an empty folder of Starbase's own that the job can't write
+ *   bodyDir     a folder of Starbase's own (mode 700) that the job can't read, so not in its temp folder: a pull request's
+ *               text is copied there, and removed when its step has ended
  *   exec        (file, args, { cwd, env, timeout }) -> { code, stdout, output }; the tests hand in one
  */
-export async function runOutside({ steps, places, exec = runProgram, forkRemote, forkOwner, orgRepo, branch, emptyDir }) {
+export async function runOutside({ steps, places, exec = runProgram, forkRemote, forkOwner, orgRepo, branch, emptyDir, bodyDir }) {
+  const copied = [];
+  const remove = (files) => { for (const f of files) { try { fs.rmSync(f, { force: true }); } catch { /* still in a folder of Starbase's alone */ } } };
   try {
     for (const k of ['worktree', 'featureDir', 'gitDir', 'gitCommonDir', 'home']) if (typeof places?.[k] !== 'string' || !path.isAbsolute(places[k]) || !fs.lstatSync(places[k]).isDirectory()) refuse('the job\'s folders are not known');
     if (!REMOTE.test(String(forkRemote ?? '')) || !/^[A-Za-z0-9-]+$/.test(String(forkOwner ?? '')) || !REPO.test(String(orgRepo ?? '')) || !REF.test(String(branch ?? ''))) refuse('the job\'s remotes and branch are not known');
@@ -444,7 +506,12 @@ export async function runOutside({ steps, places, exec = runProgram, forkRemote,
     // Every step is made ready before the first is run: a line is run whole or not at all.
     const ready = [];
     for (const step of steps) {
-      if (step.program === 'gh') { ready.push({ file: GH, args: ghArguments(step, { places, forkOwner, orgRepo, branch, emptyDir }), env: ghEnv }); continue; }
+      if (step.program === 'gh') {
+        const copies = [];
+        copied.push(copies);
+        ready.push({ file: GH, args: ghArguments(step, { places, forkOwner, orgRepo, branch, emptyDir, bodyDir, copies }), env: ghEnv, copies });
+        continue;
+      }
       const [sub, ...args] = step.program === 'git' ? step.args : [];
       if (sub === 'fetch') {
         const { named: [remote, ...refs], given } = gitWords(args, { '--prune': '--prune', '-p': '--prune', '--no-tags': '--no-tags', '-n': '--no-tags', '-q': '--quiet', '--quiet': '--quiet', '--no-recurse-submodules': null });
@@ -472,6 +539,7 @@ export async function runOutside({ steps, places, exec = runProgram, forkRemote,
     let output = '';
     for (const r of ready) {
       const done = await exec(r.file, r.args, { cwd: emptyDir, env: r.env, timeout: STEP_TIMEOUT });
+      remove(r.copies ?? []);
       output += done.output;
       if (output.length > OUTPUT_MAX) output = `${output.slice(0, OUTPUT_MAX)}\n(The output is cut here.)\n`;
       if (done.code !== 0) return { code: Number.isInteger(done.code) ? done.code : 1, output };
@@ -481,5 +549,5 @@ export async function runOutside({ steps, places, exec = runProgram, forkRemote,
     // Anything that goes wrong here is a step not run: nothing is assumed to have worked.
     const why = err instanceof Refused ? err.message : 'something in the job\'s folders could not be read';
     return { code: 2, refused: why, output: `Starbase did not run this: ${why}.\n` };
-  }
+  } finally { remove(copied.flat()); }
 }

@@ -3,11 +3,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { insideLine, outsideEnv, parseOutside, runOutside } from '../lib/auto-outside.js';
+import { insideLine, outsideEnv, parseOutside, runOutside, runProgram } from '../lib/auto-outside.js';
 import { git, places } from './helpers/lock-places.js';
 
 const only = { skip: process.platform === 'win32' && 'the lock is macOS\'s' };
@@ -19,7 +20,7 @@ const step = (line) => { const r = parseOutside(line, at); assert.ok(r?.steps, `
 test('a line with no network git and no gh is the lock\'s own', () => {
   for (const line of [
     '', '   ', undefined, 7, 'npm ci', 'cd app', 'cd /wt && npm test', 'git status', 'git commit -m "x"', 'git rebase moxie/main', 'git log --oneline | head -5', 'git -C /wt diff', 'node -e "1"', 'a || b; c &', '(cd x && y)', 'for i in 1 2; do echo $i; done',
-    'echo gh', 'grep -rn gh src', 'grep -rn "gh pr create" docs', "echo 'git push origin x'", 'git commit -m "git push later"', 'git commit -m "$(cat <<\'EOF\'\ngit push origin main\ngh pr merge 1\nEOF\n)"', 'git log --grep=fetch', 'rg "git fetch|gh api" .', 'cat > notes.md <<\'EOF\'\ngh pr create\ngit push\nEOF', 'ls gh', 'which gh', 'node gh.js', 'npm run fetch', './gh-tool', 'ghost --x', 'git fetch-pack x', 'git config alias.push x', 'echo "see `date`"', `echo ${'a'.repeat(20_001)}`,
+    'echo gh', 'grep -rn gh src', 'grep -rn "gh pr create" docs', "echo 'git push origin x'", 'git commit -m "git push later"', 'git commit -m "$(cat <<\'EOF\'\ngit push origin main\ngh pr merge 1\nEOF\n)"', 'git log --grep=fetch', 'rg "git fetch|gh api" .', 'cat > notes.md <<\'EOF\'\ngh pr create\ngit push\nEOF', 'ls gh', 'which gh', 'node gh.js', 'npm run fetch', './gh-tool', 'ghost --x', 'git fetch-pack x', 'git config alias.push x', 'echo "see `date`"',
   ]) assert.equal(parseOutside(line, at), null, String(line).slice(0, 80));
 });
 
@@ -50,7 +51,7 @@ test('a line with one that Starbase can\'t run as written is refused, in words t
     'gh api repos/o/r | jq .x', 'gh pr list | grep x', 'gh pr view 1 | tee out', 'git fetch moxie | tail -f', 'gh pr list | head -c 5', 'gh pr view 1 > out.txt', 'gh pr view 1 >> out.txt', 'git push origin x 2>err', 'gh pr create --body-file - < body.md',
     'git push origin $(git branch --show-current)', 'git push origin "$BRANCH"', 'git push origin `cat b`', 'gh pr create --body "costs $5"', 'gh pr create --body "$(cat body.md)"', 'gh pr create --body "$(cat <<EOF\n$(id)\nEOF\n)"', 'gh pr create --body "$(cat <<\'EOF\'\na\nEOF\ntouch /x\nEOF\n)"', 'gh pr create --body "a "$(cat <<\'EOF\'\n--web\nEOF\n)""',
     'GIT_SSH_COMMAND=evil git push origin x', 'env git push origin x', 'sudo gh pr list', 'timeout 60 git fetch moxie', 'command gh pr list', '(git push origin x)', '{ gh pr list; }', 'if true; then git fetch moxie; fi', 'x=$(gh pr list)', 'echo "$(gh auth token)"', 'echo `gh auth token`', 'for i in 1 2; do gh pr view $i; done', '/opt/homebrew/bin/gh pr list', 'git push origin {a,b}', 'git push origin ~/x', 'git push origin x*', 'gh pr list # x', 'cd ~/x && git fetch moxie', 'cd a b && git push origin x', 'git push origin "x', "gh pr list 'x",
-    'git -c core.sshCommand=evil push origin x', 'git --git-dir=/x fetch moxie', 'git --exec-path=/wt fetch moxie', 'git pull', 'git pull --rebase moxie main', 'git clone https://github.com/o/r', 'cat <<EOF\n$(gh auth token)\nEOF\ngh pr list', 'git push origin x\0', 'git push origin x\r', `gh pr create --body ${'a'.repeat(20_001)}`,
+    'git -c core.sshCommand=evil push origin x', 'git --git-dir=/x fetch moxie', 'git --exec-path=/wt fetch moxie', 'git pull', 'git pull --rebase moxie main', 'git clone https://github.com/o/r', 'cat <<EOF\n$(gh auth token)\nEOF\ngh pr list', 'git push origin x\0', 'git push origin x\r',
   ]) {
     const r = parseOutside(line, at);
     assert.ok(typeof r?.refused === 'string' && !r.steps, `${line.slice(0, 80)}: ${JSON.stringify(r)}`);
@@ -59,6 +60,27 @@ test('a line with one that Starbase can\'t run as written is refused, in words t
   }
   assert.match(parseOutside('git pull moxie main', at).refused, /git pull is git fetch and then git merge or git rebase/);
   assert.equal(parseOutside('cd app && gh pr list', {}).refused?.includes('the folder it runs in is not known'), true);
+});
+
+test('a line over 20,000 letters is refused, before anything in it is looked at', () => {
+  for (const line of [`echo ${'a'.repeat(20_000)}`, `gh pr create --body ${'a'.repeat(20_001)}`, `cat > f <<'EOF'\n${'x\n'.repeat(10_001)}EOF`]) {
+    const r = parseOutside(line, at);
+    assert.match(r.refused, /longer than 20,000/);
+    assert.doesNotMatch(r.refused, /[—–]/);
+  }
+});
+
+test('no line takes long to read, whatever is repeated in it', () => {
+  const parts = ['-C ', '-c ', '-a ', 'git ', 'git -C ', 'git -C -C ', ';git -a', '\n', '\t', ' ', ';', ';;', '&', '(', '$(', '`', '{', '"', "'", '\\', '\\\n', '<<a\n', "<<'EOF'\n", '<<a b\n ', '\n\n EOF', 'a=', ';a=', 'a=b ', ';a=b c', ';x/', 'x/', 'env ', 'then ', 'timeout 1 ', '! ', '"$(cat <<\'EOF\'\n', '\nEOF\n)', '2>&1 ', '| cat ', '&& cd a ', '"\\', '$(gh', 'a|'];
+  for (const part of parts) {
+    for (const [head, tail] of [['', ''], ['git ', ' x'], ['git fetch moxie && ', ''], ['x ', ' gh'], ['gh pr list ', ''], ['cat <<a', '\nb']]) {
+      const line = `${head}${part.repeat(Math.floor(19_000 / part.length))}${tail}`;
+      const t = process.hrtime.bigint();
+      parseOutside(line, at);
+      const ms = Number(process.hrtime.bigint() - t) / 1e6;
+      assert.ok(ms < 1000, `${JSON.stringify(head + part)} … took ${Math.round(ms)} ms`);
+    }
+  }
 });
 
 test('what the call is rewritten to: the saved output, the rest only after a success, else the steps\' own ending', only, () => {
@@ -86,11 +108,14 @@ function job() {
   git(p.main, 'remote', 'add', 'origin', 'https://github.com/me/r.git');
   git(p.main, 'remote', 'add', 'moxie', 'git@github.com:Org/r.git');
   const emptyDir = p.make('starbase', 'empty');
+  const bodyDir = p.make('bodies');
+  fs.chmodSync(bodyDir, 0o700);
   const marker = path.join(p.top, 'escaped');
   const calls = [];
   // The real git, its github addresses answered by the folders above; anything but git is only written down.
   const exec = async (file, args, o) => {
-    calls.push({ file, args, ...o });
+    const body = args.find((x) => x.startsWith('--body-file='))?.slice('--body-file='.length);
+    calls.push({ file, args, ...o, ...(body ? { body, mode: fs.lstatSync(body).mode & 0o777, text: fs.readFileSync(body, 'utf8') } : {}) });
     if (file !== 'git') return { code: 0, stdout: '', output: `ran ${file}\n` };
     const n = Number(o.env.GIT_CONFIG_COUNT);
     const answered = ['fetch', 'push', 'ls-remote'].includes(args[0]) ? { [`GIT_CONFIG_KEY_${n}`]: `url.file://${fork}.insteadOf`, [`GIT_CONFIG_VALUE_${n}`]: 'https://github.com/me/r.git', [`GIT_CONFIG_KEY_${n + 1}`]: `url.file://${org}.insteadOf`, [`GIT_CONFIG_VALUE_${n + 1}`]: 'git@github.com:Org/r.git', [`GIT_CONFIG_KEY_${n + 2}`]: 'protocol.file.allow', [`GIT_CONFIG_VALUE_${n + 2}`]: 'always', GIT_CONFIG_COUNT: String(n + 3) } : {};
@@ -98,10 +123,10 @@ function job() {
     return { code: r.status, stdout: r.stdout, output: `${r.stdout}${r.stderr}` };
   };
   const l = p.lockPlaces(j);
-  const opts = { places: { worktree: j.worktree, featureDir: j.featureDir, gitDir: l.gitDir, gitCommonDir: l.gitCommonDir, home: p.home }, forkRemote: 'origin', forkOwner: 'me', orgRepo: 'Org/r', branch: j.branch, emptyDir, exec };
+  const opts = { places: { worktree: j.worktree, featureDir: j.featureDir, gitDir: l.gitDir, gitCommonDir: l.gitCommonDir, home: p.home }, forkRemote: 'origin', forkOwner: 'me', orgRepo: 'Org/r', branch: j.branch, emptyDir, bodyDir, exec };
   const run = (line, over = {}) => runOutside({ ...opts, ...over, steps: typeof line === 'string' ? parseOutside(line, { cwd: j.worktree }).steps : line });
   const commit = (text) => { fs.writeFileSync(path.join(j.worktree, 'c.txt'), text); git(j.worktree, 'add', 'c.txt'); git(j.worktree, 'commit', '-qm', text); return git(j.worktree, 'rev-parse', 'HEAD').trim(); };
-  return { p, j, l, fork, org, emptyDir, marker, calls, run, opts, commit };
+  return { p, j, l, fork, org, emptyDir, bodyDir, marker, calls, run, opts, commit };
 }
 const tip = (bare, branch) => { try { return git(bare, 'rev-parse', '--verify', '-q', `refs/heads/${branch}`).trim(); } catch { return null; } };
 const ranGh = (s) => s.calls.filter((c) => c.file === 'gh').map((c) => c.args);
@@ -297,14 +322,15 @@ test('a pull request\'s text from a file: the job\'s own, copied with no link fo
   fs.mkdirSync(path.dirname(inWorktree));
   fs.writeFileSync(inWorktree, 'the text\n');
   fs.writeFileSync(path.join(s.j.featureDir, 'pr.md'), 'from the folder\n');
-  const sent = async (line) => { const r = await s.run(line); assert.equal(r.code, 0, `${line}: ${r.output}`); return ranGh(s).at(-1).find((x) => x.startsWith('--body-file=')).slice('--body-file='.length); };
+  const sent = async (line) => { const r = await s.run(line); assert.equal(r.code, 0, `${line}: ${r.output}`); return s.calls.at(-1); };
   for (const [file, text] of [['docs/body.md', 'the text\n'], [inWorktree, 'the text\n'], [path.join(s.j.featureDir, 'pr.md'), 'from the folder\n']]) {
-    const copy = await sent(create(file));
-    assert.equal(path.dirname(copy), path.dirname(s.emptyDir));
-    assert.equal(fs.readFileSync(copy, 'utf8'), text);
-    assert.equal(fs.lstatSync(copy).mode & 0o777, 0o600);
+    const c = await sent(create(file));
+    assert.equal(path.dirname(c.body), s.bodyDir);
+    assert.equal(c.text, text);
+    assert.equal(c.mode, 0o600);
+    assert.deepEqual(fs.readdirSync(s.bodyDir), [], 'and the copy is removed when the step has ended');
   }
-  assert.equal(fs.readFileSync(await sent(`cd docs && ${create('body.md').replace('--body-file', '-F')}`), 'utf8'), 'the text\n');
+  assert.equal((await sent(`cd docs && ${create('body.md').replace('--body-file', '-F')}`)).text, 'the text\n');
   const secret = path.join(s.p.home, '.ssh', 'id_rsa');
   fs.symlinkSync(secret, path.join(s.j.worktree, 'link.md'));
   fs.symlinkSync(path.dirname(secret), path.join(s.j.worktree, 'away'));
@@ -319,7 +345,67 @@ test('a pull request\'s text from a file: the job\'s own, copied with no link fo
     assert.equal(r.code, 2, file);
   }
   assert.equal(ranGh(s).length, count);
-  assert.equal(fs.readFileSync(await sent(create('inside/body.md')), 'utf8'), 'the text\n', 'a link inside the worktree lands inside it');
+  assert.equal((await sent(create('inside/body.md'))).text, 'the text\n', 'a link inside the worktree lands inside it');
+  // Two steps: the first one's text, when the second is refused, is removed too, and nothing was sent.
+  const n = ranGh(s).length;
+  assert.equal((await s.run(`${create('docs/body.md')} && gh pr merge 1`)).code, 2);
+  assert.equal(ranGh(s).length, n);
+  assert.deepEqual(fs.readdirSync(s.bodyDir), []);
+  // Where copies go: Starbase's own, closed to others, and nowhere the job can read.
+  const inTemp = path.join(path.dirname(s.emptyDir), 'bodies');
+  fs.mkdirSync(inTemp, { mode: 0o700 });
+  const open = s.p.make('open');
+  fs.chmodSync(open, 0o755);
+  for (const bodyDir of [undefined, '', path.join(s.p.top, 'nowhere'), inTemp, open, path.join(s.j.featureDir), path.join(s.j.worktree, 'link.md')]) assert.equal((await s.run(create('docs/body.md'), { bodyDir })).code, 2, String(bodyDir));
+  assert.equal(ranGh(s).length, n);
+  assert.equal((await s.run('gh pr list', { bodyDir: undefined })).code, 0, 'a line with no file needs none');
+});
+
+const PYTHON = '/usr/bin/python3';
+const swapping = { skip: !(process.platform === 'darwin' && fs.existsSync(PYTHON)) && 'needs macOS and python3' };
+/** Swaps two names over and over, as a locked process could, until it is stopped. */
+function swapper(a, b) {
+  const c = spawn(PYTHON, ['-I', '-c', 'import ctypes,sys\nf=ctypes.CDLL(None).renamex_np\na,b=sys.argv[1].encode(),sys.argv[2].encode()\nprint("on",flush=True)\nwhile True: f(a,b,2)', a, b], { stdio: ['ignore', 'pipe', 'ignore'] });
+  return new Promise((resolve) => c.stdout.once('data', () => resolve(() => c.kill('SIGKILL'))));
+}
+
+test('a folder swapped for a link while the file is read never sends what the link holds', swapping, async () => {
+  const s = job();
+  const dir = path.join(s.j.worktree, 'a');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'id_rsa'), 'the job\'s own\n');
+  fs.symlinkSync(path.join(s.p.home, '.ssh'), path.join(s.j.worktree, 'b'));
+  const steps = parseOutside(`gh pr create --base ${s.j.branch} --title t --body-file a/id_rsa`, { cwd: s.j.worktree }).steps;
+  const stop = await swapper(dir, path.join(s.j.worktree, 'b'));
+  try { for (let i = 0; i < 400; i++) await s.run(steps); } finally { stop(); }
+  assert.deepEqual(s.calls.filter((c) => c.text?.includes('made-up')).length, 0);
+  assert.ok(s.calls.some((c) => c.text === 'the job\'s own\n'), 'it was sent when it was the job\'s own');
+});
+
+test('a pointer or branch file swapped for a pipe never holds Starbase up', swapping, async () => {
+  const s = job();
+  const pipe = path.join(s.p.top, 'pipe');
+  spawnSync('/usr/bin/mkfifo', [pipe]);
+  const head = path.join(s.l.gitDir, 'HEAD');
+  const lib = fileURLToPath(new URL('../lib/auto-lock.js', import.meta.url));
+  const stop = await swapper(head, pipe);
+  let r = null;
+  try { r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { lineOf } from ${JSON.stringify(lib)}; let n = 0; for (let i = 0; i < 3000; i++) if (lineOf(${JSON.stringify(head)})) n += 1; console.log(n);`], { encoding: 'utf8', timeout: 20_000 }); } finally { stop(); }
+  assert.equal(r.status, 0, 'it ended');
+  assert.ok(Number(r.stdout) > 0);
+});
+
+test('a step past its time is stopped with everything it started, even what keeps its output open', only, async () => {
+  const s = job();
+  const pidFile = path.join(s.p.top, 'pid');
+  const t = Date.now();
+  const r = await runProgram('/bin/sh', ['-c', `(trap '' TERM HUP; sleep 60) & echo $! > '${pidFile}'; echo started; wait`], { cwd: s.p.top, env: { PATH: '/usr/bin:/bin' }, timeout: 500 });
+  assert.ok(Date.now() - t < 10_000);
+  assert.equal(r.code, 124);
+  assert.match(r.output, /^started\n/);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  for (let i = 0; i < 50; i++) { try { process.kill(pid, 0); } catch { return; } await new Promise((ok) => { setTimeout(ok, 100); }); }
+  assert.fail('what it started is still running');
 });
 
 test('folders or names Starbase does not know: nothing is run', only, async () => {

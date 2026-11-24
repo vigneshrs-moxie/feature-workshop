@@ -9,8 +9,10 @@
 //                                     commands and the job's own package caches (scratch) are in it
 //   lockedEnv(env, { temp })          the environment the session starts with: no tokens, its temp files in temp
 //   insidePrefix({ temp })            what is put in front of every locked command: its package caches
+//   seedScratch({ home, temp })       copies Prisma's engines into the job's own cache, before any session of the job runs
 //
-// Reading: the whole home folder is closed but a short list (what git, node and npm need, the skills). Writing: closed but a
+// Reading: the whole home folder and the person's temp files are closed but a short list (what git, node and npm need, the
+// skills). Writing: closed but a
 // short list. What is refused by name is what Claude Code opens by itself, and what must not change inside the open folders.
 //
 // The ways out that were considered, and what closes each:
@@ -38,6 +40,7 @@
 //     disk: the sandbox compares as the disk does. /private: a path that is written one way and is another is given twice.
 //   - A path that isn't there yet: denied as a name, or by a glob.
 
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -132,14 +135,26 @@ const pin = (dir) => `${dir}/[~]*`;
 
 // ---------- git's pointers ----------
 
-/** One line of a small plain file (no link, one name), or null. */
-export function lineOf(file) {
+/**
+ * The text of a plain file (no link, one name, at most max bytes), or null. What is looked at is what was opened, and the
+ * opening never waits: a file locked code swaps for a pipe would hold Starbase up for good.
+ */
+export function plainText(file, max) {
+  let fd = null;
   try {
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096) return null;
-    const text = fs.readFileSync(file, 'utf8').replace(/\r?\n$/, '');
-    return text.includes('\n') || text.includes('\0') ? null : text;
-  } catch { return null; }
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > max) return null;
+    const buf = Buffer.alloc(stat.size + 1);
+    let n = 0;
+    for (let got = -1; got !== 0 && n < buf.length; n += got) got = fs.readSync(fd, buf, n, buf.length - n, null);
+    return n > stat.size ? null : buf.toString('utf8', 0, n); // longer by now: it is being written
+  } catch { return null; } finally { if (fd !== null) fs.closeSync(fd); }
+}
+/** One line of a small plain file, or null. */
+export function lineOf(file) {
+  const text = plainText(file, 4096)?.replace(/\r?\n$/, '') ?? null;
+  return text === null || text.includes('\n') || text.includes('\0') ? null : text;
 }
 const sameReal = (a, b) => { try { return fold(fs.realpathSync.native(a)) === fold(fs.realpathSync.native(b)); } catch { return false; } };
 
@@ -200,13 +215,14 @@ export function lockedEnv(env = process.env, { temp = null } = {}) {
 
 const quoted = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 /**
- * What is put in front of every locked Bash command: its package caches in the job's scratch folder, and git told not to
- * clean up by itself (the lock has no place for it). Not in the session's environment: what Claude Code starts outside the
+ * What is put in front of every locked Bash command: its package caches in the job's scratch folder, git told not to clean
+ * up by itself (the lock has no place for it), and husky told to stay away (its install would stop half way: git's settings
+ * are locked; Starbase's check runs what its hooks would). Not in the session's environment: what Claude Code starts outside the
  * lock (a server, a hook) would take programs from a cache locked code can write. Ends in '; '.
  */
 export function insidePrefix({ temp } = {}) {
   const at = scratchOf(usable(temp, 'the temp folder'));
-  const set = [`npm_config_cache=${quoted(`${at}/npm`)}`, `XDG_CACHE_HOME=${quoted(`${at}/cache`)}`, 'GIT_CONFIG_COUNT=2', 'GIT_CONFIG_KEY_0=gc.auto', 'GIT_CONFIG_VALUE_0=0', 'GIT_CONFIG_KEY_1=maintenance.auto', 'GIT_CONFIG_VALUE_1=false'];
+  const set = [`npm_config_cache=${quoted(`${at}/npm`)}`, `XDG_CACHE_HOME=${quoted(`${at}/cache`)}`, 'GIT_CONFIG_COUNT=2', 'GIT_CONFIG_KEY_0=gc.auto', 'GIT_CONFIG_VALUE_0=0', 'GIT_CONFIG_KEY_1=maintenance.auto', 'GIT_CONFIG_VALUE_1=false', 'HUSKY=0'];
   return `export ${set.join(' ')}; `;
 }
 
@@ -236,16 +252,46 @@ export function makeLockTemp({ featureDir, base = '/private/tmp' }) {
   return temp;
 }
 
+/**
+ * Copies Prisma's engines (~/.cache/prisma) into the job's own cache when none are there, so a locked `prisma generate` has
+ * them: a clone, which takes no time and no room. Called before any session of the job runs. true when it copied them; when
+ * anything on the way is not a plain folder (a link is never followed) or the copy fails, nothing is done and it is false.
+ */
+export function seedScratch({ home, temp } = {}) {
+  try {
+    const plain = (p) => fs.lstatSync(p).isDirectory() && realOf(p) === p;
+    const from = path.join(realOf(usable(home, 'the home folder')), '.cache', 'prisma');
+    const at = usable(temp, 'the temp folder');
+    if (!plain(from) || !plain(at) || !plain(scratchOf(at))) return false;
+    const cache = ownFolder(path.join(scratchOf(at), 'cache'), 'the cache');
+    const to = path.join(cache, 'prisma');
+    if (fs.lstatSync(to, { throwIfNoEntry: false })) return false;
+    const half = path.join(cache, `seed-${crypto.randomBytes(6).toString('hex')}`); // whole or not at all
+    execFileSync('/bin/cp', ['-Rc', from, half], { stdio: 'ignore', timeout: 60_000 });
+    fs.renameSync(half, to);
+    return true;
+  } catch { return false; }
+}
+
 // ---------- the lock ----------
 
 /** The sites a locked command reaches: npm's registry, Prisma's engines, Google's fonts. */
 export const LOCK_DOMAINS = Object.freeze(['registry.npmjs.org', '*.npmjs.org', 'binaries.prisma.sh', 'fonts.googleapis.com', 'fonts.gstatic.com']);
 
-// Closed for reading beside the home folder: other people's, other disks, shared temp files, this computer's databases.
-const CLOSED = ['/Users', '/Volumes', '/private/tmp', '/opt/homebrew/var', '/usr/local/var', '/Library/PostgreSQL'];
+// Closed for reading beside the home folder: other people's, other disks, temp files (the shared ones, and each person's own
+// temp and cache folders, which are in /private/var/folders), this computer's databases.
+const CLOSED = ['/Users', '/Volumes', '/private/tmp', '/private/var/folders', '/private/var/tmp', '/opt/homebrew/var', '/usr/local/var', '/Library/PostgreSQL'];
 // What of ~/.claude a command may read: the shell's own start (Claude Code reads it in each command), and the workflow.
 const CLAUDE_READ = ['shell-snapshots', 'skills', 'agents', 'plugins'];
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
+
+/** The one temp file of the person's a locked command may read: /usr/bin/git only starts the real git, and keeps where that is in it. None: git says so each time, and works. */
+function whereGitIs() {
+  try {
+    const dir = execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim();
+    return path.isAbsolute(dir) ? [realOf(usable(path.join(dir, 'xcrun_db'), 'a temp file'))] : [];
+  } catch { return []; }
+}
 
 /** git's own settings files in the home folder (and what they include or name), for a locked git to read; throws when one holds a token. */
 function gitSettings(house, git) {
@@ -374,7 +420,7 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
     for (const top of ['refs/heads', 'logs/refs/heads']) denyWrite.push(pin([g, top, ...heads].join('/')));
   }
   // Short for the prompt they are put in: in any folder of the repository's name, wherever it is (it is the only one the lock opens).
-  const g = `/**${gitName}/`;
+  const g = `/**/${gitName}/`;
   denyWrite.push(...['gitdir', 'config.*', 'hooks', 'FETCH_HEAD', 'modules'].map((n) => `${g}worktrees/*/${n}`));
   denyWrite.push(...allBut(g, ['objects', 'logs', 'refs', 'worktrees', 'packed-refs.lock']), ...allBut(`${g}refs/`, ['heads']));
   // Reflogs by their first letter: HEAD's, and those of remotes, tags and the stash (no name git uses shares it).
@@ -394,7 +440,7 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
     ...gitSettings(house, git).flatMap(both),
     ...programFolders(house, { execPath, searchPath, closed: secret }),
     ...CLAUDE_READ.map((n) => `${claude}/${n}`), ...skills, `${claude}/projects/${wt.replace(/[^A-Za-z0-9]/g, '-')}`,
-    ...landingsOf(skills, house, secret),
+    ...landingsOf(skills, house, secret), ...whereGitIs(),
   ]);
   const denyRead = unique([...both(house), ...CLOSED, `${house}/.config/git/credentials`]);
   const held = [wt, job, git, tmp].flatMap(both);
