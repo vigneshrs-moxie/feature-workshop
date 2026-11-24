@@ -22,6 +22,8 @@
 // spent (the Approver's cost not yet written to an audit line) and finished (when PR #1 was seen open).
 // retryAt (an ISO time, gates only): the Approver has failed twice running on a step, and is not asked again before it;
 //              a wait, not a stop. Null or absent otherwise; cleared wherever failures goes back to 0.
+// retried (0, 1 or 2) which asks with the larger budget were used since then: 1 the retry at once, 2 the one after the wait.
+// cardFailures ({ id, count, retried }, else null) the failures counted on one card, cleared with it (runner/auto.js).
 // The Auto queue adds (a record from before has none of them; readers take a missing one as not known):
 //   began      'tag' | 'you': how the job first came into Auto. Written by the first on, kept by every
 //              later on and off. Missing: beganOf reads it from by.

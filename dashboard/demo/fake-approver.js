@@ -6,7 +6,7 @@
 // card first, in runner/auto.js, and the job carries on, so this is never asked about those.
 //
 // With `fail` (STARBASE_DEMO_APPROVER=fail) it answers in a shape checkAnswer refuses, so the demo
-// can show Auto stopping when the Approver fails twice.
+// can show Auto stopping when the Approver fails three times running (the third, after five minutes).
 
 const TOOLS = ['Read', 'Glob'];
 
