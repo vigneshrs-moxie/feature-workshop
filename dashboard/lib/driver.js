@@ -427,7 +427,7 @@ export class Driver extends EventEmitter {
         if (run.stopRequested) throw new Error('Stopped before it started.');
       }
       if (run.locked) {
-        options = lockedOptions(run.locked.lock, own, options); // last, so nothing above undoes the lock
+        options = lockedOptions(run.locked.lock, own, options, (input) => run.locked.landed(input)); // last, so nothing above undoes the lock
         run.requestedMode = options.permissionMode;
       }
       const q = this.queryFn({ prompt: input(), options });
@@ -481,6 +481,11 @@ export class Driver extends EventEmitter {
       rules: (call) => (typeof this.autoCtx === 'function' ? this.autoCtx(run, call) : null),
       autoStop: (tool, input, hard, cwd) => this.#autoStop(run, tool, input, hard, cwd),
       refused: (input, verdict, where) => this.#recordRefusal(run, where.toolName, input ?? {}, verdict, where.id, where.agentID),
+      alarm: async (words, why) => {
+        await this.state.audit({ action: 'landed-outside', featureDir: run.featureDir, slug: run.slug, sessionId: run.sessionId, runId: run.id, why });
+        this.emit('landed-outside', { featureDir: run.featureDir, slug: run.slug, title: run.title, reason: words });
+        await this.stop(run.id);
+      },
       ran: (input, where, { code, reason }) => this.#recordAllowed(run, where.toolName, input, { agentID: where.agentID }, { reason }, { outside: true, code }),
     });
   }

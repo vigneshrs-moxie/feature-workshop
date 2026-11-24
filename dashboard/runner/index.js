@@ -519,7 +519,7 @@ export async function createRunner(config) {
       workspace: w, mainCheckout, featureDir: dir, stateDir: state.dir, home: os.homedir(), readRoots: [SKILLS_DIR, AGENTS_DIR].filter(Boolean),
       otherCheckouts: [...new Set([...registered, ...others])].filter((p) => p && p !== mainCheckout), otherJobs: jobs.filter((d) => d !== dir),
       env: { ...process.env, ...(orbitStoreReady ? await sessionEnv(orbitStoreReady) : {}) }, settingsFile: path.join(CLAUDE_DIR, 'settings.json'), claudeFile: CLAUDE_SETTINGS_FILE,
-      forkRemote, forkOwner: githubOwner(facts.remoteUrl(forkRemote)), orgRepo: orgOf(profile, facts).orgRepo, additionalDirectories: lockedDirs(w, dir),
+      forkRemote, forkOwner: githubOwner(facts.remoteUrl(forkRemote)), orgRepo: orgOf(profile, facts).orgRepo, additionalDirectories: lockedDirs(w, dir), skillsDir: SKILLS_DIR ?? null,
       ...(process.platform === 'darwin' ? {} : { base: fs.realpathSync(os.tmpdir()) }), // a test elsewhere says it is a Mac
     });
   }
@@ -2587,6 +2587,8 @@ export async function createRunner(config) {
     if (!why) { problem(); return; }
     stopAutoFor({ dir: run.featureDir, slug: run.slug, title: run.title ?? run.slug, stage: null }, `The locked workspace could not start (${why}), so it needs you.`).then((wrote) => { if (!wrote) problem(); }, () => problem());
   });
+  // A locked job's edit may have landed outside (lib/locked-session.js): its reply has been ended, and Auto stops.
+  driver.on('landed-outside', (e) => { stopAutoFor({ dir: e.featureDir, slug: e.slug, title: e.title ?? e.slug, stage: null }, e.reason).catch((err) => console.error('auto stop:', err.message)); });
   driver.on('usage-limit', ({ run }) => tell({ level: 'problem', title: 'Usage limit reached', body: `Work is paused until Claude’s limit resets${run?.title ? ` (${run.title})` : ''}.`, slug: run?.slug ?? null, key: 'usage-limit' }));
   // Marked done: the finish line crossed by hand (unless this job was already told).
   state.on('audit', (e) => {

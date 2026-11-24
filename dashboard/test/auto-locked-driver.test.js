@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,7 +15,7 @@ import path from 'node:path';
 import { Driver } from '../lib/driver.js';
 import { State } from '../lib/state.js';
 import { hardLineHook } from '../lib/hard-lines.js';
-import { CHECK_FAILED, CLOSED_TOOLS, LockedCalls, insideInput, lockedOptions, makeLock, startLock, userParts, writeTarget } from '../lib/locked-session.js';
+import { CHECK_FAILED, CLOSED_TOOLS, LANDED_OUTSIDE, LockedCalls, insideInput, lockedOptions, makeLock, startLock, userParts, writeTarget } from '../lib/locked-session.js';
 import { LOCKED_NETWORK } from '../lib/auto-rules.js';
 import { git, places } from './helpers/lock-places.js';
 
@@ -43,7 +44,7 @@ function world({ record = { on: true }, lockOf, mode = 'auto', policy = { auto: 
     env: { PATH: '/usr/bin', CLAUDE_CODE_TMPDIR: temp, ORBIT_FEEDBACK_TOKEN: 'made-up' }, prefix: PREFIX, temp, emptyDir: make('sb-12345678', 'empty'), bodyDir: make('bodies'),
     places: { worktree: job.worktree, featureDir: job.featureDir, gitDir: path.join(p.gitCommonDir, 'worktrees', path.basename(job.worktree)), gitCommonDir: p.gitCommonDir, home: p.home },
     additionalDirectories: [job.worktree, job.featureDir], branch: job.branch, forkRemote: 'origin', forkOwner: 'me', orgRepo: 'acme/orbit',
-    mcpServers: { 'orbit-feedback': { type: 'http', url: 'https://orbit.example/mcp', headers: { Authorization: 'Bearer ${ORBIT_FEEDBACK_TOKEN}' } } }, settings: { enabledPlugins: { 'x@y': false } }, exec, ...lockOver,
+    mcpServers: { 'orbit-feedback': { type: 'http', url: 'https://orbit.example/mcp', headers: { Authorization: 'Bearer ${ORBIT_FEEDBACK_TOKEN}' } } }, settings: { enabledPlugins: { 'x@y': false } }, skillsDir: p.make('home', '.claude', 'skills'), exec, ...lockOver,
   };
   const ctx = {
     worktrees: [job.worktree], featureDir: job.featureDir, specDirs: [], cwd: job.worktree, forkRemote: 'origin', branches: [job.branch], currentBranch: job.branch, tempDirs: [],
@@ -291,7 +292,7 @@ test('rule 3c: a push goes the whole road on the line as written; allowed, Starb
   w2.answerCards('allow');
   const got = await run(w2);
   assert.equal(w2.cards.length, 2);
-  assert.deepEqual(w2.cards[0].input, { command: command(w2.job), description: 'Push', timeout: 9000, run_in_background: true }, 'the card is the line as written, without the flag');
+  assert.deepEqual(w2.cards[0].input, { command: `git push -u origin ${job.branch}`, description: 'Push', timeout: 9000, run_in_background: true }, 'the card is the steps Starbase would run, without the flag: what follows them is the lock\'s');
   assert.equal(w2.cards[0].hardLine.line, 'git-push');
   const pushes = w2.ran.filter((x) => x[1] === 'push');
   assert.equal(pushes.length, 2);
@@ -338,8 +339,24 @@ test('rule 3c: the go-ahead and the routine list answer it as today, and one lin
   assert.deepEqual(lines.map((l) => [l.outside, l.code, l.reason]), [[true, 0, 'You approved the PR stage.'], ...Array(3).fill([true, 0, 'A routine, safe command.'])]);
 });
 
-test('rule 3c: Auto\'s rules on the line as written still hold: what they stop or ask about, the routine list never answers', { skip }, async () => {
-  const w = world({ policy: { auto: true, reason: 'Routine.' }, calls: [{ id: 'a', input: { command: 'git fetch origin && some-unknown-program' } }, { id: 'b', input: { command: 'gh api -X DELETE repos/acme/orbit/issues/1' } }] });
+test('rule 3c: what follows the steps is the lock\'s, never a card; a merge, a database change or a push in it still stops or is refused', { skip }, async () => {
+  const w = world({ policy: { auto: true, reason: 'Routine.' }, calls: [
+    { id: 'rebase', input: { command: 'git fetch moxie && git rebase moxie/main' } }, { id: 'any', input: { command: 'git -C . fetch origin && cd sub && node -e "1" && some-unknown-program > /etc/x' } },
+    { id: 'db', input: { command: 'git fetch origin && psql -c x' } }, { id: 'hidden', input: { command: 'git fetch origin && bash -c "git push origin HEAD"' } }, { id: 'state', input: { command: 'git fetch origin && curl http://localhost:4477/' } },
+  ] });
+  fs.mkdirSync(path.join(w.job.worktree, 'sub'));
+  w.answerCards('deny');
+  const got = await run(w);
+  for (const id of ['rebase', 'any']) assert.deepEqual([got(id).how, /out-[0-9a-f]+\.txt' && /.test(got(id).input.command)], ['ran', true], id);
+  assert.match(got('any').input.command, /some-unknown-program > \/etc\/x$/);
+  for (const id of ['db', 'hidden', 'state']) assert.equal(got(id).how, 'denied', id);
+  assert.equal(got('hidden').message, LOCKED_NETWORK);
+  assert.deepEqual(w.cards.map((c) => c.hookStop?.rule), ['database']);
+  assert.equal(w.ran.filter((x) => x[1] === 'fetch').length, 2);
+});
+
+test('rule 3c: Auto\'s rules on the steps still hold: what they stop or ask about, the routine list never answers', { skip }, async () => {
+  const w = world({ policy: { auto: true, reason: 'Routine.' }, calls: [{ id: 'a', input: { command: 'gh api -X DELETE repos/acme/orbit/issues/2 && npm test' } }, { id: 'b', input: { command: 'gh api -X DELETE repos/acme/orbit/issues/1' } }] });
   w.answerCards('deny');
   const got = await run(w);
   assert.deepEqual([got('a').how, got('b').how], ['denied', 'denied']);
@@ -418,13 +435,16 @@ test('rule 4: tools that run a command some other way, or make a worktree, are r
   const w = world({ policy: { auto: true, reason: 'Routine.' }, calls: both([
     ...Object.keys(CLOSED_TOOLS).map((tool) => ({ id: tool, tool, input: { command: 'ls', name: 'x' } })),
     { id: 'iso', tool: 'Agent', input: { prompt: 'x', isolation: 'worktree' } }, { id: 'iso2', tool: 'Task', input: { prompt: 'x', isolation: 'remote' } },
-    { id: 'agent', tool: 'Agent', input: { prompt: 'x' } }, { id: 'flow', tool: 'Workflow', input: { script: 'x' } }, { id: 'cron', tool: 'CronCreate', input: { cron: '* * * * *', prompt: 'x' } }, { id: 'kill', tool: 'KillShell', input: { shell_id: '1' } }, { id: 'out', tool: 'BashOutput', input: { bash_id: '1' } },
+    { id: 'agent', tool: 'Agent', input: { prompt: 'x' } }, { id: 'flow', tool: 'Workflow', input: { script: 'x' } }, { id: 'cron', tool: 'CronCreate', input: { cron: '* * * * *', prompt: 'x' } }, { id: 'kill', tool: 'KillShell', input: { shell_id: '1' } }, { id: 'skill', tool: 'Skill', input: { skill: 'feature' } }, { id: 'no-skill', tool: 'Skill', input: { skill: '../x' } }, { id: 'search', tool: 'ToolSearch', input: { query: 'x' } }, { id: 'out', tool: 'BashOutput', input: { bash_id: '1' } },
   ]) });
   w.answerCards('deny');
   const got = await run(w);
   for (const id of [...Object.keys(CLOSED_TOOLS), 'iso', 'iso2']) for (const x of [id, `${id}-worker`]) { assert.equal(got(x).how, 'denied', x); assert.equal(got(x).asked, undefined, x); }
   assert.deepEqual([got('agent').how, got('agent').asked], ['ran', undefined]);
-  for (const id of ['flow', 'cron', 'kill']) assert.deepEqual([got(id).how, got(id).asked], ['denied', true], id);
+  for (const id of ['skill', 'search']) assert.deepEqual([got(id).how, got(id).asked, got(`${id}-worker`).asked], ['ran', undefined, undefined], id);
+  assert.equal(got('no-skill').asked, true, 'one that is not installed: today\'s road');
+  assert.deepEqual([got('kill').how, got('kill').asked], ['denied', undefined]);
+  for (const id of ['flow', 'cron']) assert.deepEqual([got(id).how, got(id).asked], ['denied', true], id);
   const cards = w.cards.length;
   for (const tool of Object.keys(CLOSED_TOOLS)) assert.deepEqual(await w.seen.options.canUseTool(tool, { command: 'ls' }, { toolUseID: `late-${tool}` }), { behavior: 'deny', message: CLOSED_TOOLS[tool] }, `${tool}, when the hook did not run`);
   assert.equal(w.cards.length, cards, 'no card');
@@ -510,11 +530,97 @@ test('rule 5: where a write lands, by itself: the swap of a folder for a link be
   fs.symlinkSync(path.join(p.home, '.ssh'), at('dir'));
   assert.equal(look(at('dir', 'x')), 'odd');
   fs.symlinkSync('/nowhere/at/all', at('gone'));
-  for (const f of [at('gone', 'x'), at('gone'), at('dir'), at('a.txt', 'x'), at('was'), '~/x', 'x', '', null, 7, at('x\ny'), at('.GIT', 'x'), at('.mcp.j\u017fon')]) assert.equal(look(f), 'odd', String(f));
+  for (const f of [at('gone', 'x'), at('gone'), at('dir'), at('a.txt', 'x'), at('was'), '~/x', 'x', '', null, 7, at('x\ny'), at('.git '), at('src ', 'x'), `${at('x.ts')} `, at('.mcp.json\u00a0'), at('.GIT', 'x'), at('.mcp.j\u017fon')]) assert.equal(look(f), 'odd', String(f));
   assert.equal(look(path.join(p.home, '.zshrc')), 'elsewhere');
   assert.equal(look(path.join(temp, 'x')), 'temp');
   fs.symlinkSync(temp, at('to-temp'));
   assert.equal(look(at('to-temp', 'x')), 'temp');
+});
+
+test('I1: after each edit, where it landed is looked at again: anything else ends the reply and sounds the alarm, once', { skip }, async () => {
+  const p = places();
+  const j = p.jobs[0];
+  const at = (...x) => path.join(j.worktree, ...x);
+  const outside = p.make('outside');
+  const alarms = [];
+  const calls = (over = {}) => new LockedCalls({ lock: { places: { worktree: j.worktree, featureDir: j.featureDir }, temp: p.make('temp', 'sb-1') }, run: {}, check: async (v) => v, rules: async () => ({}), autoStop: async () => null, alarm: async (...a) => { alarms.push(a); }, ...over });
+  let n = 0;
+  const edit = async (tool, file, between, { event = 'PostToolUse', content = 'new\n', look = true } = {}) => {
+    const c = calls();
+    const id = `e${n += 1}`;
+    const input = { file_path: file, content };
+    if (look) assert.equal((await c.hook(tool, input, { cwd: j.worktree, id })).hook.permissionDecision, 'allow', file);
+    await between();
+    return c.landed({ hook_event_name: event, tool_name: tool, tool_input: input, tool_use_id: id });
+  };
+  const write = (f, t = 'new\n') => () => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
+  fs.mkdirSync(at('d'));
+  fs.writeFileSync(at('d', 'old.ts'), 'old\n');
+  // As it should be: a new file, one in new folders, an old one, one replaced by another file of the same name, line ends, a failed call.
+  assert.deepEqual(await edit('Write', at('d', 'x.ts'), write(at('d', 'x.ts'))), {});
+  assert.deepEqual(await edit('Write', at('n', 'm', 'x.ts'), write(at('n', 'm', 'x.ts'))), {});
+  assert.deepEqual(await edit('Edit', at('d', 'old.ts'), write(at('d', 'old.ts'), 'other\n')), {});
+  assert.deepEqual(await edit('Edit', at('d', 'old.ts'), () => { fs.writeFileSync(at('tmp'), 'again\n'); fs.renameSync(at('tmp'), at('d', 'old.ts')); }), {});
+  assert.deepEqual(await edit('Write', at('d', 'x.ts'), write(at('d', 'x.ts'), 'a\r\n'), { content: 'a\n' }), {});
+  assert.deepEqual(await edit('Edit', at('d', 'old.ts'), () => {}, { event: 'PostToolUseFailure' }), {});
+  assert.deepEqual(await edit('Edit', at('d', 'old.ts'), () => {}, { event: 'PostToolUseFailure', look: false }), {}, 'refused before it was looked at');
+  assert.deepEqual(alarms, []);
+  // The folder swapped for a link, for another folder, or swapped and put back; a link made where the file was to be; a second name; nothing written; never looked at.
+  const swap = (then) => () => { fs.renameSync(at('d'), at('d-was')); fs.symlinkSync(outside, at('d')); write(path.join(outside, 'old.ts'), 'new\n')(); then?.(); };
+  const back = () => { fs.unlinkSync(at('d')); fs.renameSync(at('d-was'), at('d')); };
+  const bad = [];
+  bad.push(await edit('Edit', at('d', 'old.ts'), swap())); back();
+  bad.push(await edit('Edit', at('d', 'old.ts'), swap(back)));
+  bad.push(await edit('Write', at('d', 'old.ts'), swap(() => { back(); fs.writeFileSync(at('d', 'old.ts'), 'touched\n'); })));
+  bad.push(await edit('Edit', at('d', 'old.ts'), swap(), { event: 'PostToolUseFailure' })); back();
+  bad.push(await edit('Write', at('new.ts'), () => fs.symlinkSync(path.join(outside, 'y'), at('new.ts'))));
+  bad.push(await edit('Edit', at('d', 'x.ts'), () => { write(at('d', 'x.ts'), 'zz')(); fs.linkSync(at('d', 'x.ts'), at('d', 'second.ts')); }));
+  bad.push(await edit('Write', at('d', 'never.ts'), () => {}));
+  bad.push(await edit('Write', at('q', 'x.ts'), () => { fs.symlinkSync(outside, at('q')); write(path.join(outside, 'x.ts'))(); }));
+  bad.push(await edit('Write', at('d', 'old.ts'), write(at('d', 'old.ts')), { look: false }));
+  for (const b of bad) assert.deepEqual(b, { continue: false, stopReason: LANDED_OUTSIDE });
+  assert.equal(alarms.length, bad.length);
+  assert.ok(alarms.every(([words]) => words === LANDED_OUTSIDE));
+});
+
+test('I1: in a reply: the alarm is written down, ends it and is told; an edit waits for a background command, which the crew may stop', { skip }, async () => {
+  const w = world();
+  const told = [];
+  w.driver.on('landed-outside', (e) => told.push(e));
+  const file = path.join(w.job.worktree, 'x.ts');
+  const seen = [];
+  w.driver.queryFn = ({ prompt, options }) => {
+    const gen = (async function* () {
+      yield { type: 'system', subtype: 'init', session_id: 's', model: 'm', apiKeySource: 'none', cwd: options.cwd, permissionMode: 'default' };
+      await prompt[Symbol.asyncIterator]().next();
+      const call = (id, tool, input) => oneCall(options, { id, tool, input }, w.seen, () => false);
+      yield { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b1', task_type: 'local_bash', description: 'npm test' }, { task_id: 'a1', task_type: 'local_agent', subagent_type: 'x', description: 'a worker' }] };
+      seen.push(await call('w1', 'Write', { file_path: file, content: 'x' }), await call('k0', 'TaskStop', { task_id: 'other' }), await call('k1', 'TaskStop', { task_id: 'b1' }));
+      seen.push(await options.canUseTool('Edit', { file_path: file }, { toolUseID: 'late' }));
+      yield { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'a1', task_type: 'local_agent', subagent_type: 'x', description: 'a worker' }] };
+      seen.push(await call('w2', 'Write', { file_path: file, content: 'x' }));
+      fs.symlinkSync('/nowhere', file);
+      assert.deepEqual(options.hooks.PostToolUse[0].matcher, options.hooks.PostToolUseFailure[0].matcher);
+      seen.push(await options.hooks.PostToolUse[0].hooks[0]({ hook_event_name: 'PostToolUse', tool_name: 'Write', tool_input: { file_path: file, content: 'x' }, tool_use_id: 'w2' }));
+    })();
+    gen.interrupt = async () => {};
+    gen.setPermissionMode = async () => {};
+    return gen;
+  };
+  const v = await w.reply();
+  assert.equal(v.status, 'stopped');
+  assert.deepEqual(seen.map((x) => x.how ?? x.behavior ?? x.continue), ['denied', 'denied', 'ran', 'deny', 'ran', false]);
+  assert.match(seen[0].message, /Wait for the background command to finish first/);
+  assert.deepEqual(told.map((e) => [e.slug, e.reason]), [['one', LANDED_OUTSIDE]]);
+  assert.equal((await w.audit()).filter((l) => l.action === 'landed-outside').length, 1);
+  assert.deepEqual(w.cards, []);
+});
+
+test('I4: a package.json or a script of the job\'s that is a pipe holds nothing up', { skip, timeout: 20_000 }, async () => {
+  const w = world({ calls: [{ id: 'a', input: { command: 'npm run x' } }, { id: 'b', input: { command: 'bash run.sh' } }, { id: 'c', input: { command: 'node run.js' } }, { id: 'd', input: { command: 'npx x' } }] });
+  for (const n of ['package.json', 'run.sh', 'run.js']) execFileSync('mkfifo', [path.join(w.job.worktree, n)]);
+  const got = await run(w);
+  for (const id of ['a', 'b', 'c', 'd']) assert.equal(got(id).how, 'ran', id);
 });
 
 // ---------- rule 6: reads ----------
@@ -583,7 +689,7 @@ test('rule 2: settings that would widen the lock end the start, naming the line'
     [{ sandbox: { ripgrep: { command: 'x' } } }, /sandbox\.ripgrep/], [{ sandbox: { somethingNew: true } }, /somethingNew/], [{ sandbox: true }, /hold sandbox/], [{ sandbox: { network: 'x' } }, /sandbox\.network/],
     [{ permissions: { allow: ['Bash(ls)', 'Edit(~/x/**)'] } }, /permissions\.allow: Edit\(~\/x/], [{ permissions: { allow: ['Write'] } }, /Write/], [{ permissions: { allow: [' WebFetch(domain:x.com)'] } }, /WebFetch/], [{ permissions: { allow: [7] } }, /permissions\.allow/], [{ permissions: { allow: 'Edit' } }, /permissions\.allow/], [{ permissions: { additionalDirectories: ['/x'] } }, /additionalDirectories/],
     [{ env: { CLAUDE_CODE_TMPDIR: '/x' } }, /CLAUDE_CODE_TMPDIR/], [{ env: { BASH_ENV: '/x' } }, /BASH_ENV/],
-    [{ hooks: { PostToolUse: [{ hooks: [{ type: 'command', command: 'npx prettier --write' }] }] } }, /hooks\.PostToolUse: npx prettier/], [{ hooks: { Stop: [{ hooks: [{ command: './x.sh' }] }] } }, /hooks\.Stop/], [{ hooks: { Stop: [{ hooks: [{ command: 'tools/x.sh' }] }] } }, /hooks\.Stop/], [{ hooks: { Stop: [{ hooks: [{ command: 'node x.js' }] }] } }, /hooks\.Stop/], [{ hooks: { Stop: [{ hooks: [{ command: '"$CLAUDE_PROJECT_DIR"/x.sh' }] }] } }, /hooks\.Stop/], [{ apiKeyHelper: 'npm run key' }, /apiKeyHelper/], [{ statusLine: { command: 'bunx x' } }, /statusLine/],
+    [{ hooks: { PostToolUse: [{ hooks: [{ type: 'command', command: 'npx prettier --write' }] }] } }, /hooks\.PostToolUse: npx prettier/], [{ hooks: { Stop: [{ hooks: [{ command: './x.sh' }] }] } }, /hooks\.Stop/], [{ hooks: { Stop: [{ hooks: [{ command: 'tools/x.sh' }] }] } }, /hooks\.Stop/], [{ hooks: { Stop: [{ hooks: [{ command: 'node x.js' }] }] } }, /hooks\.Stop/], ...[{ command: 'node', args: ['./x.js'] }, { command: 'node', args: ['tools/x.js'] }, { type: 'script', file: 'x.sh' }, { command: 'bash scripts/x.sh' }, { command: 'python3 tools/x.py' }, { command: 'tsx x.ts' }, { command: '/bin/sh -c "a/b.sh"' }].map((h) => [{ hooks: { Stop: [{ hooks: [h] }] } }, /hooks\.Stop/]), [{ hooks: { Stop: [{ hooks: [{ command: '"$CLAUDE_PROJECT_DIR"/x.sh' }] }] } }, /hooks\.Stop/], [{ apiKeyHelper: 'npm run key' }, /apiKeyHelper/], [{ statusLine: { command: 'bunx x' } }, /statusLine/],
   ]) assert.throws(() => userParts({ settings: text(o) }), (err) => words.test(err.message) && /^The locked workspace can't be made/.test(err.message), text(o));
   for (const bad of ['{', '[]', 'null', '7']) assert.throws(() => userParts({ settings: bad }), /can't be read/);
   assert.throws(() => userParts({ claude: '{' }), /can't be read/);

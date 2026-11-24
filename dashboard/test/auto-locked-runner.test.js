@@ -148,6 +148,17 @@ test('a lock that can\'t start: no session, the job\'s lock given back, Auto sto
   assert.equal(w.record().stopped?.at, at);
 });
 
+test('a file that may have landed outside stops Auto, once, with one notice', only, async (t) => {
+  const w = await world(t);
+  await w.start();
+  await w.idle();
+  for (let k = 0; k < 2; k++) w.driver.emit('landed-outside', { featureDir: w.dir, slug: SLUG, title: 'x', reason: 'A file this job wrote may have landed outside its folder, so it needs you.' });
+  await w.until(() => w.record()?.stopped, 'the stop');
+  assert.equal(w.record().stopped.reason, 'A file this job wrote may have landed outside its folder, so it needs you.');
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(w.notes.filter((n) => /landed outside/.test(n.body)).length, 1);
+});
+
 test('records that could not be read are not taken for "not locked"', only, async (t) => {
   const w = await world(t);
   await w.start();
