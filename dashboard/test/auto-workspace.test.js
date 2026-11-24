@@ -92,7 +92,7 @@ async function world(t, { platform = 'darwin', lockedStarts = undefined, orgRemo
   t.after(async () => { await idle().catch(() => {}); runner.stop(); }); // the temp folder is left behind
   return {
     root, dirs, org, repo, base, g, gh, ghCalls, seen, sessions, optionsOf, until, idle, lines,
-    get runner() { return runner; }, get hooks() { return hooks; }, get driver() { return hooks.driver; },
+    get runner() { return runner; }, get hooks() { return hooks; }, get driver() { return hooks.driver; }, get state() { return hooks.driver.state; },
     recordOf: (slug) => sessions()[path.join(dirs.features, slug)]?.auto ?? null,
     place: (slug) => path.join(root, slug),
     start: (body = {}, internal = {}) => hooks.startJob({ description: 'ORBIT-526: Status filter', ticket: TICKET, kind: 'feature', repoPath: repo, options: { auto: true, level: 1 }, ...body }, internal),
@@ -230,14 +230,75 @@ test('a failure to make it fails the start in words and leaves nothing recorded;
   assert.equal((await w.start({}, { autoStart: { tag: 'auto' } })).slug, SLUG, 'the same name again');
   await w.idle();
   assert.equal(w.seen[0].options.cwd, w.place(SLUG));
-  // A failure after the workspace was made: the record goes, the worktree stays for the next try.
-  const x = await world(t);
-  x.driver.start = async () => { throw new Error('The Foreman could not be started.'); };
-  await assert.rejects(x.start(), /could not be started/);
-  assert.equal(x.recordOf(SLUG), null);
-  assert.equal('locked' in x.optionsOf(SLUG), false);
   const none = await world(t, { orgRemote: false });
   await assert.rejects(none.start(), /orbit has no org remote on GitHub that Starbase knows\. To start it without one, turn off "Run Auto jobs in a locked workspace" in Settings, Workflow\./);
+});
+
+test('a start that fails once its folder is there is taken back: the record, and the folder moved to where a restart puts the old one; the next try starts in the same folder and worktree', { skip, timeout: 60_000 }, async (t) => {
+  const w = await world(t);
+  const dir = path.join(w.dirs.features, SLUG);
+  const start = w.driver.start;
+  const failing = (what) => { w.driver.start = async () => { w.driver.start = start; throw new Error(what); }; };
+  const archive = () => fs.readdir(path.join(w.dirs.features, '.restarted')).catch(() => []);
+  const gone = async () => { assert.equal(w.sessions()[dir], undefined); assert.equal(fsSync.existsSync(dir), false); };
+  failing('The Foreman could not be started.');
+  await assert.rejects(w.start({}, { autoStart: { tag: 'auto' } }), /^Error: The Foreman could not be started\.$/);
+  await gone();
+  const [first] = await archive();
+  assert.match(first, new RegExp(`^${SLUG}-\\d{4}-\\d\\d-\\d\\d$`));
+  assert.equal(JSON.parse(await fs.readFile(path.join(w.dirs.features, '.restarted', first, 'options.json'), 'utf8')).title, 'ORBIT-526: Status filter', 'nothing is deleted');
+  // The reply's own audit line can't be written: the driver never starts it.
+  const audit = w.state.audit;
+  w.state.audit = async (line) => { if (line.action === 'send') { w.state.audit = audit; throw new Error('The disk is full.'); } return audit.call(w.state, line); };
+  await assert.rejects(w.start({}, { autoStart: { tag: 'auto' } }), /The disk is full/);
+  await gone();
+  assert.equal((await archive()).length, 2);
+  assert.equal((await w.lines()).filter((l) => l.action === 'start-taken-back').length, 2);
+  assert.equal(w.seen.length, 0);
+  // Then it works: the same slug, folder and worktree, and one org branch.
+  const { slug } = await w.start({}, { autoStart: { tag: 'auto' } });
+  await w.idle();
+  assert.equal(slug, SLUG);
+  assert.deepEqual([w.recordOf(SLUG).locked, w.seen[0].options.cwd], [true, w.place(SLUG)]);
+  assert.deepEqual([w.worktrees(), w.ghCalls.length], [[w.repo, w.place(SLUG)], 1]);
+});
+
+test('his own start, with Auto off, is taken back the same way; a record that was there before is put back', { skip, timeout: 60_000 }, async (t) => {
+  const w = await world(t);
+  const dir = path.join(w.dirs.features, 'visit-export-button');
+  await w.state.setSession(dir, { sentNudges: ['x'] });
+  const start = w.driver.start;
+  w.driver.start = async () => { w.driver.start = start; throw new Error('No.'); };
+  const body = { description: 'Visit export button', ticket: undefined, options: { level: 1, auto: true } };
+  await assert.rejects(w.start(body), /No\./);
+  assert.equal(fsSync.existsSync(dir), false);
+  const { updatedAt: _at, ...kept } = w.sessions()[dir];
+  assert.deepEqual(kept, { sentNudges: ['x'] });
+  w.driver.start = async () => { w.driver.start = start; throw new Error('No.'); };
+  await assert.rejects(w.start({ ...body, options: { level: 1 } }), /No\./);
+  assert.equal(fsSync.existsSync(dir), false);
+  assert.equal((await w.start({ ...body, options: { level: 1 } })).slug, 'visit-export-button');
+});
+
+test('once a reply started nothing is taken back, whatever fails after', { skip, timeout: 60_000 }, async (t) => {
+  // The start's own lines can't be written.
+  const w = await world(t);
+  const audit = w.state.audit;
+  w.state.audit = async (line) => { if (line.action === 'new-job') throw new Error('The disk is full.'); return audit.call(w.state, line); };
+  await assert.rejects(w.start(), /The disk is full/);
+  await w.idle();
+  assert.deepEqual([w.recordOf(SLUG).locked, fsSync.existsSync(path.join(w.dirs.features, SLUG)), w.seen.length], [true, true, 1]);
+  // The driver started the reply, and then its own answer failed.
+  const x = await world(t);
+  const start = x.driver.start;
+  x.driver.start = async (...a) => { await start.apply(x.driver, a); throw new Error('A listener failed.'); };
+  await assert.rejects(x.start(), /A listener failed/);
+  x.driver.start = start;
+  await x.idle();
+  assert.deepEqual([x.recordOf(SLUG).on, x.recordOf(SLUG).locked, fsSync.existsSync(path.join(x.dirs.features, SLUG)), x.seen.length], [true, true, true, 1]);
+  await x.handle({ type: 'reply', slug: SLUG, text: 'Carry on.' });
+  await x.idle();
+  assert.equal(x.seen.at(-1).options.cwd, x.place(SLUG));
 });
 
 test('the page shows the repository, worktree, branch and base from the start, from Starbase\'s own record, not a guess', { skip, timeout: 60_000 }, async (t) => {
@@ -309,6 +370,18 @@ test('a restart is still refused once the org branch holds something', { skip, t
   const tree = w.g(w.org, 'rev-parse', `${w.base}^{tree}`);
   const more = w.g(w.org, 'commit-tree', tree, '-p', w.base, '-m', 'work');
   w.g(w.org, 'update-ref', `refs/heads/${BRANCH}`, more);
+  await new Promise((r) => setTimeout(r, 1600));
+  await assert.rejects(w.handle({ type: 'restart', slug: SLUG, model: FABLE }), /already on the remote \(moxie\)/);
+});
+
+test('a restart of a job on another branch than its workspace\'s: that branch on a remote still refuses', { skip, timeout: 60_000 }, async (t) => {
+  const w = await world(t);
+  await w.start();
+  await w.idle();
+  await w.handle({ type: 'auto', slug: SLUG, on: false });
+  w.g(w.repo, 'branch', 'feature/other', w.base);
+  w.g(w.org, 'update-ref', 'refs/heads/feature/other', w.base);
+  await fs.writeFile(path.join(w.dirs.features, SLUG, 'status.json'), JSON.stringify({ schema_version: 2, slug: SLUG, title: 'x', stage: 'plan', stage_state: 'working', repo: { path: w.repo }, branch: 'feature/other', ticket: { key: 'ORBIT-526' }, updated_at: new Date().toISOString() }));
   await new Promise((r) => setTimeout(r, 1600));
   await assert.rejects(w.handle({ type: 'restart', slug: SLUG, model: FABLE }), /already on the remote \(moxie\)/);
 });

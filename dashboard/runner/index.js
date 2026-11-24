@@ -40,7 +40,7 @@ import { renderMarkdown, indexIds } from '../lib/markdown.js';
 import * as git from '../lib/git.js';
 import { recentRepos, checkRepo, reposDoor, ticketRepo, repoByName, keptAnswer } from '../lib/repos.js';
 import { HttpError } from '../lib/http-guard.js';
-import { RestartFailed, restartJob } from '../lib/restart.js';
+import { RestartFailed, dated, planRestart, restartJob } from '../lib/restart.js';
 import { liveTerminals } from '../lib/live.js';
 import { readHookSessions } from '../lib/hook-events.js';
 import { classify, githubOwner, matchRule, POLICIES } from '../lib/policy.js';
@@ -499,6 +499,7 @@ export async function createRunner(config) {
   const locksNewJobs = async () => lockedStarts?.platform === 'darwin' && (await state.getSettings()).workflow.autoLock !== false;
   /** Makes a new job's worktree, branch and org branch (lib/auto-worktree.js). A failure is the start's, in words. */
   async function makeWorkspace({ repo, slug, featureDir, branch }) {
+    let made;
     try {
       const hit = await local.registry?.profileFor(repo).catch(() => null);
       const profile = hit?.ok ? hit.profile : null;
@@ -510,12 +511,14 @@ export async function createRunner(config) {
         repo, slug, branch, orgRemote, orgRepo, profileWorktree: placeFor(slug), gh: lockedStarts.gh,
         otherWorktrees: (await features()).filter((x) => x.dir !== featureDir).map((x) => placeFor(path.basename(x.dir))),
       });
-      await state.audit({ action: 'auto-worktree', featureDir, slug, orgRepo, ...workspace });
+      made = { workspace, orgRemote, orgRepo };
       autoGitCache.delete(`worktrees\u0000${path.resolve(repo)}`); // git lists one more now
-      return { workspace, words: `Locked workspace: ${PRODUCT} has already made this job's worktree and branch, and this session runs in it.\n- Worktree: ${workspace.worktree}\n- Branch: ${workspace.branch}, from ${orgRemote}/main at ${workspace.base} (the base). The branch of the same name is on ${orgRepo} too.\nWork there. Don't make another worktree or branch, and don't work in the main checkout.` };
     } catch (err) {
       throw new HttpError(409, `The locked workspace could not be made, so the job did not start. ${err.message}`, { code: 'no-workspace' });
     }
+    const { workspace, orgRemote, orgRepo } = made;
+    await state.audit({ action: 'auto-worktree', featureDir, slug, orgRepo, ...workspace });
+    return { workspace, words: `Locked workspace: ${PRODUCT} has already made this job's worktree and branch, and this session runs in it.\n- Worktree: ${workspace.worktree}\n- Branch: ${workspace.branch}, from ${orgRemote}/main at ${workspace.base} (the base). The branch of the same name is on ${orgRepo} too.\nWork there. Don't make another worktree or branch, and don't work in the main checkout.` };
   }
 
   async function crewModels() {
@@ -3384,6 +3387,44 @@ export async function createRunner(config) {
     return { ...reply, sent: true, run };
   }
 
+  /**
+   * Takes back what a start made before it failed, for any new job whose reply never started (`replied`): its private folder
+   * moves to where a restart puts an old one (<features>/.restarted/<slug>-<date>; nothing is deleted) and the record is as
+   * it was before. A locked job's worktree and branches stay: the next try takes them up. The last look and the move are one
+   * step, so no reply can start in between. Returns whether it was taken back (nothing made counts).
+   */
+  async function takeBackStart({ featureDir, slug, recordBefore, replied, err }) {
+    let movedTo = null;
+    try {
+      const archiveRoot = path.join(FEATURES_DIR, '.restarted');
+      if (fs.existsSync(featureDir)) {
+        await fsp.mkdir(archiveRoot, { recursive: true });
+        movedTo = planRestart({ slug, branch: null, worktree: null, archiveRoot }, { today: dated(), existingArchives: (await fsp.readdir(archiveRoot)).map((n) => path.join(archiveRoot, n)) }).archiveDir;
+      }
+      if (replied()) return false;
+      if (movedTo) fs.renameSync(featureDir, movedTo);
+    } catch (e) {
+      console.warn(`The folder of a start that failed (${slug}) was not moved away: ${e.message}`);
+      return false;
+    }
+    invalidate();
+    try {
+      await autoLocked(featureDir, async () => {
+        const plain = (r) => { const { updatedAt: _at, ...rest } = r ?? {}; return rest; }; // eslint-disable-line no-unused-vars
+        if (JSON.stringify(plain(await state.sessionFor(featureDir))) === JSON.stringify(plain(recordBefore))) return;
+        await state.clearSession(featureDir);
+        if (recordBefore) await state.setSession(featureDir, plain(recordBefore));
+      });
+    } catch (e) {
+      console.warn(`The record of a start that failed (${slug}) was not taken out: ${e.message}`);
+      return false;
+    } finally {
+      if (movedTo) await state.audit({ action: 'start-taken-back', featureDir, slug, movedTo, error: String(err?.message ?? err).slice(0, 500) }).catch(() => {});
+      invalidate();
+    }
+    return true;
+  }
+
   const HANDLERS = {
     // POST /api/jobs: a new job.
     // `internal` is only ever passed by Auto start and the restart (never from a request): { autoStart: { tag } } turns Auto
@@ -3473,6 +3514,9 @@ export async function createRunner(config) {
       }
       const featureDir = path.join(FEATURES_DIR, slug);
       let autoWritten = false;
+      let started = false;
+      const runsBefore = new Set(driver.list().map((r) => r.id));
+      const recordBefore = structuredClone(await state.sessionFor(featureDir).catch(() => null));
       try {
         const inAuto = options.auto === true && autoAllowed({ level: options.level }).ok;
         const branch = ticket ? ticketBranch(kind, slug, { profile, ticket, name: named.name }) : ticketBranch(kind, slug);
@@ -3519,7 +3563,7 @@ export async function createRunner(config) {
           : '';
         const text = `${conductor} ${description}${kind === 'bug' && conductor === '/feature' ? ' (This is a bug fix.)' : ''} Private folder: ${featureDir}\n\nJob options (also in options.json in that folder; read it before every stage):\n${kind === 'bug' ? '- Kind: bug fix.\n' : ''}${describeOptions(optionsOut).map((l) => `- ${l}`).join('\n')}${fromTicket ? `\n\n${fromTicket.brief}` : ''}${lock ? `\n\n${lock.words}` : ''}${tail}`;
         const run = await driver.start({ featureDir, slug, title: description, cwd, sessionId, model, text, kind, newJob: true, additionalDirectories: lock ? lockedDirs(lock.workspace, featureDir) : await readDirs() });
-        autoWritten = false; // the job has started: its record stays, whatever fails after
+        started = true; // its folder and record stay, whatever fails after
         await state.audit({ action: 'new-job', featureDir, slug, repo: repo.path, model, description, options, fromSession: from ? { id: from.id, mode: from.mode, forkedTo: from.forkedTo } : undefined, ticket: ticket?.key });
         // Where a ticket's job's name came from: the model, you, the old job (a restart) or the title (today's rule).
         if (named) await state.audit({ action: 'name', featureDir, slug, name: named.name ?? shortTitle(ticket.title), by: named.by }).catch(() => {});
@@ -3529,9 +3573,14 @@ export async function createRunner(config) {
         if (ticket && !internal.autoStart) await autoStarter.clearFailed(ticket.key).catch(() => {});
         return { run, slug };
       } catch (err) {
-        // The start failed: the Auto record it wrote (and options.json's mirror of it) is taken out again, so no job
-        // is left in Auto that never started (nor was its `on` line written: that comes after the start).
-        if (autoWritten) {
+        // Did a reply start all the same (the driver lists it, or someone's send to the new card did)? Then it is a job.
+        const replied = () => started || driver.list().some((r) => r.featureDir === featureDir && !runsBefore.has(r.id));
+        // The start failed and no reply ever started: what it made is taken back, so the same ticket can be started again
+        // under the same name, in the same worktree. A restart takes its own start back (lib/restart.js).
+        const back = !internal.restartOf && await takeBackStart({ featureDir, slug, recordBefore, replied, err });
+        // Else, the Auto record it wrote (and options.json's mirror of it) is taken out again, so no job is left in Auto
+        // that never started (nor was its `on` line written: that comes after the start).
+        if (autoWritten && !back && !replied()) {
           try { await state.setSession(featureDir, { auto: null }); } catch (e) { console.warn(`Auto: the record of a failed start (${slug}) not taken out: ${e.message}`); }
           try { await writeAutoOption(featureDir, { on: false, since: null }); } catch { /* no options.json yet */ }
         }
@@ -3842,7 +3891,8 @@ export async function createRunner(config) {
           // A branch Starbase only guessed, and the worktree it found through it, may be another job's: never moved or renamed (lib/locate.js).
           repoPath: repo.path, branch: ownBranch(f), baseBranch: f.baseBranch ?? null, worktree: ownWorktree(f), prs: f.prs, running: false,
           // The org branch Starbase made with a locked job's worktree, as it made it: no reason not to start the job again.
-          madeAt: knownWorkspace(f.auto)?.base ?? null,
+          // Only that branch: once Auto is off the job may be on another.
+          madeAt: ownBranch(f) && knownWorkspace(f.auto)?.branch === ownBranch(f) ? knownWorkspace(f.auto).base : null,
           terminalOpen: drive.mode === 'terminal-open' || (drive.mode === 'terminal' && drive.terminals.length > 0),
           lastRunInTerminal: drive.mode === 'terminal' && drive.terminals.length === 0,
           options: f.options, archiveRoot: path.join(FEATURES_DIR, '.restarted'),

@@ -143,14 +143,17 @@ export function beganOf(record) {
 const LOCK_PATHS = ['worktree', 'gitDir', 'gitCommonDir'];
 const LOCK_FIELDS = ['worktree', 'branch', 'base', 'gitDir', 'gitCommonDir'];
 
+/** Is there anything of a locked workspace in this record: locked, or one of its fields? A record that is not whole counts. */
+const saysLocked = (record) => Boolean(record) && ((record.locked ?? false) !== false || LOCK_FIELDS.some((k) => (record[k] ?? null) !== null));
+
 /**
  * A locked job's workspace, { worktree, branch, base, gitDir, gitCommonDir }, from its Auto record, whether Auto is on or
- * off; null for a job that is not locked. Throws when the record says locked and its workspace is not whole: such a job
- * must not be taken for an unlocked one.
+ * off; null for a job that is not locked. Throws when the record is neither (saysLocked): such a job must not be taken for
+ * an unlocked one.
  */
 export function workspaceOf(record) {
-  if (record?.locked !== true) return null;
-  const whole = LOCK_PATHS.every((k) => typeof record[k] === 'string' && record[k].startsWith('/')) && typeof record.branch === 'string' && record.branch !== '' && /^[0-9a-f]{40}$/.test(record.base);
+  if (!saysLocked(record)) return null;
+  const whole = record.locked === true && LOCK_PATHS.every((k) => typeof record[k] === 'string' && record[k].startsWith('/')) && typeof record.branch === 'string' && record.branch !== '' && /^[0-9a-f]{40}$/.test(record.base);
   if (!whole) throw new Error('This job has a locked workspace, but Starbase\'s record of it is not whole, so nothing can run in it.');
   return Object.fromEntries(LOCK_FIELDS.map((k) => [k, record[k]]));
 }
@@ -158,9 +161,10 @@ export function workspaceOf(record) {
 /**
  * Does this job's session run inside the lock now? Only while it is locked and its Auto is on, stopped or not. Once Auto is
  * off (the person switched it off, or it finished at PR #1) the job is theirs: the lock is off and today's rules apply,
- * though its replies still run in its worktree. Switched on again, it is locked again.
+ * though its replies still run in its worktree. Switched on again, it is locked again. A record that is not whole counts as
+ * locked: its lock can't be made (workspaceOf throws), so nothing of it runs.
  */
-export const lockedNow = (record) => record?.locked === true && record.on === true;
+export const lockedNow = (record) => saysLocked(record) && record.on === true;
 
 const riskyOf = (record) => (Number.isInteger(record?.risky) && record.risky > 0 ? record.risky : 0);
 
@@ -173,7 +177,8 @@ export function finishBody({ level = null, risky = 0 } = {}) {
   return `PR #1 is open.${level === 3 ? ' L3.' : ''}${n === 1 ? ' 1 risky call.' : n > 1 ? ` ${n} risky calls.` : ''}`;
 }
 
-const lockFields = (from) => (from?.locked === true ? { locked: true, ...Object.fromEntries(LOCK_FIELDS.map((k) => [k, from[k]])) } : {});
+// The lock's fields as they are, whole or not: turning Auto on never makes a damaged record a clean one.
+const lockFields = (from) => Object.fromEntries(['locked', ...LOCK_FIELDS].filter((k) => from && from[k] !== undefined).map((k) => [k, from[k]]));
 
 /**
  * The record after turning Auto on or off. On starts fresh (since now, nothing stopped, no steps
@@ -237,7 +242,7 @@ export function autoGroup(record, { closed = false } = {}) {
  */
 export function autoOption(record, level = null) {
   const on = record?.on === true && !aboveAuto(level);
-  return { on, since: on ? record.since ?? null : null, ...(record?.locked === true ? { locked: true } : {}) };
+  return { on, since: on ? record.since ?? null : null, ...(saysLocked(record) ? { locked: true } : {}) };
 }
 
 /**

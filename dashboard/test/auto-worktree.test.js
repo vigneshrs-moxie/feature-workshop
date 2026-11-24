@@ -142,24 +142,63 @@ test('a second try: the worktree that is there is used when it is clean, and is 
   assert.deepEqual(two, { ...one, base: third });
   assert.equal(w.g(one.worktree, 'rev-parse', 'HEAD'), third);
   assert.equal(w.g(one.worktree, 'status', '--porcelain'), '');
-  // Ahead of it: commits on top of the base.
+  // Commits ahead of it can't be this job's: no session of it has run.
   const mine = w.commit(one.worktree, 'work.txt');
-  assert.equal((await w.make()).base, third);
-  assert.equal(w.g(one.worktree, 'rev-parse', 'HEAD'), mine);
-  // Its own commits, and the org main has moved: not the same base any more.
+  await assert.rejects(w.make(), /has commits that are not on the main of moxie/);
   w.orgCommit('four.txt');
-  await assert.rejects(w.make(), /has commits that don't start from the newest main/);
+  await assert.rejects(w.make(), /has commits that are not on the main of moxie/);
   assert.equal(w.g(one.worktree, 'rev-parse', 'HEAD'), mine, 'left as it was');
 });
 
-test('a worktree that is there with changes in it fails the start in words', { skip }, async () => {
-  const w = world();
-  const { worktree } = await w.make();
-  fs.writeFileSync(path.join(worktree, 'left.txt'), 'x');
-  await assert.rejects(w.make(), /has changes in it/);
+test('a worktree that is there with anything in it but the checkout fails the start in words: changed, new, ignored (an env file), settings of its own, a submodule that is filled', { skip }, async () => {
+  const start = async () => {
+    const w = world();
+    fs.writeFileSync(path.join(w.seed, '.gitignore'), '.env.local\nnode_modules/\n');
+    w.orgCommit('ignores.txt');
+    return { w, ...(await w.make()) };
+  };
+  const refused = (w, words) => assert.rejects(w.make(), words);
+  const CHANGED = /has something in it besides the checkout/;
+  let t = await start();
+  fs.writeFileSync(path.join(t.worktree, 'one.txt'), 'changed\n');
+  await refused(t.w, CHANGED);
+  t = await start();
+  fs.writeFileSync(path.join(t.worktree, 'left.txt'), 'x');
+  await refused(t.w, CHANGED);
+  t.w.g(t.w.repo, 'config', 'status.showUntrackedFiles', 'no');
+  await refused(t.w, CHANGED);
+  t = await start();
+  fs.mkdirSync(path.join(t.worktree, 'app'));
+  fs.writeFileSync(path.join(t.worktree, 'app', '.env.local'), 'SECRET=1');
+  await refused(t.w, CHANGED);
+  t = await start();
+  fs.mkdirSync(path.join(t.worktree, 'node_modules', 'x'), { recursive: true });
+  fs.writeFileSync(path.join(t.worktree, 'node_modules', 'x', 'i.js'), '');
+  await refused(t.w, CHANGED);
+  t = await start();
+  fs.writeFileSync(path.join(t.gitDir, 'config.worktree'), '');
+  await refused(t.w, /has git settings of its own/);
+  t = await start();
+  // A submodule's folder, which git status is told not to look into.
+  t.w.g(t.w.seed, 'update-index', '--add', '--cacheinfo', `160000,${t.w.first},sub`);
+  fs.mkdirSync(path.join(t.w.seed, 'sub'));
+  t.w.orgCommit('sub.txt');
+  const again = await t.w.make();
+  assert.deepEqual(fs.readdirSync(path.join(again.worktree, 'sub')), []);
+  fs.writeFileSync(path.join(again.worktree, 'sub', '.env'), 'SECRET=1');
+  await refused(t.w, CHANGED);
 });
 
-test('the branch alone is there (no worktree): used at the base or behind it; with commits of its own off an older main it fails', { skip }, async () => {
+test('the fetch leaves the main checkout\'s FETCH_HEAD alone and keeps a pack', { skip }, async () => {
+  const w = world();
+  await w.make();
+  assert.equal(fs.existsSync(path.join(w.repo, '.git', 'FETCH_HEAD')), false);
+  const objects = path.join(w.repo, '.git', 'objects');
+  assert.equal(fs.existsSync(path.join(objects, w.newer.slice(0, 2), w.newer.slice(2))), false, 'not a loose object');
+  assert.ok(fs.readdirSync(path.join(objects, 'pack')).some((n) => n.endsWith('.pack')));
+});
+
+test('the branch alone is there (no worktree): used at the base or behind it; with commits of its own, ahead of the main or off an older one, it fails', { skip }, async () => {
   const w = world();
   w.g(w.repo, 'branch', BRANCH, w.first);
   assert.equal((await w.make()).base, w.newer);
@@ -167,8 +206,13 @@ test('the branch alone is there (no worktree): used at the base or behind it; wi
   const x = world();
   const own = x.commit(x.repo, 'mine.txt');
   x.g(x.repo, 'branch', BRANCH, own);
-  await assert.rejects(x.make(), /has commits that don't start from the newest main/);
+  await assert.rejects(x.make(), /has commits that are not on the main of moxie/);
   assert.equal(fs.existsSync(path.join(x.root, SLUG)), false);
+  const y = world();
+  y.g(y.repo, 'fetch', '-q', 'moxie');
+  y.g(y.repo, 'reset', '-q', '--keep', 'moxie/main');
+  y.g(y.repo, 'branch', BRANCH, y.commit(y.repo, 'mine.txt'));
+  await assert.rejects(y.make(), /has commits that are not on the main of moxie/, 'ahead of it');
 });
 
 test('a branch checked out somewhere else, a place with something else in it, a link, and a worktree git still lists but is gone: each fails in words', { skip }, async () => {

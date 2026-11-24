@@ -8,11 +8,14 @@
 //   worktreePlace(…)     where a job's worktree goes
 //
 // What is there already (a second try, or a job that was started again):
-//   the worktree     used when it is this job's place and branch, nothing in it has changed, and the branch is at the org's
-//                    main, ahead of it, or only behind it (then it is moved up to it, a fast-forward);
-//   the branch       with no worktree: the same;
+//   the worktree     used when it is this job's place and branch, has nothing in it but the checkout (ignored files count:
+//                    an env file an earlier job left must not be in a locked folder), no git settings of its own, and its
+//                    branch has no commit that is not on the org's main;
+//   the branch       with no worktree: the same last rule. No session of this job has run, so no commit can be its own.
+//                    One that is behind is moved up to the org's main (a fast-forward);
 //   the org branch   used when it is at the org's main or at an older commit of it.
-// Anything else fails. A start that fails later leaves the worktree and the branches; the next try uses them.
+// Anything else fails. A start that fails later leaves the worktree and the branches; the next try uses them (the runner
+// takes back the rest, so it has the same name).
 //
 // Every git here runs with its hooks off (a post-checkout hook must not run) and goes into no submodule, and none runs inside a worktree that was
 // there before its .git file has been seen to point at this repository.
@@ -24,7 +27,7 @@ import { NEVER_JOB_BRANCH, slugWorktreeOf } from './auto-context.js';
 import { runGit } from './git.js';
 import { ORG_REMOTES } from './hard-lines.js';
 
-const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never', '-c', 'submodule.recurse=false'];
+const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never', '-c', 'submodule.recurse=false', '-c', 'fetch.unpackLimit=1'];
 const QUICK_MS = 20_000;
 const SLOW_MS = 180_000; // a fetch, or the checkout of a large repository
 const NAME = /^[A-Za-z0-9][\w.-]{0,99}$/;
@@ -106,6 +109,38 @@ function recordOf(worktree, gitCommonDir) {
   return gitDir;
 }
 
+const same = (a, b) => fold(real(a) ?? path.resolve(a)) === fold(real(b) ?? path.resolve(b));
+
+/**
+ * What is here already of the job's worktree and branch, read and never changed: { listed (the worktree at its place, to
+ * take up, or null), tip (its branch's commit, or null) }. Throws, in words, for anything that can't be this job's.
+ */
+async function whatIsThere({ run, tipOf, isIn, main, place, branch, base, orgRemote, gitCommonDir }) {
+  const list = parseList(await run(main, ['worktree', 'list', '--porcelain']).catch((err) => fail(`The repository's worktrees could not be read: ${said(err)}`)));
+  const st = lstat(place);
+  const listed = list.slice(1).find((x) => same(x.path, place)) ?? null;
+  if (st && (!st.isDirectory() || !listed)) fail(`There is already something at ${place} that is not this job's worktree. Move it away, then start the job again.`);
+  if (!st && listed) fail(`Git still lists a worktree at ${place}, but the folder is gone. Run git worktree prune in ${main}, then start the job again.`);
+  if (listed && listed.branch !== branch) fail(`The worktree at ${place} is on another branch (${listed.branch ?? 'none'}), so it can't be this job's. Move it away, then start the job again.`);
+  const elsewhere = list.find((x) => x.branch === branch && !same(x.path, place));
+  if (elsewhere) fail(`The branch ${branch} is already checked out in ${elsewhere.path}.`);
+  const tip = await tipOf(`refs/heads/${branch}`);
+  if (tip && !(await isIn(tip, base))) fail(`The branch ${branch} is already there and has commits that are not on the main of ${orgRemote}, so it can't be this job's. Rename it if it is not needed, then start the job again.`);
+  if (!listed) return { listed, tip };
+  // Before any git runs in it: its pointers. Then nothing but the checkout, whatever the person's status settings hide.
+  const gitDir = recordOf(place, gitCommonDir);
+  if (lstat(path.join(gitDir, 'config.worktree'))) fail(`The worktree at ${place} has git settings of its own, so it can't be used. Move it away, then start the job again.`);
+  let more;
+  try {
+    more = (await run(place, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=all'])).trim() !== '';
+    // Status was told not to look into a submodule's folder: an empty one is the checkout's, as git leaves it.
+    const subs = (await run(place, ['ls-files', '-s', '-z'])).split('\0').filter((l) => l.startsWith('160000 ')).map((l) => path.join(place, l.slice(l.indexOf('\t') + 1)));
+    more ||= subs.some((d) => lstat(d) && (!lstat(d).isDirectory() || fs.readdirSync(d).length > 0));
+  } catch (err) { fail(`The worktree at ${place} could not be read: ${said(err)}`); }
+  if (more) fail(`The worktree at ${place} has something in it besides the checkout (changed, new or ignored files). Move it away, then start the job again.`);
+  return { listed, tip };
+}
+
 // One at a time in a repository: two fetches at once would want the same ref.
 const turns = new Map();
 function inTurn(key, fn) {
@@ -153,7 +188,8 @@ export async function makeAutoWorktree({ repo, slug, branch, orgRemote, orgRepo,
     const isIn = async (a, b) => { try { await run(repo, ['merge-base', '--is-ancestor', a, b]); return true; } catch { return false; } };
 
     // The org's main, fresh. The refspec is written out: whatever the remote's own says, this ref is the commit fetched now.
-    try { await run(repo, ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', orgRemote, `+refs/heads/main:refs/remotes/${orgRemote}/main`], SLOW_MS); } catch (err) { fail(`The org's main could not be fetched from ${orgRemote}: ${said(err)}`); }
+    // Never the person's FETCH_HEAD (their own pull may be about to read it), and kept as a pack.
+    try { await run(repo, ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', orgRemote, `+refs/heads/main:refs/remotes/${orgRemote}/main`], SLOW_MS); } catch (err) { fail(`The org's main could not be fetched from ${orgRemote}: ${said(err)}`); }
     const base = await tipOf(`refs/remotes/${orgRemote}/main`);
     if (!base || !SHA.test(base)) fail(`Git does not know ${orgRemote}/main after the fetch, so the job's worktree can't be made.`);
 
@@ -167,25 +203,8 @@ export async function makeAutoWorktree({ repo, slug, branch, orgRemote, orgRepo,
     const there = await onOrg();
     if (there) await checkOrg(there);
 
-    // What is here already. A branch of the job's can be at the base, ahead of it, or behind it with nothing of its own.
-    const list = parseList(await run(repo, ['worktree', 'list', '--porcelain']).catch((err) => fail(`The repository's worktrees could not be read: ${said(err)}`)));
-    const same = (a, b) => fold(real(a) ?? path.resolve(a)) === fold(real(b) ?? path.resolve(b));
-    const st = lstat(place);
-    const listed = list.slice(1).find((x) => same(x.path, place)) ?? null;
-    if (st && (!st.isDirectory() || !listed)) fail(`There is already something at ${place} that is not this job's worktree. Move it away, then start the job again.`);
-    if (!st && listed) fail(`Git still lists a worktree at ${place}, but the folder is gone. Run git worktree prune in ${main}, then start the job again.`);
-    if (listed && listed.branch !== branch) fail(`The worktree at ${place} is on another branch (${listed.branch ?? 'none'}), so it can't be this job's. Move it away, then start the job again.`);
-    const elsewhere = list.find((x) => x.branch === branch && !same(x.path, place));
-    if (elsewhere) fail(`The branch ${branch} is already checked out in ${elsewhere.path}.`);
-    const tip = await tipOf(`refs/heads/${branch}`);
-    if (tip && !(await isIn(base, tip)) && !(await isIn(tip, base))) fail(`The branch ${branch} is already there and has commits that don't start from the newest main of ${orgRemote}. Rename it if it is not needed, then start the job again.`);
-
-    if (listed) {
-      recordOf(place, gitCommonDir); // before any git runs in it
-      let changes;
-      try { changes = await run(place, ['status', '--porcelain', '--ignore-submodules=all']); } catch (err) { fail(`The worktree at ${place} could not be read: ${said(err)}`); }
-      if (changes.trim()) fail(`The worktree at ${place} has changes in it that are not committed. Commit them or move it away, then start the job again.`);
-    } else {
+    const { listed, tip } = await whatIsThere({ run, tipOf, isIn, main, place, branch, base, orgRemote, gitCommonDir });
+    if (!listed) {
       try { await run(repo, ['worktree', 'add', ...(tip ? [place, branch] : ['--no-track', '-b', branch, place, base])], SLOW_MS); } catch (err) { fail(`The job's worktree could not be made at ${place}: ${said(err)}`); }
     }
 
@@ -193,11 +212,10 @@ export async function makeAutoWorktree({ repo, slug, branch, orgRemote, orgRepo,
     if (!lstat(place)?.isDirectory() || fold(real(place) ?? '') !== fold(place)) fail(`The job's worktree could not be made at ${place}: what is there is not a plain folder.`);
     const gitDir = recordOf(place, gitCommonDir);
     if (await quiet(place, ['symbolic-ref', 'HEAD']) !== `refs/heads/${branch}`) fail(`The worktree at ${place} is not on the branch ${branch}.`);
-    if (tip && tip !== base && await isIn(tip, base)) {
+    if (tip && tip !== base) {
       try { await run(place, ['merge', '--quiet', '--ff-only', base], SLOW_MS); } catch (err) { fail(`The branch ${branch} could not be moved up to the newest main of ${orgRemote}: ${said(err)}`); }
     }
-    const head = await tipOf(`refs/heads/${branch}`);
-    if (!head || !(await isIn(base, head))) fail(`The worktree at ${place} does not start from the newest main of ${orgRemote}.`);
+    if (await tipOf(`refs/heads/${branch}`) !== base) fail(`The worktree at ${place} does not start from the newest main of ${orgRemote}.`);
 
     // Last, what others can see: the branch of the same name on the org repository. A no is fine when it was made meanwhile.
     if (!there) {

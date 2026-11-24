@@ -120,7 +120,7 @@ export const realGit = {
 };
 
 const exists = async (fs, p) => { try { await fs.access(p); return true; } catch { return false; } };
-const dated = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export const dated = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const why = (err) => String(err?.stderr || err?.message || err).trim().split('\n')[0].replace(/\.?$/, '.');
 
 /** Whether a job has a pull request in play (open, draft, in review, approved or merged): reviewed work a restart would throw away. Closed without merging, or not started, is none. */

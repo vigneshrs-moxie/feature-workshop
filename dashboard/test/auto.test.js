@@ -320,7 +320,6 @@ test('a locked job: its record carries the lock through off and on again; a job 
     assert.equal(autoLib.workspaceOf(later), null);
   }
   assert.equal('locked' in autoRecord(null, { on: true }), false, 'no lock given: no field at all');
-  assert.equal(autoRecord({ ...on, locked: 'yes' }, { on: true }).locked, undefined, 'only a literal true');
 });
 
 test('a locked job is locked now only while Auto is on (stopped or not); a lock that is not whole is never an unlocked job', () => {
@@ -334,6 +333,19 @@ test('a locked job is locked now only while Auto is on (stopped or not); a lock 
   assert.equal(autoLib.lockedNow(broken), true);
   assert.throws(() => autoLib.workspaceOf(broken), /locked workspace/);
   assert.throws(() => autoLib.workspaceOf({ ...on, gitDir: undefined }), /locked workspace/);
+});
+
+test('a record with any of the workspace but no literal locked: true is refused, not read as unlocked, and no switch makes it whole or clean', () => {
+  const on = autoRecord(null, { on: true, lock: LOCK });
+  const plain = autoRecord(null, { on: true });
+  const halves = [{ ...on, locked: undefined }, { ...on, locked: 'yes' }, { ...on, locked: false }, { ...plain, locked: 'yes' }, { ...plain, locked: 1 }, ...Object.entries(LOCK).map(([k, v]) => ({ ...plain, [k]: v }))];
+  for (const half of halves) {
+    for (const rec of [half, autoRecord(half, { on: false }), autoRecord(autoRecord(half, { on: false }), { on: true })]) {
+      assert.throws(() => autoLib.workspaceOf(rec), /not whole/, JSON.stringify(half));
+      assert.equal(autoLib.lockedNow(rec), rec.on, JSON.stringify(half));
+    }
+  }
+  for (const rec of [plain, { ...plain, locked: false }, { ...plain, locked: null }, null]) assert.equal(autoLib.workspaceOf(rec), null);
 });
 
 test('options.json says locked while the record does, whether Auto is on or off', () => {
