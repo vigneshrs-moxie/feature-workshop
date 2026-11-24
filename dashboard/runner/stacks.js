@@ -78,11 +78,11 @@ function canListen(port) {
  */
 /**
  * A section's options: the parent's, with clarify and spec skipped and the brief as its spec. Never
- * the parent's Auto (auto, auto_since): a section has no Auto record of its own, and only the record
+ * the parent's Auto (auto, auto_since, locked): a section has no Auto record of its own, and only the record
  * may say a job is in Auto (lib/auto.js).
  */
 export function sectionOptions(parentOptions, specFile) {
-  const { from_session: _from, updated_at: _u, auto: _auto, auto_since: _since, ...rest } = parentOptions ?? {};
+  const { from_session: _from, updated_at: _u, auto: _auto, auto_since: _since, locked: _locked, ...rest } = parentOptions ?? {};
   const skip = [...new Set([...(rest.skip ?? []), 'clarify', 'spec', 'refine'])];
   return { ...rest, skip, provided: { ...(rest.provided ?? {}), spec: specFile } };
 }

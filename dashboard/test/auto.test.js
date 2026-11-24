@@ -58,9 +58,9 @@ test('options.json says Auto only while the record does, at every level', () => 
 
 test('a stack section never takes its parent’s Auto', async () => {
   const { sectionOptions } = await import('../runner/stacks.js');
-  const parent = { level: 2, skip: ['refine'], provided: {}, auto: true, auto_since: '2026-11-10T09:00:00.000Z', from_session: { id: 'x' }, updated_at: 'x' };
+  const parent = { level: 2, skip: ['refine'], provided: {}, auto: true, auto_since: '2026-11-10T09:00:00.000Z', locked: true, from_session: { id: 'x' }, updated_at: 'x' };
   const o = sectionOptions(parent, '/tmp/fw/section.md');
-  assert.deepEqual(['auto' in o, 'auto_since' in o, 'from_session' in o, 'updated_at' in o], [false, false, false, false]);
+  assert.deepEqual(['auto' in o, 'auto_since' in o, 'locked' in o, 'from_session' in o, 'updated_at' in o], [false, false, false, false, false]);
   assert.deepEqual(o.skip, ['refine', 'clarify', 'spec']);
   assert.deepEqual(o.provided, { spec: '/tmp/fw/section.md' });
   assert.equal(o.level, 2);
@@ -299,4 +299,45 @@ test('M5: risky is cleaned to a count of 0 or more, by the record\'s on and on t
 
 test('M5: an off record that still carries stopped (today\'s leave for L3) is in no Auto group', () => {
   assert.equal(autoLib.autoGroup({ on: false, ran: true, stopped: { reason: 'the plan is unclear', rule: 'judgment', at: 't' } }), null);
+});
+
+// ---------- The locked workspace (Auto hands-off, Task 6) ----------
+
+const LOCK = Object.freeze({ worktree: '/w/orbit-526-filter', branch: 'feature/orbit-526-filter', base: 'a'.repeat(40), gitDir: '/w/orbit/.git/worktrees/orbit-526-filter', gitCommonDir: '/w/orbit/.git' });
+
+test('a locked job: its record carries the lock through off and on again; a job switched to Auto later is never locked', () => {
+  const on = autoRecord(null, { on: true, by: 'tag', tag: 'auto', lock: LOCK });
+  assert.deepEqual(autoLib.workspaceOf(on), LOCK);
+  assert.equal(on.locked, true);
+  const off = autoRecord(on, { on: false });
+  assert.equal(off.locked, true);
+  const again = autoRecord(off, { on: true, by: 'you' });
+  assert.deepEqual([again.locked, autoLib.workspaceOf(again)], [true, LOCK]);
+  // Only the first on of a job that had no record takes a lock.
+  for (const before of [autoRecord(null, { on: true }), autoRecord(null, { on: false }), autoRecord(autoRecord(null, { on: true }), { on: false })]) {
+    const later = autoRecord(before, { on: true, lock: LOCK });
+    assert.equal('locked' in later, false);
+    assert.equal(autoLib.workspaceOf(later), null);
+  }
+  assert.equal('locked' in autoRecord(null, { on: true }), false, 'no lock given: no field at all');
+  assert.equal(autoRecord({ ...on, locked: 'yes' }, { on: true }).locked, undefined, 'only a literal true');
+});
+
+test('a locked job is locked now only while Auto is on (stopped or not); a lock that is not whole is never an unlocked job', () => {
+  const on = autoRecord(null, { on: true, lock: LOCK });
+  assert.equal(autoLib.lockedNow(on), true);
+  assert.equal(autoLib.lockedNow({ ...on, stopped: { reason: 'x', rule: 'loop', at: 't' } }), true);
+  assert.equal(autoLib.lockedNow({ ...on, on: false }), false);
+  assert.equal(autoLib.lockedNow(autoRecord(null, { on: true })), false);
+  assert.equal(autoLib.lockedNow(null), false);
+  const broken = { ...on, worktree: 'not/whole' };
+  assert.equal(autoLib.lockedNow(broken), true);
+  assert.throws(() => autoLib.workspaceOf(broken), /locked workspace/);
+  assert.throws(() => autoLib.workspaceOf({ ...on, gitDir: undefined }), /locked workspace/);
+});
+
+test('options.json says locked while the record does, whether Auto is on or off', () => {
+  const on = autoRecord(null, { on: true, now: '2026-11-24T09:00:00.000Z', lock: LOCK });
+  assert.deepEqual(autoOption(on, 2), { on: true, since: '2026-11-24T09:00:00.000Z', locked: true });
+  assert.deepEqual(autoOption({ ...on, on: false }, 2), { on: false, since: null, locked: true });
 });

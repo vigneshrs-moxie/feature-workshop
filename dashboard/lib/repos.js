@@ -57,10 +57,10 @@ export function keptAnswer(ms, load, now = Date.now) {
   return get;
 }
 
-export async function recentRepos(sessionIndex, extra = [], { registry = currentRegistry() } = {}) {
+export async function recentRepos(sessionIndex, extra = [], { registry = currentRegistry(), mainOf = (cwd) => cwd } = {}) {
   const seen = new Map();
   for (const s of await sessionIndex.allSessions()) {
-    const cwd = s.parsed.cwd;
+    const cwd = mainOf(s.parsed.cwd); // a locked job's worktree is its repository's main checkout
     if (!cwd) continue;
     const at = s.parsed.lastAt ?? '';
     if (!seen.has(cwd) || seen.get(cwd) < at) seen.set(cwd, at);

@@ -110,6 +110,13 @@ export const realGit = {
       return stdout.split('\n').some((l) => l.trim().endsWith(`refs/heads/${branch}`));
     } catch { return null; }
   },
+  /** The commit the remote's branch of exactly this name is at, or null. */
+  async remoteBranchAt(repo, remote, branch) {
+    try {
+      const { stdout } = await runGit(['-C', repo, 'ls-remote', '--heads', remote, `refs/heads/${branch}`], { timeout: 8000, env: remoteEnv() });
+      return stdout.split('\n').map((l) => l.trim().split(/\s+/)).find(([, ref]) => ref === `refs/heads/${branch}`)?.[0] ?? null;
+    } catch { return null; }
+  },
 };
 
 const exists = async (fs, p) => { try { await fs.access(p); return true; } catch { return false; } };
@@ -124,13 +131,18 @@ export function hasOpenPullRequest(prs) {
   });
 }
 
-/** Ask every remote whether it has the branch: { onRemote: name | null, notes: [what could not be checked] }. */
-async function remoteCheck(git, repo, branch) {
+/**
+ * Ask every remote whether it has the branch: { onRemote: name | null, notes: [what could not be checked] }. madeAt: the
+ * commit a locked job's org branch was made at by Starbase itself (lib/auto-worktree.js); a remote whose branch is still
+ * exactly there holds nothing of the job's, so it doesn't count.
+ */
+async function remoteCheck(git, repo, branch, madeAt = null) {
   let remotes = [];
   try { remotes = await git.remotes(repo); } catch { remotes = []; }
   let unsure = false;
   for (const remote of remotes) {
     const has = await git.remoteHasBranch(repo, remote, branch);
+    if (has === true && madeAt && await git.remoteBranchAt?.(repo, remote, branch) === madeAt) continue;
     if (has === true) return { onRemote: remote, notes: [] };
     if (has === null) unsure = true;
   }
@@ -143,7 +155,7 @@ async function remoteCheck(git, repo, branch) {
  * the branch; move the job folder to the archive; start a new job with the old one's description,
  * ticket, kind, repository, level and options and the new model.
  *
- * job: { slug, dir, title, kind, ticket, repoPath, branch, worktree, prs, options (options.json as
+ * job: { slug, dir, title, kind, ticket, repoPath, branch, worktree, prs, madeAt (remoteCheck), options (options.json as
  * read), running, archiveRoot }.  model: the new Foreman model (already checked by the caller).
  * git: realGit.  fs: node:fs/promises.  start(body): the New job handler.
  * session: { read(dir), clear(dir), write(dir, record) }, the job's sessions.json record (write puts it
@@ -197,7 +209,7 @@ export async function restartJob(job, { model, git = realGit, fs = fsp, start, s
       throw (at === repoReal ? inMain(` (on the branch ${branch})`) : refuse(`This job's branch, ${branch}, is also checked out in ${w.path}, which is not the job's own worktree, so Starbase can't move the branch out from under it. Close whatever is using that folder, or finish the job on its current model.`));
     }
     // A branch already pushed keeps its name on the remote: a new job on the same name would collide with it.
-    const checked = await remoteCheck(git, repo, branch);
+    const checked = await remoteCheck(git, repo, branch, job.madeAt ?? null);
     if (checked.onRemote) throw refuse(`The branch ${branch} is already on the remote (${checked.onRemote}), and the new job would use the same branch name and collide with it. You can finish the job on this model, or close its pull request and delete or rename the branch on the remote, then try again.`);
     notes.push(...checked.notes);
   }

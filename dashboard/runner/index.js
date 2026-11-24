@@ -51,7 +51,7 @@ import { PlanUsage } from '../lib/plan-usage.js';
 import { LocalRunner } from '../lib/local.js';
 import { History, historyMarkdown } from '../lib/history.js';
 import { removeWorktree, checkWorktree } from '../lib/close.js';
-import { FLOWS, SKIPPABLE, PROVIDABLE, REVIEWERS, FABLE_POINTS, OPUS, FABLE, currentModel, FOREMAN_MODEL_IDS, MODEL_IDS, MODEL_CHOICES, defaultsFor, normalize as normalizeOptions, readOptions, writeOptions, writeAutoOption, describeOptions, foremanModel, levelsForClient, optionsAtLevel, isLevel, normalizeTicket, ticketSlug, ticketBranch, startFromTicket, shortTitle, slugName, TICKET_KEY_PROBLEM } from '../lib/options.js';
+import { FLOWS, SKIPPABLE, PROVIDABLE, REVIEWERS, FABLE_POINTS, OPUS, FABLE, currentModel, FOREMAN_MODEL_IDS, MODEL_IDS, MODEL_CHOICES, defaultsFor, normalize as normalizeOptions, readOptions, writeOptions, writeAutoOption, withAutoFields, describeOptions, foremanModel, levelsForClient, optionsAtLevel, isLevel, normalizeTicket, ticketSlug, ticketBranch, startFromTicket, shortTitle, slugName, TICKET_KEY_PROBLEM } from '../lib/options.js';
 import { autoHas, groupCards, laneFor } from '../lib/snapshot.js';
 import { FINISH_LINES, FINISH_LINE_INFO, finishLineReached } from '../lib/finish.js';
 import { NUDGE_IDS, nudgesFor } from '../lib/nudges.js';
@@ -61,7 +61,8 @@ import { typicalRuns } from '../lib/run-typical.js';
 import { proofStamp } from '../lib/proof.js';
 import { suggestLevel, changedPaths, diffSummary } from '../lib/levels.js';
 import { checkDiff, chooseLevel, ownLevelStands } from '../lib/auto-level.js';
-import { AUTO_MARK, autoAllowed, autoCardView, autoOption, autoRecord, wroteWhileWaiting } from '../lib/auto.js';
+import { AUTO_MARK, autoAllowed, autoCardView, autoOption, autoRecord, lockedNow, workspaceOf, wroteWhileWaiting } from '../lib/auto.js';
+import { makeAutoWorktree } from '../lib/auto-worktree.js';
 import { createAuto } from './auto.js';
 import { askApprover as askApproverLib, approverOptions, setApproverStateDir, approverEnv } from '../lib/approver.js';
 import { NAME_PROBLEM, NAME_TIMEOUT_MS, ownName, suggestName, validName } from '../lib/branch-name.js';
@@ -206,6 +207,8 @@ export async function createRunner(config) {
   const driver = new Driver({
     queryFn, state, projectsDir: PROJECTS_DIR, cliPath: claudePath,
     policy: policyFor, modeFor: (run) => state.policyFor(run.featureDir), cover: goAheadFor, autoCtx: autoCtxFor, apiPort: PORT, settingsFor: sessionSettings,
+    // Where a locked job's session runs, at every reply (its worktree); null for every other job.
+    placeOf: workspacePlace,
     // The Orbit token as ORBIT_FEEDBACK_TOKEN, so the Foreman's MCP entry has it (never an argument).
     envFor: async () => ({ ...process.env, ...(orbitStoreReady ? await sessionEnv(orbitStoreReady) : {}) }),
   });
@@ -325,8 +328,11 @@ export async function createRunner(config) {
   // start handler wrote in its new-job audit line. null for a job Starbase did not make.
   const recordedRepos = new Map(); // featureDir -> { repo, at }
   async function recordedRepoOf(dir) {
-    const set = (await state.sessionFor(dir))?.repoPath;
-    if (typeof set === 'string' && path.isAbsolute(set)) return set;
+    const saved = await state.sessionFor(dir);
+    if (typeof saved?.repoPath === 'string' && path.isAbsolute(saved.repoPath)) return saved.repoPath;
+    // A locked job's, from the start: its first reply begins before its new-job line is written.
+    const own = knownWorkspace(saved?.auto)?.repoPath;
+    if (own) return own;
     const hit = recordedRepos.get(dir);
     if (hit && (hit.repo || Date.now() - hit.at < 30_000)) return hit.repo;
     const line = (await state.auditAll()).filter((e) => e?.featureDir === dir && e.action === 'new-job' && typeof e.repo === 'string' && path.isAbsolute(e.repo)).at(-1);
@@ -355,6 +361,13 @@ export async function createRunner(config) {
   // Claude Code's own name for a folder under ~/.claude/projects: every character but a letter or a digit is a dash.
   const projectFolderName = (cwd) => String(cwd ?? '').replace(/[^A-Za-z0-9]/g, '-');
   const gitSettingCalls = new Set(); // runs whose last call may have changed a git setting
+  // A repository's org remote (its profile's, else a known name) and that remote's repository on GitHub, from the remote's
+  // address as git gives it (autoGitFacts; never a job file).
+  function orgOf(profile, facts) {
+    const orgRemote = [stackRules(profile).org, ...ORG_REMOTES].filter(Boolean).find((name) => facts.remoteUrl(name)) ?? null;
+    const orgRepo = orgRemote ? /github\.com[:/]+([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(facts.remoteUrl(orgRemote))?.[1] ?? null : null;
+    return { orgRemote, orgRepo };
+  }
   // call: { toolName, input } when the context is for one call: a commit it names for the org branch or the worktree is placed by git first (I2).
   async function autoCtxFor(run, call = null) {
     const { repo, worktrees, specDirs, branches, mainCheckout, setup } = await jobContext(run);
@@ -365,9 +378,7 @@ export async function createRunner(config) {
     if (gitSettingCalls.has(key)) { autoGitCache.delete(key); gitSettingCalls.delete(key); }
     if (call?.toolName === 'Bash' && GIT_SETTING_CHANGE.test(String(call.input?.command ?? ''))) gitSettingCalls.add(key);
     const facts = await autoGitFacts({ cwd: run.cwd, dirs: worktrees, key, cache: autoGitCache, exec: gitStdout });
-    // The job's own org repository, from the org remote's address as git gives it (never a job file).
-    const orgRemote = [stackRules(profile).org, ...ORG_REMOTES].filter(Boolean).find((name) => facts.remoteUrl(name));
-    const orgRepo = orgRemote ? /github\.com[:/]+([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(facts.remoteUrl(orgRemote))?.[1] ?? null : null;
+    const { orgRemote, orgRepo } = orgOf(profile, facts);
     // Each commit the call names, checked against the org remote's main: true, false, or null when git can't say.
     const shas = call?.toolName === 'Bash' && /\bgh\b|\bworktree\b/.test(String(call.input?.command ?? '')) ? [...new Set(String(call.input.command).match(/\b[0-9a-f]{40}\b/g) ?? [])].slice(0, 4) : [];
     const orgShas = {};
@@ -425,6 +436,70 @@ export async function createRunner(config) {
     return out;
   }
 
+  // ---------- The locked workspace (lib/auto-worktree.js, lib/auto.js workspaceOf) ----------
+  // A locked job's session runs in its worktree, at every reply to its end: Claude Code keeps a session by its folder, so
+  // a reply from anywhere else would not find it. Which jobs those are, and where, is only ever in the Auto record.
+
+  /** A locked job's workspace with its main checkout (repoPath), or null: for a job that is not locked, or a record that is not whole (the driver refuses that one's replies). */
+  function knownWorkspace(record) {
+    try { const w = workspaceOf(record); return w && { ...w, repoPath: path.dirname(w.gitCommonDir), now: lockedNow(record) }; } catch { return null; }
+  }
+  /** What a locked session may read without asking: its worktree, its own job's folder, and the skills and agents. Never the other jobs' folders. */
+  function lockedDirs(workspace, dir) {
+    const isDir = (d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
+    return [workspace.worktree, dir, ...[SKILLS_DIR, AGENTS_DIR].filter((d) => d && isDir(d))];
+  }
+  /** readDirs for one job. */
+  async function readDirsFor(f) {
+    const w = lockedNow(f.auto) ? knownWorkspace(f.auto) : null;
+    return w ? lockedDirs(w, f.dir) : readDirs();
+  }
+  /**
+   * The driver's placeOf: { cwd, additionalDirectories } of a locked job's reply, whoever starts it (a send, a held reply
+   * saved before, a carry-on, PR feedback, a status fix, a review round); null for any other job. Throws, in words, when
+   * the worktree is not there or the record is not whole: the reply never runs somewhere else instead. Once Auto is off it
+   * still runs in the worktree, with the folders any job gets. No file is read here but by a sync look (autoMaySend).
+   */
+  async function workspacePlace(dir) {
+    const record = (await state.sessionFor(dir))?.auto ?? null;
+    let w;
+    try { w = workspaceOf(record); } catch (err) { throw new HttpError(409, `${err.message} Nothing was sent.`, { code: 'no-workspace' }); }
+    if (!w) return null;
+    let there = false;
+    try { there = fs.lstatSync(w.worktree).isDirectory(); } catch { there = false; }
+    if (!there) throw new HttpError(409, `This job's Foreman works in its own worktree, ${w.worktree}, and that folder is not there any more, so the conversation can't go on. Nothing was sent.`, { code: 'no-workspace' });
+    return { cwd: w.worktree, ...(lockedNow(record) ? { additionalDirectories: lockedDirs(w, dir) } : {}) };
+  }
+  /** A folder as the repository it stands for: a locked job's worktree is its main checkout. */
+  async function mainOf() {
+    const main = new Map(Object.values(await state.allSessions()).map((x) => knownWorkspace(x?.auto)).filter(Boolean).map((w) => [w.worktree, w.repoPath]));
+    return (cwd) => main.get(cwd) ?? cwd;
+  }
+  // Whether new Auto jobs are locked, and the gh that makes the org branch. macOS only: elsewhere today's road. The demo
+  // and the tests touch no GitHub, so there a job is locked only when the runner is handed config.lockedStarts ({ gh, platform }).
+  const lockedStarts = config.lockedStarts ?? (DEMO ? null : { platform: process.platform, gh: git.ghRunner(env.STARBASE_GH || 'gh', { timeout: 60_000 }) });
+  const locksNewJobs = async () => lockedStarts?.platform === 'darwin' && (await state.getSettings()).workflow.autoLock !== false;
+  /** Makes a new job's worktree, branch and org branch (lib/auto-worktree.js). A failure is the start's, in words. */
+  async function makeWorkspace({ repo, slug, featureDir, branch }) {
+    try {
+      const hit = await local.registry?.profileFor(repo).catch(() => null);
+      const profile = hit?.ok ? hit.profile : null;
+      const pattern = stackRules(profile).worktree;
+      const placeFor = (name) => path.resolve(repo, fillPattern(pattern, { slug: name }));
+      const { orgRemote, orgRepo } = orgOf(profile, await autoGitFacts({ cwd: repo, exec: gitStdout }));
+      if (!orgRemote || !orgRepo) throw new Error(`${path.basename(repo)} has no org remote on GitHub that ${PRODUCT} knows. To start it without one, turn off "Run Auto jobs in a locked workspace" in Settings, Workflow.`);
+      const workspace = await makeAutoWorktree({
+        repo, slug, branch, orgRemote, orgRepo, profileWorktree: placeFor(slug), gh: lockedStarts.gh,
+        otherWorktrees: (await features()).filter((x) => x.dir !== featureDir).map((x) => placeFor(path.basename(x.dir))),
+      });
+      await state.audit({ action: 'auto-worktree', featureDir, slug, orgRepo, ...workspace });
+      autoGitCache.delete(`worktrees\u0000${path.resolve(repo)}`); // git lists one more now
+      return { workspace, words: `Locked workspace: ${PRODUCT} has already made this job's worktree and branch, and this session runs in it.\n- Worktree: ${workspace.worktree}\n- Branch: ${workspace.branch}, from ${orgRemote}/main at ${workspace.base} (the base). The branch of the same name is on ${orgRepo} too.\nWork there. Don't make another worktree or branch, and don't work in the main checkout.` };
+    } catch (err) {
+      throw new HttpError(409, `The locked workspace could not be made, so the job did not start. ${err.message}`, { code: 'no-workspace' });
+    }
+  }
+
   async function crewModels() {
     const out = {};
     for (const type of Object.keys(AGENTS)) {
@@ -445,7 +520,7 @@ export async function createRunner(config) {
   async function repoList() {
     if (Date.now() - knownRepos.at > 60000) {
       const extra = (env.STARBASE_EXTRA_REPOS ?? '').split(path.delimiter).filter(Boolean);
-      knownRepos = { at: Date.now(), list: (await recentRepos(sessionIndex, extra)).map((r) => r.path) };
+      knownRepos = { at: Date.now(), list: (await recentRepos(sessionIndex, extra, { mainOf: await mainOf() })).map((r) => r.path) };
     }
     return knownRepos.list;
   }
@@ -454,10 +529,11 @@ export async function createRunner(config) {
   let sessionsNow = {};
 
   // ---------- Auto mode's switch (lib/auto.js) ----------
-  // The sessions record says whether a job is in Auto; options.json's auto and auto_since only
+  // The sessions record says whether a job is in Auto; options.json's auto, auto_since and locked only
   // mirror it, for the skills. Every pass over the jobs (features) puts options.json back in line:
   // with the record off, an auto or auto_since found there (the Foreman, or anyone, wrote it) is taken
   // out and audited as a stray option, each time; with it on, the two are written as the record says.
+  // So is a `locked` in a job that is not locked; a locked job's is written, on or off.
   // Writes to a job's Auto fields go one at a time (autoLocked), so the switch and a pass never cross.
   const autoLocks = new Map();
   function autoLocked(dir, fn) {
@@ -482,28 +558,24 @@ export async function createRunner(config) {
     if (rec?.on === true && !rec.stopped && !saved?.closed && !closing.has(dir) && !restarting.has(dir) && !autoArchiving.has(dir)) return;
     throw gone();
   }
-  const autoFieldsOf = (o) => ({ on: o?.auto === true, since: o?.auto_since, any: Boolean(o) && (Object.hasOwn(o, 'auto') || Object.hasOwn(o, 'auto_since')) });
-  /** Options with Auto's two fields as the record says (autoOption), for any write of options.json. */
-  function withAutoOf(options, record) {
-    const want = autoOption(record, options?.level ?? null);
-    const rest = { ...(options ?? {}) };
-    delete rest.auto;
-    delete rest.auto_since;
-    return want.on ? { ...rest, auto: true, auto_since: want.since } : rest;
-  }
+  const autoFieldsOf = (o) => ({ on: o?.auto === true, since: o?.auto_since, any: Boolean(o) && (Object.hasOwn(o, 'auto') || Object.hasOwn(o, 'auto_since')), locked: o?.locked === true, anyLocked: Boolean(o) && Object.hasOwn(o, 'locked') });
+  /** Options with Auto's fields as the record says (autoOption), for any write of options.json. */
+  const withAutoOf = (options, record) => withAutoFields(options, autoOption(record, options?.level ?? null));
   async function mirrorAuto(list) {
     for (const f of list) {
       if (!f.options) continue;
       const want = autoOption(f.auto, f.options.level ?? null);
       const has = autoFieldsOf(f.options);
-      if (want.on ? has.on && has.since === want.since : !has.any) continue;
+      if ((want.on ? has.on && has.since === want.since : !has.any) && (want.locked ? has.locked : !has.anyLocked)) continue;
       try {
         await autoLocked(f.dir, async () => {
           // Read again inside the lock: the switch may have just changed the record.
           const record = (await state.sessionFor(f.dir))?.auto ?? null;
           const now = autoOption(record, f.options.level ?? null);
           if (!(await writeAutoOption(f.dir, now))) return;
-          if (!now.on && record?.on !== true) await state.audit({ action: 'auto', what: 'stray-option', featureDir: f.dir, slug: f.slug });
+          // A stray: Auto said on over a record that says off, or locked over one that does not.
+          const stray = now.locked ? has.any : true;
+          if ((!now.on && record?.on !== true && stray) || (has.anyLocked && !now.locked)) await state.audit({ action: 'auto', what: 'stray-option', featureDir: f.dir, slug: f.slug });
         });
         f.options = withAutoOf(f.options, (await state.sessionFor(f.dir))?.auto ?? null);
       } catch (err) { console.warn(`Auto: options.json for ${f.slug} not put back in line: ${err.message}`); }
@@ -545,7 +617,9 @@ export async function createRunner(config) {
     const overrides = Object.fromEntries(Object.entries(saved).filter(([, v]) => v.repoPath || v.branch).map(([k, v]) => [k, { repoPath: v.repoPath, branch: v.branch }]));
     // A folder restarted (lib/restart.js) holds a new job: the old job's session logs are not its own.
     const restartedAt = restartTimes(await state.auditAll());
-    const list = await loadFeatures({ featuresDir: FEATURES_DIR, sessionIndex, overrides, knownRepos: await repoList(), restartedAt });
+    // The locked jobs' worktrees and branches: Starbase's own record of them, not a guess (lib/locate.js).
+    const workspaces = Object.fromEntries(Object.entries(saved).map(([k, v]) => [k, knownWorkspace(v?.auto)]).filter(([, w]) => w));
+    const list = await loadFeatures({ featuresDir: FEATURES_DIR, sessionIndex, overrides, knownRepos: await repoList(), restartedAt, workspaces });
     // Jobs you marked done or dropped (kept in the dashboard's own state; the job's records are untouched).
     for (const f of list) f.closed = saved[f.dir]?.closed ?? null;
     // The folder's last restart that counts: runs and session logs from at or before it are the old job's.
@@ -934,7 +1008,8 @@ export async function createRunner(config) {
     // runs on it, else models.foreman.
     const named = f.options?.all_fable === true ? FABLE : currentModel(f.options?.models?.foreman ?? null);
     const model = sessionId ? currentModel(cs?.model ?? saved?.model ?? null) : MODELS.some((x) => x.id === named) ? named : null;
-    const base = { sessionId, cwd: cs?.cwd ?? saved?.cwd ?? f.repoPath ?? null, model, terminals, liveLink: hook.enabled, terminalSession: liveHook };
+    // A locked job's session is in its worktree, whatever a log or the records say (and whether Auto is on or off).
+    const base = { sessionId, cwd: knownWorkspace(saved?.auto)?.worktree ?? cs?.cwd ?? saved?.cwd ?? f.repoPath ?? null, model, terminals, liveLink: hook.enabled, terminalSession: liveHook };
     if (run) return { ...base, mode: 'running', runId: run.id };
     if (liveHook && (!saved?.takenOverAt || String(liveHook.lastAt) > saved.takenOverAt)) return { ...base, mode: 'terminal', lastTerminalAt: liveHook.lastAt, sessionId: liveHook.sessionId };
     if (!sessionId) return { ...base, mode: terminals.length ? 'terminal-open' : 'none' };
@@ -1066,6 +1141,7 @@ export async function createRunner(config) {
     };
   }
 
+  const projectOf = (dir) => ({ name: path.basename(dir ?? ''), path: dir });
   // Jobs started from the dashboard whose folder the Foreman hasn't created yet.
   function startingCards(list) {
     return driver.list()
@@ -1074,7 +1150,7 @@ export async function createRunner(config) {
         const pending = driver.pendingPermissions().filter((p) => p.runId === r.id);
         return {
           slug: r.slug, title: r.title, kind: r.kind === 'bug' ? 'bug' : 'feature', kindGuessed: false,
-          project: { name: path.basename(r.cwd ?? ''), path: r.cwd }, route: null, skipped: [], stage: 'spec',
+          project: projectOf(knownWorkspace(sessionsNow[r.featureDir]?.auto)?.repoPath ?? r.cwd), route: null, skipped: [], stage: 'spec',
           stageState: 'working', waitingFor: pending.length ? 'permission' : null, waitingSince: pending[0]?.createdAt ?? null,
           needsYou: pending.length > 0, working: true, quiet: false,
           nowDoing: [{ who: 'conductor', name: 'Foreman', doing: r.lastAction ?? 'Reading your request', since: r.startedAt }],
@@ -1409,7 +1485,7 @@ export async function createRunner(config) {
    * by: 'auto' only from Auto's own code (gateDecision's third argument), never from a request.
    */
   async function startSend(f, out, { kind, gateBrief = null, by = 'you', keepLimit = false }) {
-    const additionalDirectories = await readDirs();
+    const additionalDirectories = await readDirsFor(f);
     const go = () => driver.start({ ...out, kind, gateBrief, by, additionalDirectories });
     let run;
     if (by === 'auto') {
@@ -1821,7 +1897,7 @@ export async function createRunner(config) {
     const drive = await driveState(f);
     if (drive.mode === 'terminal') return { refused: 'This job’s Foreman was last used in your terminal. Take the job over here first, or pass it on from the terminal.' };
     if (!drive.sessionId || drive.mode === 'none' || drive.mode === 'terminal-open') return { refused: 'This job has no Foreman session here to carry on yet. Send the Foreman a message first.' };
-    return { sessionId: drive.sessionId, slug: f.slug, title: f.title, cwd: drive.cwd ?? f.repoPath, model: drive.model ?? OPUS, additionalDirectories: await readDirs() };
+    return { sessionId: drive.sessionId, slug: f.slug, title: f.title, cwd: drive.cwd ?? f.repoPath, model: drive.model ?? OPUS, additionalDirectories: await readDirsFor(f) };
   };
   const feedbackQueued = (dir, key) => (driver.feedbackQueue.get(dir) ?? []).some((q) => q.card.item.key === key);
   async function feedbackForPr(f, job, pr, repo, me) {
@@ -2509,7 +2585,7 @@ export async function createRunner(config) {
   }
   // GET /api/repos: git once per folder the session logs name, so the answer is kept a minute, and dropped
   // when a repository is added or forgotten here or a job's repository is set (POST /api/job/:slug/repo).
-  const recentReposAnswer = keptAnswer(60_000, async () => ({ repos: await recentRepos(sessionIndex, [...(env.STARBASE_EXTRA_REPOS ?? '').split(path.delimiter).filter(Boolean), ...(await features()).map((f) => f.repoPath)]) }));
+  const recentReposAnswer = keptAnswer(60_000, async () => ({ repos: await recentRepos(sessionIndex, [...(env.STARBASE_EXTRA_REPOS ?? '').split(path.delimiter).filter(Boolean), ...(await features()).map((f) => f.repoPath)], { mainOf: await mainOf() }) }));
   const afterRepoChange = (r) => { if (r?.ok) { recentReposAnswer.drop(); settingsChanged(); } return r; }; // a repository added or forgotten (local_.repos)
   /** The settings, with Settings → Workflow's "Count my Claude Code use outside the app" (kept by lib/claude-code-usage.js). */
   async function allSettings() {
@@ -3275,7 +3351,7 @@ export async function createRunner(config) {
     const out = sendPlan(f, drive, body, text, { holding: hold });
     if (!auto) await saveChipOptions(f, options);
     if (hold) {
-      const held = await limits.hold({ featureDir: f.dir, slug: f.slug, title: f.title, cwd: out.cwd, sessionId: out.sessionId, model: out.model, additionalDirectories: await readDirs() }, { text: out.text, kind: g.kind, gateBrief: g.briefNumber });
+      const held = await limits.hold({ featureDir: f.dir, slug: f.slug, title: f.title, cwd: out.cwd, sessionId: out.sessionId, model: out.model, additionalDirectories: await readDirsFor(f) }, { text: out.text, kind: g.kind, gateBrief: g.briefNumber });
       await state.audit({ action: 'send-held', featureDir: f.dir, slug: f.slug, kind: g.kind, text, autoResume: held.autoResume, resetsAt: held.resetsAt, ...(g.briefNumber ? { gateBrief: g.briefNumber } : {}) });
       await reopenIfClosed(f);
       invalidate();
@@ -3380,19 +3456,26 @@ export async function createRunner(config) {
       const featureDir = path.join(FEATURES_DIR, slug);
       let autoWritten = false;
       try {
+        const inAuto = options.auto === true && autoAllowed({ level: options.level }).ok;
+        const branch = ticket ? ticketBranch(kind, slug, { profile, ticket, name: named.name }) : ticketBranch(kind, slug);
+        // The locked workspace, before anything of the job is written: a new session of a job that starts in Auto. Never a
+        // continued conversation's (its session is kept by the folder it ran in). A failure is the start's, and the next
+        // try takes up the worktree that is there.
+        const lock = inAuto && !sessionId && await locksNewJobs() ? await makeWorkspace({ repo: repo.path, slug, featureDir, branch }) : null;
+        if (lock) cwd = lock.workspace.worktree;
         // The job's options go in its private folder (read before every stage) and in the first message.
         const { detail: fromDetail, ...fromRecord } = from ?? {};
         // Started in Auto (options.auto): its record first, so the Foreman's very first reply runs in
         // Auto's permission mode, and options.json says so with the record's time. Auto runs at every level.
         let autoOn = null;
-        if (options.auto === true && autoAllowed({ level: options.level }).ok) {
-          autoOn = autoRecord(null, internal.autoStart ? { on: true, by: 'tag', tag: internal.autoStart.tag } : { on: true, by: 'you' });
+        if (inAuto) {
+          autoOn = autoRecord(null, { on: true, ...(internal.autoStart ? { by: 'tag', tag: internal.autoStart.tag } : { by: 'you' }), lock: lock?.workspace ?? null });
           await state.setSession(featureDir, { auto: autoOn });
           autoWritten = true;
         }
         options = withAutoOf(options, autoOn);
         const optionsOut = from ? { ...options, from_session: fromRecord } : options;
-        await writeOptions(featureDir, options, { title: description, repo: repo.path, kind, from_session: from ? fromRecord : undefined, ticket: ticket ?? undefined, branch: ticket ? ticketBranch(kind, slug, { profile, ticket, name: named.name }) : undefined });
+        await writeOptions(featureDir, options, { title: description, repo: repo.path, kind, from_session: from ? fromRecord : undefined, ticket: ticket ?? undefined, branch: ticket || lock ? branch : undefined });
         // The ticket's safe details go in ticket.md before the Foreman's first message (lib/ticket-file.js).
         // Orbit being slow or down never stops a start: no file, and the message says so.
         let detailsRead = false;
@@ -3416,8 +3499,8 @@ export async function createRunner(config) {
         const tail = from?.mode === 'continue'
           ? `\n\nThis conversation is now a ${PRODUCT} job: carry it on through the feature workflow from here. Everything said earlier in it is background, not approval.`
           : '';
-        const text = `${conductor} ${description}${kind === 'bug' && conductor === '/feature' ? ' (This is a bug fix.)' : ''} Private folder: ${featureDir}\n\nJob options (also in options.json in that folder; read it before every stage):\n${kind === 'bug' ? '- Kind: bug fix.\n' : ''}${describeOptions(optionsOut).map((l) => `- ${l}`).join('\n')}${fromTicket ? `\n\n${fromTicket.brief}` : ''}${tail}`;
-        const run = await driver.start({ featureDir, slug, title: description, cwd, sessionId, model, text, kind, newJob: true, additionalDirectories: await readDirs() });
+        const text = `${conductor} ${description}${kind === 'bug' && conductor === '/feature' ? ' (This is a bug fix.)' : ''} Private folder: ${featureDir}\n\nJob options (also in options.json in that folder; read it before every stage):\n${kind === 'bug' ? '- Kind: bug fix.\n' : ''}${describeOptions(optionsOut).map((l) => `- ${l}`).join('\n')}${fromTicket ? `\n\n${fromTicket.brief}` : ''}${lock ? `\n\n${lock.words}` : ''}${tail}`;
+        const run = await driver.start({ featureDir, slug, title: description, cwd, sessionId, model, text, kind, newJob: true, additionalDirectories: lock ? lockedDirs(lock.workspace, featureDir) : await readDirs() });
         autoWritten = false; // the job has started: its record stays, whatever fails after
         await state.audit({ action: 'new-job', featureDir, slug, repo: repo.path, model, description, options, fromSession: from ? { id: from.id, mode: from.mode, forkedTo: from.forkedTo } : undefined, ticket: ticket?.key });
         // Where a ticket's job's name came from: the model, you, the old job (a restart) or the title (today's rule).
@@ -3740,6 +3823,8 @@ export async function createRunner(config) {
           slug: f.slug, dir: f.dir, title: f.options?.title ?? f.title, kind: f.kind === 'bug' ? 'bug' : 'feature', ticket: f.options?.ticket ?? null,
           // A branch Starbase only guessed, and the worktree it found through it, may be another job's: never moved or renamed (lib/locate.js).
           repoPath: repo.path, branch: ownBranch(f), baseBranch: f.baseBranch ?? null, worktree: ownWorktree(f), prs: f.prs, running: false,
+          // The org branch Starbase made with a locked job's worktree, as it made it: no reason not to start the job again.
+          madeAt: knownWorkspace(f.auto)?.base ?? null,
           terminalOpen: drive.mode === 'terminal-open' || (drive.mode === 'terminal' && drive.terminals.length > 0),
           lastRunInTerminal: drive.mode === 'terminal' && drive.terminals.length === 0,
           options: f.options, archiveRoot: path.join(FEATURES_DIR, '.restarted'),
@@ -4010,10 +4095,11 @@ export async function createRunner(config) {
         let w = body.workflow;
         if (!w || typeof w !== 'object' || Array.isArray(w)) throw new HttpError(400, 'The workflow settings must be an object.');
         const keys = Object.keys(w);
-        for (const k of keys) if (!['finishLine', 'wireframes', 'clarify', 'autoLevel', 'countClaudeCode', 'inboxSuggest', 'autoStart'].includes(k)) throw new HttpError(400, `Unknown workflow setting: ${String(k).slice(0, 40)}.`);
-        if (!keys.length) throw new HttpError(400, 'Send a workflow setting to change: finishLine, wireframes, clarify, autoLevel, inboxSuggest, autoStart or countClaudeCode.');
+        for (const k of keys) if (!['finishLine', 'wireframes', 'clarify', 'autoLevel', 'countClaudeCode', 'inboxSuggest', 'autoStart', 'autoLock'].includes(k)) throw new HttpError(400, `Unknown workflow setting: ${String(k).slice(0, 40)}.`);
+        if (!keys.length) throw new HttpError(400, 'Send a workflow setting to change: finishLine, wireframes, clarify, autoLevel, inboxSuggest, autoStart, autoLock or countClaudeCode.');
         if (w.autoLevel !== undefined && typeof w.autoLevel !== 'boolean') throw new HttpError(400, 'Choose the level for me: on or off.');
         if (w.inboxSuggest !== undefined && typeof w.inboxSuggest !== 'boolean') throw new HttpError(400, 'Suggest what to start next: on or off.');
+        if (w.autoLock !== undefined && typeof w.autoLock !== 'boolean') throw new HttpError(400, 'Run Auto jobs in a locked workspace: on or off.');
         if (w.autoStart !== undefined) {
           const a = w.autoStart;
           const maxOk = (m) => m === undefined || (Number.isInteger(m) && m >= AUTO_MAX.min && m <= AUTO_MAX.max);
@@ -4188,7 +4274,7 @@ export async function createRunner(config) {
       const stoppedHere = drive.mode === 'workshop' && runEnds[f.dir]?.status === 'stopped';
       if (!p && !stoppedHere) throw new HttpError(409, 'This job isn’t paused, so there is nothing to resume. Send the Foreman a message instead.', { code: 'not-paused' });
       const out = sendPlan(f, drive, { model: p?.model ?? null }, RESTART_TEXT);
-      if (p?.sessionId) Object.assign(out, { sessionId: p.sessionId, text: RESTART_TEXT, cwd: p.cwd ?? out.cwd });
+      if (p?.sessionId) Object.assign(out, { sessionId: p.sessionId, text: RESTART_TEXT, cwd: knownWorkspace(f.auto)?.worktree ?? p.cwd ?? out.cwd });
       if (!out.sessionId) throw new HttpError(409, 'This job has no Foreman session to carry on. Send the Foreman a message instead.', { code: 'no-session' });
       if (!p) out.text = 'Carry on from where you were.';
       const run = await startSend(f, out, { kind: RESUME_KIND });
@@ -4612,12 +4698,12 @@ export async function createRunner(config) {
         // Picked up in a terminal meanwhile: that session is the terminal's now.
         if (drive.mode === 'terminal') { restartPaused.delete(dir); invalidate(); continue; }
         if (drive.mode === 'running') continue;
-        const cwd = p.cwd ?? drive.cwd ?? f.repoPath;
+        const cwd = knownWorkspace(f.auto)?.worktree ?? p.cwd ?? drive.cwd ?? f.repoPath;
         if (!cwd) { restartPaused.delete(dir); continue; }
         try {
           const run = await driver.start({
             featureDir: dir, slug: f.slug, title: f.title, cwd, sessionId: p.sessionId, model: p.model ?? drive.model ?? OPUS,
-            text: RESTART_TEXT, kind: RESUME_KIND, additionalDirectories: await readDirs(),
+            text: RESTART_TEXT, kind: RESUME_KIND, additionalDirectories: await readDirsFor(f),
           });
           restartPaused.delete(dir);
           await state.audit({ action: 'resumed', featureDir: dir, slug: f.slug, runId: run.id, sessionId: p.sessionId, via: 'auto' });

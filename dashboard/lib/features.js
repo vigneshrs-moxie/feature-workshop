@@ -528,7 +528,8 @@ export async function loadGateStates({ featuresDir }) {
 // restartedAt: { [featureDir]: time of its last restart that counts } (lib/state.js restartTimes). A
 // restart starts a new job in the same folder: a session log whose last line is at or before that time
 // is the old job's, so it is left out (its sessions, spend, crew, pull request links and Foreman).
-export async function loadFeatures({ featuresDir, sessionIndex, now = Date.now(), overrides = {}, knownRepos = [], restartedAt = {} }) {
+// workspaces: { [featureDir]: { repoPath, worktree, branch, base, now } } of the locked jobs (lib/locate.js locateJob).
+export async function loadFeatures({ featuresDir, sessionIndex, now = Date.now(), overrides = {}, knownRepos = [], restartedAt = {}, workspaces = {} }) {
   const dirs = (await listDir(featuresDir)).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => path.join(featuresDir, e.name));
   const features = await Promise.all(dirs.map(readFeatureFolder));
   const explicit = Object.fromEntries(features.map((f) => [f.dir, f.sessionId]));
@@ -558,8 +559,10 @@ export async function loadFeatures({ featuresDir, sessionIndex, now = Date.now()
     f.locate = await locateJob({
       slug: f.slug, title: f.title, statusRepo: f.statusRepo, statusBranch: f.statusBranch, statusWorktree: f.statusWorktree,
       wsRepository: f.wsRepository, wsText: f.recordText, specPath: spec,
-      sessionCwds: s.map((x) => x.parsed.cwd).filter(Boolean), override: overrides[f.dir], knownRepos,
+      sessionCwds: s.map((x) => x.parsed.cwd).filter(Boolean), override: overrides[f.dir], knownRepos, workspace: workspaces[f.dir] ?? null,
     });
+    // The commit a locked job's branch was made from, until status.json says one.
+    f.baseSha ??= workspaces[f.dir]?.base ?? null;
     f.repoPath = f.locate.path ?? f.repoPath;
     f.branch = f.locate.branch ?? f.branch;
     f.worktree = f.locate.worktree ?? f.worktree;

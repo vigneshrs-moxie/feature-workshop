@@ -374,23 +374,28 @@ export async function writeOptions(dir, options, about = {}) {
   return updatedAt;
 }
 
+/** Options with Auto's fields as autoOption's answer says, and no others of Auto's: the one place they are put in or taken out. */
+export function withAutoFields(options, { on, since = null, locked = false }) {
+  const { auto: _auto, auto_since: _since, locked: _locked, ...rest } = options ?? {}; // eslint-disable-line no-unused-vars
+  return { ...rest, ...(on ? { auto: true, auto_since: since } : {}), ...(locked ? { locked: true } : {}) };
+}
+
 /**
- * Auto's two fields in a job's options.json, written together and nothing else (not even
- * updated_at): on → auto: true and auto_since: since; off → both taken out. Only Starbase calls
+ * Auto's fields in a job's options.json, written together and nothing else (not even
+ * updated_at): on → auto: true and auto_since: since; off → both taken out. locked → locked: true (a
+ * locked job's, on or off), else taken out. Only Starbase calls
  * this, from the sessions record (lib/auto.js autoOption). Returns true when the file changed, false
  * when it already said so or the job has no options.json (none is made for it).
  */
-export async function writeAutoOption(dir, { on, since = null }) {
+export async function writeAutoOption(dir, { on, since = null, locked = false }) {
   const file = path.join(dir, 'options.json');
   let raw;
   try { raw = JSON.parse(await fsp.readFile(file, 'utf8')); } catch { return false; }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const already = on ? raw.auto === true && raw.auto_since === since : !Object.hasOwn(raw, 'auto') && !Object.hasOwn(raw, 'auto_since');
+  const already = (on ? raw.auto === true && raw.auto_since === since : !Object.hasOwn(raw, 'auto') && !Object.hasOwn(raw, 'auto_since'))
+    && (locked ? raw.locked === true : !Object.hasOwn(raw, 'locked'));
   if (already) return false;
-  const rest = { ...raw };
-  delete rest.auto;
-  delete rest.auto_since;
-  await writeFileAtomic(file, `${JSON.stringify(on ? { ...rest, auto: true, auto_since: since } : rest, null, 2)}\n`);
+  await writeFileAtomic(file, `${JSON.stringify(withAutoFields(raw, { on, since, locked }), null, 2)}\n`);
   return true;
 }
 

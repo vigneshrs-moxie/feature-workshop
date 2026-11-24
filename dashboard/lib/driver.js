@@ -166,7 +166,7 @@ export class Driver extends EventEmitter {
    * queryFn: the SDK's query() (injectable for tests).
    * state: State instance. projectsDir: where Claude Code keeps session logs.
    */
-  constructor({ queryFn, state, projectsDir, cliPath = null, policy = null, modeFor = null, cover = null, autoCtx = null, apiPort = null, settingsFor = null, envFor = null, locks = jobLock, statusWatch = watchStatusFile, statusRetries = STATUS_RETRIES, ticketKeyFor = ticketKeyOf, feedbackSession = null, ownedFor = sectionOwnership }) {
+  constructor({ queryFn, state, projectsDir, cliPath = null, policy = null, modeFor = null, cover = null, autoCtx = null, apiPort = null, settingsFor = null, envFor = null, placeOf = null, locks = jobLock, statusWatch = watchStatusFile, statusRetries = STATUS_RETRIES, ticketKeyFor = ticketKeyOf, feedbackSession = null, ownedFor = sectionOwnership }) {
     super();
     this.apiPort = apiPort; // the port Starbase is served on: the starbase-api hard line
     // Stacks: ownedFor(featureDir) -> { section, owns, worktree, jobDir } for a section's job, else null.
@@ -203,6 +203,10 @@ export class Driver extends EventEmitter {
     this.settingsFor = settingsFor;
     // The session's environment: envFor(run) -> the whole env for query() (null: Claude Code's default).
     this.envFor = envFor;
+    // placeOf(featureDir) -> { cwd, additionalDirectories? } of a job whose session always runs in one folder (a locked
+    // job's worktree), or null. Asked at every start, and it wins over what the caller said: Claude Code keeps a session by
+    // its folder. A throw refuses the start.
+    this.placeOf = placeOf;
     this.state = state;
     this.projectsDir = projectsDir;
     this.cliPath = cliPath;
@@ -281,6 +285,8 @@ export class Driver extends EventEmitter {
     // Asked before the busy check, so nothing is awaited between that check and the run being listed.
     let mode = null;
     if (this.modeFor) { try { mode = await this.modeFor({ featureDir, slug }); } catch { mode = null; } }
+    const place = this.placeOf && featureDir ? await this.placeOf(featureDir) : null;
+    if (place) { cwd = place.cwd; additionalDirectories = place.additionalDirectories ?? additionalDirectories; }
     if (this.activeRunFor({ featureDir, sessionId })) throw new Busy('This job’s Foreman is already working on a reply.');
     // The job lock, taken synchronously right after the busy check (a disk error doesn't stop the reply).
     let lock = null;

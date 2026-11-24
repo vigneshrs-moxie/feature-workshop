@@ -118,6 +118,18 @@ describe('Settings → Workflow', () => {
     expect(box).not.toBeChecked();
   });
 
+  it('Auto workspace: on unless turned off, its words, saves autoLock', async () => {
+    const { post, store } = setup({ policy: 'hands-off', workflow: { finishLine: 'pr1-merged' } });
+    const group = screen.getByRole('group', { name: 'Auto workspace' });
+    const box = within(group).getByRole('checkbox', { name: 'Run Auto jobs in a locked workspace' });
+    expect(box).toBeChecked();
+    expect(group).toHaveTextContent('Commands run inside the job’s own folder; only pushes and pull requests leave it. Applies to jobs started from now on.');
+    fireEvent.click(box);
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/api/settings', { workflow: { autoLock: false } }));
+    await waitFor(() => expect(store.getState().meta?.settings?.workflow?.autoLock).toBe(false));
+    expect(box).not.toBeChecked();
+  });
+
   it('Auto start: its words, a switch that needs a tag, and a save of the whole setting', async () => {
     const { post, store } = setup({ policy: 'hands-off', workflow: { finishLine: 'pr1-merged' } });
     const group = screen.getByRole('group', { name: 'Auto start' });

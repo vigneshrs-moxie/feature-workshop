@@ -46,8 +46,8 @@ test('job options: screens and clarify follow the job’s own choice, else Setti
   assert.equal(normalize({ level: 3 }, { previous: stacked }).stack, true, 'kept when the options are saved again');
   assert.equal(normalize({ level: 3, stack: false }, { previous: stacked }).stack, undefined, 'and can be taken off');
   assert.ok(!describeOptions(normalize({ level: 3 })).some((l) => l.startsWith('Run as a stack')));
-  assert.deepEqual(workflowSettings({ finishLine: 'main', wireframes: 'off', clarify: 'nope' }), { finishLine: 'main', wireframes: 'off', clarify: 'auto', autoLevel: false, inboxSuggest: true, autoStart: { on: false, tag: '', max: 5 } });
-  assert.deepEqual(workflowSettings(undefined), { finishLine: 'pr1-merged', wireframes: 'auto', clarify: 'auto', autoLevel: false, inboxSuggest: true, autoStart: { on: false, tag: '', max: 5 } });
+  assert.deepEqual(workflowSettings({ finishLine: 'main', wireframes: 'off', clarify: 'nope' }), { finishLine: 'main', wireframes: 'off', clarify: 'auto', autoLevel: false, inboxSuggest: true, autoStart: { on: false, tag: '', max: 5 }, autoLock: true });
+  assert.deepEqual(workflowSettings(undefined), { finishLine: 'pr1-merged', wireframes: 'auto', clarify: 'auto', autoLevel: false, inboxSuggest: true, autoStart: { on: false, tag: '', max: 5 }, autoLock: true });
 });
 
 test('job options: the clarify and wireframe stages follow their fields; L0 and L1 skip both by default', () => {
@@ -363,6 +363,17 @@ test('auto survives normalize at every level', async () => {
   raw = JSON.parse(await fs.readFile(path.join(dir, 'options.json'), 'utf8'));
   assert.deepEqual(['auto' in raw, 'auto_since' in raw, raw.updated_at], [false, false, updatedAt]);
   assert.equal(await writeAutoOption(path.join(dir, 'nothing-here'), { on: true, since }), false, 'no options.json: nothing written');
+  // A locked job's third field (Auto hands-off, Task 6): put in and taken out the same way.
+  assert.equal(await writeAutoOption(dir, { on: true, since, locked: true }), true);
+  assert.equal(await writeAutoOption(dir, { on: true, since, locked: true }), false);
+  assert.equal(JSON.parse(await fs.readFile(path.join(dir, 'options.json'), 'utf8')).locked, true);
+  assert.equal(await writeAutoOption(dir, { on: false, locked: true }), true);
+  raw = JSON.parse(await fs.readFile(path.join(dir, 'options.json'), 'utf8'));
+  assert.deepEqual(['auto' in raw, raw.locked], [false, true]);
+  assert.equal(await writeAutoOption(dir, { on: false }), true, 'a stray locked is taken out');
+  raw = JSON.parse(await fs.readFile(path.join(dir, 'options.json'), 'utf8'));
+  assert.deepEqual(['locked' in raw, raw.updated_at], [false, updatedAt]);
+  assert.equal('locked' in normalize({ level: 1, auto: true, locked: true }), false, 'nothing sent from a page makes a job locked');
   await fs.rm(dir, { recursive: true, force: true });
 });
 

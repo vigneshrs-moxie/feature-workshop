@@ -3,11 +3,11 @@
 //
 // Where it lives is the safety property. The only thing that says a job is in Auto is its record in
 // Starbase's own sessions.json (lib/state.js setSession), which the Foreman cannot write. options.json
-// in the job's folder carries `auto: true` and `auto_since` for the skills to read, but it only
-// mirrors the record (autoOption): Starbase writes those two fields, and when the record says off it
+// in the job's folder carries `auto: true` and `auto_since` (and `locked: true`) for the skills to read, but it only
+// mirrors the record (autoOption): Starbase writes those fields, and when the record says off it
 // takes them out again, whoever put them there (the runner's pass over the jobs).
 //
-// The record, per job folder: { on, since, by: 'you' | 'tag', tag, ran, stopped, step, failures, lastBrief }
+// The record, per job folder: { on, since, by: 'you' | 'tag', tag, ran, stopped, step, failures, lastBrief, … }
 //   on         Auto is on now
 //   since      when it was last turned on (options.json's auto_since)
 //   by, tag    who turned it on: you, or the Auto tag (with the tag's name)
@@ -34,6 +34,12 @@
 //   asOne      he acted on a set-aside job (switched Auto back on, or sent it a message of his own, Run as a stack
 //              instead too): it runs as one job and is never set aside again
 //   acted      when he acted after PR #1, else null; cleared by on
+//   locked     true: the job runs in its locked workspace (lib/auto-worktree.js), with what that is: worktree (its folder,
+//              and its session's at every reply), branch, base (the org's main it was made from), gitDir and gitCommonDir
+//              (the worktree's and the repository's git folders). Written once, by the start of a new job, before its first
+//              session; on and off and on again keep it, and nothing else ever writes it: a job switched to Auto later is
+//              never locked, and one that is stays so to its end, whatever Settings says by then (workspaceOf, lockedNow).
+//              options.json mirrors it as `locked: true`, which tells the skills that the worktree is there.
 // finished is cleared by on as well. Which group a record shows in under Auto: autoGroup.
 
 import { PRODUCT } from './brand.js';
@@ -134,6 +140,28 @@ export function beganOf(record) {
   return record.by === 'tag' ? 'tag' : 'you';
 }
 
+const LOCK_PATHS = ['worktree', 'gitDir', 'gitCommonDir'];
+const LOCK_FIELDS = ['worktree', 'branch', 'base', 'gitDir', 'gitCommonDir'];
+
+/**
+ * A locked job's workspace, { worktree, branch, base, gitDir, gitCommonDir }, from its Auto record, whether Auto is on or
+ * off; null for a job that is not locked. Throws when the record says locked and its workspace is not whole: such a job
+ * must not be taken for an unlocked one.
+ */
+export function workspaceOf(record) {
+  if (record?.locked !== true) return null;
+  const whole = LOCK_PATHS.every((k) => typeof record[k] === 'string' && record[k].startsWith('/')) && typeof record.branch === 'string' && record.branch !== '' && /^[0-9a-f]{40}$/.test(record.base);
+  if (!whole) throw new Error('This job has a locked workspace, but Starbase\'s record of it is not whole, so nothing can run in it.');
+  return Object.fromEntries(LOCK_FIELDS.map((k) => [k, record[k]]));
+}
+
+/**
+ * Does this job's session run inside the lock now? Only while it is locked and its Auto is on, stopped or not. Once Auto is
+ * off (the person switched it off, or it finished at PR #1) the job is theirs: the lock is off and today's rules apply,
+ * though its replies still run in its worktree. Switched on again, it is locked again.
+ */
+export const lockedNow = (record) => record?.locked === true && record.on === true;
+
 const riskyOf = (record) => (Number.isInteger(record?.risky) && record.risky > 0 ? record.risky : 0);
 
 /**
@@ -145,12 +173,15 @@ export function finishBody({ level = null, risky = 0 } = {}) {
   return `PR #1 is open.${level === 3 ? ' L3.' : ''}${n === 1 ? ' 1 risky call.' : n > 1 ? ` ${n} risky calls.` : ''}`;
 }
 
+const lockFields = (from) => (from?.locked === true ? { locked: true, ...Object.fromEntries(LOCK_FIELDS.map((k) => [k, from[k]])) } : {});
+
 /**
  * The record after turning Auto on or off. On starts fresh (since now, nothing stopped, no steps
  * or failures counted, finished, acted and tooBig cleared) but keeps began, beganTag and risky, and
  * remembers asOne once it has been set aside; off keeps the rest of the record, so `ran` stays true.
+ * lock (lib/auto-worktree.js's answer) makes the job a locked one, only on a job's first on; a locked job keeps its own.
  */
-export function autoRecord(prev, { on, by = 'you', tag = null, now = new Date().toISOString() } = {}) {
+export function autoRecord(prev, { on, by = 'you', tag = null, now = new Date().toISOString(), lock = null } = {}) {
   const old = prev && typeof prev === 'object' ? prev : null;
   if (on) {
     const who = by === 'tag' ? 'tag' : 'you';
@@ -166,6 +197,7 @@ export function autoRecord(prev, { on, by = 'you', tag = null, now = new Date().
     return {
       on: true, since: now, by: who, tag: tagNow, ran: true, stopped: null, step: null, failures: 0, lastBrief: null,
       began, beganTag, risky: riskyOf(old), tooBig: null, asOne: old?.asOne === true || Boolean(old?.tooBig), acted: null, finished: null,
+      ...lockFields(old === null ? lock && { ...lock, locked: true } : old),
     };
   }
   const was = old ?? { since: null, by: 'you', tag: null, ran: false, stopped: null, step: null, failures: 0, lastBrief: null };
@@ -200,11 +232,12 @@ export function autoGroup(record, { closed = false } = {}) {
 
 /**
  * What a job's options.json should say about Auto: { on, since } from its record. On only while the
- * record says a literal true, and never above AUTO_MAX_LEVEL (normalize does the same): at every level.
+ * record says a literal true, and never above AUTO_MAX_LEVEL (normalize does the same): at every level. locked: true is there
+ * for a locked job, on or off: the skills use the worktree that is there in both.
  */
 export function autoOption(record, level = null) {
   const on = record?.on === true && !aboveAuto(level);
-  return { on, since: on ? record.since ?? null : null };
+  return { on, since: on ? record.since ?? null : null, ...(record?.locked === true ? { locked: true } : {}) };
 }
 
 /**

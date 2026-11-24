@@ -554,6 +554,8 @@ export interface WorkflowSettings {
   countClaudeCode?: boolean;
   /** Auto start (dashboard/lib/auto-start.js): tickets with this Orbit tag start by themselves. Off, with no tag, unless set. */
   autoStart?: AutoStartSetting;
+  /** Run Auto jobs in a locked workspace (dashboard/lib/auto-worktree.js), from a job's start on. On unless turned off. */
+  autoLock?: boolean;
   /** Sections of stacks that build at once, across every stack (1 to 20; absent: the default, 3). Saved by POST /api/stacks/cap. */
   sectionsAtOnce?: number;
 }

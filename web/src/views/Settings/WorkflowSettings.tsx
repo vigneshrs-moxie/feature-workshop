@@ -115,7 +115,7 @@ export function WorkflowSettings({ children }: { children?: ReactNode }) {
           <p className="muted" role="note">{BRAND.name} didn’t send the finish line’s choices. Update it and start it again; until then it uses {finishLineLabel(w.finishLine, undefined)}.</p>
         )}
       </SettingGroup>
-      <SettingsMore id="workflow-more" label="More: GitHub, the Inbox and Auto start, what new jobs start with, the level, stacks, Claude Code use and the Orbit token" holds={['github-every', 'pr-route', 'wireframes', 'clarify', 'auto-level', 'inbox-suggest', 'auto-start', 'sections-at-once', 'count-claude-code', 'orbit-token']}>
+      <SettingsMore id="workflow-more" label="More: GitHub, the Inbox and Auto start, what new jobs start with, the level, stacks, Claude Code use and the Orbit token" holds={['github-every', 'pr-route', 'wireframes', 'clarify', 'auto-level', 'inbox-suggest', 'auto-start', 'auto-lock', 'sections-at-once', 'count-claude-code', 'orbit-token']}>
         <GithubEvery />
         <RouteTable />
         {CHOICES.map((c) => (
@@ -151,6 +151,13 @@ export function WorkflowSettings({ children }: { children?: ReactNode }) {
           busy={busy}
           onSave={async (next) => { store.dispatch({ type: 'settings', settings: await api.post<Settings>('/api/settings', { workflow: { autoStart: next } }) }); }}
         />
+        <SettingGroup className="workflow-choice" disabled={busy} setting="auto-lock" title="Auto workspace" saved={<Saved tick={saved.tick('auto-lock')} />}>
+          <label className="check">
+            <Choice type="checkbox" checked={w.autoLock !== false} onChange={(e) => void save({ autoLock: e.currentTarget.checked }, 'auto-lock')} />
+            Run Auto jobs in a locked workspace
+          </label>
+          <p className="muted settings-note-under">Commands run inside the job’s own folder; only pushes and pull requests leave it. Applies to jobs started from now on.</p>
+        </SettingGroup>
         <SettingGroup className="workflow-choice" disabled={busy} setting="sections-at-once" title="Stacks" saved={<Saved tick={saved.tick('stacks')} />}>
           <div className="check">
             <NumberInput value={atOnceDraft} min={1} max={MAX_SECTIONS_AT_ONCE} onChange={(v) => void saveAtOnce(v)} aria-label="Sections at once, across every stack" />
