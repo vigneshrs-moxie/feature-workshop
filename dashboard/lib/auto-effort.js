@@ -76,7 +76,7 @@ function frontMatter(block) {
 
 /** One agent file as a definition at `effort`, or null when it can't be passed on whole. */
 function definition(name, file, effort) {
-  const m = /^﻿?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/.exec(file);
+  const m = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/.exec(file);
   const front = m && frontMatter(m[1]);
   const prompt = (m?.[2] ?? '').trim();
   if (!front || !prompt || front.name !== name || front.description === undefined) return null;

@@ -739,6 +739,48 @@ test('the start route stores the choices: a queued start at level 1 on Fable rea
   } finally { lap.link.stop(); await s.close(); }
 });
 
+test('a start’s effort goes only to a laptop whose board says protocol 8 or more; an older one gets the start without it', async () => {
+  const { makeEvent } = await import('../../dashboard/lib/protocol.js');
+  const s = await makeOrbitSite();
+  const olive = await paired(s, OLIVE, 'Olive’s Mac');
+  const token = testToken('olive');
+  s.orbit.person(token, { assigned: [ticket(12, { subject: 'Tidy the export button', type: 'bug' })] });
+  const start = (options) => olive.person.send('POST', '/api/orbit/start', { key: 'ORBIT-12', options });
+  // Queue one start, look at its options as the laptop would get them, and cancel it.
+  const optionsSent = async (options) => {
+    s.clock.t += 1000;
+    const r = await start(options);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const [{ command }] = (await s.db.query('SELECT command FROM commands ORDER BY created_at DESC, id DESC LIMIT 1')).rows;
+    assert.equal((await olive.person.send('DELETE', `/api/orbit/start/${r.body.start.id}`, {})).status, 200);
+    return (typeof command === 'string' ? JSON.parse(command) : command).options;
+  };
+  const board = async (value, eid) => {
+    const e = makeEvent('record', { kind: 'board', key: '', value });
+    const r = await s.fetch(`${SITE}/api/runner/events`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${olive.token}` }, body: JSON.stringify({ events: [{ eid, ...e.event }] }) });
+    assert.equal((await r.json()).accepted, 1);
+  };
+  try {
+    await saveToken(olive.person, token);
+    await s.cron();
+    // No board yet, one that says no protocol or 7, and one whose protocol is not a whole number: without it, the rest as sent.
+    assert.deepEqual(await optionsSent({ level: 1, effort: 'low' }), { level: 1 });
+    for (const [i, value] of [{ jobs: [] }, { jobs: [], protocol: 7 }, { jobs: [], protocol: '8' }, { jobs: [], protocol: 8.5 }].entries()) {
+      await board(value, `e-${i}`);
+      assert.deepEqual(await optionsSent({ level: 1, effort: 'low' }), { level: 1 }, JSON.stringify(value));
+    }
+    await board({ jobs: [], protocol: 8 }, 'e-8');
+    assert.deepEqual(await optionsSent({ level: 1, effort: 'low' }), { level: 1, effort: 'low' });
+    assert.deepEqual(await optionsSent({ level: 1 }), { level: 1 });
+    // A value that isn't one is refused, whatever the laptop, and nothing is queued.
+    for (const protocol of [8, 7]) {
+      await board({ jobs: [], protocol }, `e-bad-${protocol}`);
+      assert.equal((await start({ effort: 'max' })).status, 400);
+    }
+    assert.equal((await s.db.query('SELECT count(*)::int AS n FROM commands')).rows[0].n, 0);
+  } finally { await s.close(); }
+});
+
 test('Start is refused, as for a missing row, for a stored ticket that was not assigned', async () => {
   const s = await makeOrbitSite();
   const olive = await paired(s, OLIVE, 'Olive’s Mac');

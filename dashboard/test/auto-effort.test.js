@@ -65,6 +65,7 @@ test('crewAgents: each worker’s file as a definition, with only its effort rep
 test('crewAgents: every field a definition has is passed on, lists written either way', async () => {
   const agentsDir = await agentsFolder({
     'feature-planner': `---\r\nname: feature-planner\r\ndescription: 'It''s the planner'\r\n# a note\r\ntools:\r\n  - Read\r\n  - Bash(git log:*)\r\nskills: [feature-plan, "superpowers:writing-plans"]\r\nmcpServers:\r\n  - orbit-feedback\r\nmaxTurns: 40\r\nbackground: false\r\nmemory: user\r\n---\r\nLine one.\r\n\r\n---\r\nLine two.\r\n`,
+    'bug-reproducer': `\uFEFF${agentFile('bug-reproducer')}`, // a byte order mark first, as some editors save
     'bug-diagnoser': '---\nname: bug-diagnoser\ndescription: Plain words (no colon)\ntools: Read, Agent(feature-investigator, feature-planner), Bash\nmodel: inherit\n---\nBody.\n',
   });
   const agents = await crewAgents({ agentsDir, effort: 'medium' });
@@ -74,6 +75,7 @@ test('crewAgents: every field a definition has is passed on, lists written eithe
   });
   assert.deepEqual(agents['bug-diagnoser'].tools, ['Read', 'Agent(feature-investigator, feature-planner)', 'Bash']);
   assert.equal(agents['bug-diagnoser'].model, 'inherit');
+  assert.equal(agents['bug-reproducer'].prompt, 'You are bug-reproducer.');
 });
 
 test('crewAgents: a file it can’t read, or can’t pass on whole, is left out, so Claude Code reads the file itself', async () => {

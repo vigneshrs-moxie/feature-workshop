@@ -420,11 +420,11 @@ test('the Auto queue goes up scrubbed: a ticket’s title and reason lose a home
   assert.deepEqual(plain, AUTO_QUEUE);
 });
 
-test('the board says which protocol the laptop speaks (7: the site may send Auto start’s max)', async () => {
+test('the board says which protocol the laptop speaks (7: the site may send Auto start’s max; 8: a start’s effort)', async () => {
   const { boardRecord } = await import('../runner/mirror.js');
   const { PROTOCOL_VERSION } = await import('../lib/protocol.js');
-  assert.equal(PROTOCOL_VERSION, 7);
-  assert.equal(boardRecord({ jobs: [] }).protocol, 7);
+  assert.equal(PROTOCOL_VERSION, 8);
+  assert.equal(boardRecord({ jobs: [] }).protocol, 8);
 });
 
 test('a recording\'s notes never go to the website', async () => {

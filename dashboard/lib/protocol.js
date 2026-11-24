@@ -26,8 +26,9 @@ import { AUTO_EFFORTS, FOREMAN_MODEL_IDS } from './options.js';
  * (Auto mode's switch). 6: the command auto-start (Settings → Workflow → Auto start: on and the Orbit tag).
  * 7: auto-start takes max (how many jobs at a time); the board record says the laptop's protocol, and the
  * site sends max only to a laptop whose board says 7 or more (an older one refuses the whole command).
+ * 8: a start's options take effort (low, medium or high); the site sends it only to a laptop whose board says 8 or more.
  */
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 /** The most a job's notes.md may hold (characters): the notes command's text, and meta.jobOptions.notesMax. */
 export const NOTES_MAX = 20000;

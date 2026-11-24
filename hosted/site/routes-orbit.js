@@ -31,6 +31,8 @@ const STARTED_SHOWN_MS = 15 * 60 * 1000;
 const LIFETIMES = [7, 30, 90];
 /** The protocol from which a laptop takes Auto start's max (dashboard/lib/protocol.js PROTOCOL_VERSION 7). */
 const MAX_PROTOCOL = 7;
+/** The protocol from which a laptop's start takes options.effort (PROTOCOL_VERSION 8). */
+const EFFORT_PROTOCOL = 8;
 const ORBIT_STATUS = { token: 400, auth: 400, scope: 400, settings: 503, rate: 429, network: 502, http: 502 };
 
 const parse = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
@@ -267,6 +269,17 @@ export default function orbitRoutes(ctx) {
         // (lib/protocol.js), and the laptop checks them once more.
         if (typeof b.description === 'string' && b.description.trim()) command.description = b.description.replace(/\s+/g, ' ').trim().slice(0, 600);
         for (const field of ['kind', 'repo', 'model', 'options']) if (b[field] !== undefined && b[field] !== null) command[field] = b[field];
+        // The effort, when the page sends one, is checked whatever the laptop, but goes only to a laptop whose board
+        // says protocol 8 or more: an older one gets the same start without it, as before.
+        if (command.options?.effort !== undefined) {
+          const checked = parseCommand(command, { from: 'site' });
+          if (!checked.ok) throw new HttpError(400, checked.error, { code: 'bad-command' });
+          const protocol = (await ctx.mirror.records.ofRunner(laptop.id, 'board', ''))?.protocol;
+          if (!Number.isInteger(protocol) || protocol < EFFORT_PROTOCOL) {
+            const { effort: _effort, ...asBefore } = command.options;
+            command.options = asBefore;
+          }
+        }
         const commandId = await ctx.queueCommand(laptop.id, command, { by: person.id });
         await db.query('INSERT INTO inbox_starts (person_id, ticket_key, runner_id, command_id, created_at) VALUES ($1, $2, $3, $4, $5)', [person.id, key, laptop.id, commandId, iso(now())]);
         const start = (await startsByTicket(person.id)).get(key) ?? null;
