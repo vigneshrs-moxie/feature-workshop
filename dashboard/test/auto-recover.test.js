@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAuto } from '../runner/auto.js';
-import { AUTO_CARDS_PER_REPLY, AUTO_MARK, AUTO_REFUSALS_PER_REPLY, CARRY_ON_KIND, CARRY_ON_LIMIT, OWN_SENDS, autoRecord, blockedWhy, carryOnText, carryOnWhy, pausedByYou, wroteSinceCarryOn } from '../lib/auto.js';
+import { AUTO_CARDS_PER_REPLY, AUTO_MARK, AUTO_REFUSALS_PER_REPLY, CARRY_ON_KIND, CARRY_ON_LIMIT, OWN_SENDS, autoRecord, blockedWhy, carryOnText, carryOnWhy, decidedSinceCarryOn, hisWordsLast, pausedByYou } from '../lib/auto.js';
 import { APPROVER_BUDGET_USD, APPROVER_RETRY_BUDGET_USD, APPROVER_RETRY_WAIT_MS } from '../lib/approver.js';
 import { fixedStop } from '../lib/auto-rules.js';
 import { FABLE, OPUS } from '../lib/options.js';
@@ -685,7 +685,7 @@ test('blocked with questions: the ordinary stops hold (he wrote while it waited,
 });
 
 test('blocked with no question: Carry on at once, by Starbase, with the job\'s own reason; one audit line, no notice, no Approver', async () => {
-  for (const gate of [null, gateWith(), gateWith({ stale: true, questions: QUESTIONS }), gateWith({ briefNumber: null, questions: QUESTIONS })]) {
+  for (const gate of [null, gateWith(), gateWith({ stale: true }), gateWith({ briefNumber: null })]) {
     const u = blockedUnit({ job: () => ({ gate }) });
     await u.pass();
     assert.deepEqual(u.carried, [`${HEAD} The job reported that it is blocked: "npm ci was refused". ${TAIL}`]);
@@ -698,6 +698,14 @@ test('blocked with no question: Carry on at once, by Starbase, with the job\'s o
   assert.deepEqual(silent.carried, [`${HEAD} The job reported that it is blocked. ${TAIL}`]);
 });
 
+test('blocked with questions in a gate Auto can\'t act on (stale, no brief number): a stop, never Carry on over them', async () => {
+  for (const gate of [gateWith({ stale: true, questions: QUESTIONS }), gateWith({ briefNumber: null, questions: QUESTIONS })]) {
+    const u = blockedUnit({ job: () => ({ gate }) });
+    await u.pass();
+    assert.deepEqual([u.carried.length, u.rec.stopped?.rule], [0, 'blocked']);
+  }
+});
+
 test('blocked: the second at one stage with nothing new stops Auto, with today\'s words and what it was blocked on', async () => {
   const u = blockedUnit();
   await u.pass();
@@ -705,9 +713,11 @@ test('blocked: the second at one stage with nothing new stops Auto, with today\'
   assert.equal(u.carried.length, 1);
   assert.deepEqual([u.rec.stopped?.rule, u.rec.stopped?.reason], ['blocked', `${BLOCKED_STOP} It was blocked on: "npm ci was refused".`]);
   assert.deepEqual(u.notes.map((n) => n.body), [`Auto stopped: ${BLOCKED_STOP} It was blocked on: "npm ci was refused".`]);
-  const silent = blockedUnit({ job: () => ({ blockedOn: null }) });
-  await silent.pass(); await silent.pass();
-  assert.equal(silent.rec.stopped?.reason, BLOCKED_STOP, 'no reason given: today\'s words alone');
+  for (const none of [null, '  ', AUTO_MARK]) {
+    const silent = blockedUnit({ job: () => ({ blockedOn: none }) });
+    await silent.pass(); await silent.pass();
+    assert.equal(silent.rec.stopped?.reason, BLOCKED_STOP, 'no reason given: today\'s words alone');
+  }
 });
 
 test('blocked: a new commit, a new or changed artifact, or a new stage between them starts over; a mark that can\'t be read does not', async () => {
@@ -749,34 +759,55 @@ test('six in one job: the seventh need is a stop, whatever is new', async () => 
   assert.deepEqual([idle.carried.length, idle.rec.stopped?.reason], [0, SIX]);
 });
 
-test('Carry on is counted afresh once he decides or writes, when he clears a stop, and when Auto is switched on', async () => {
-  for (const line of [{ action: 'send', kind: 'message' }, { action: 'send', kind: 'changes', gateBrief: 1 }, { action: 'steer' }]) {
-    const u = blockedUnit();
-    await u.pass();
-    u.audit.push({ ...line, text: 'Use the other table.', at: new Date(START).toISOString() });
-    await u.pass();
-    assert.deepEqual([u.carried.length, u.rec.stopped, u.rec.carry.total, u.rec.carry.here], [2, null, 1, 1], JSON.stringify(line));
-    await u.pass();
-    assert.equal(u.rec.stopped?.rule, 'blocked', 'what he wrote before the last one counts once');
-  }
-  // Starbase's own sends, and Auto's, are not his.
-  for (const line of [{ action: 'send', kind: 'status-fix' }, { action: 'send', kind: 'resume' }, { action: 'send', kind: 'approve', by: 'auto', gateBrief: 1 }, { action: 'permission', decision: 'allow' }]) {
-    const u = blockedUnit();
-    await u.pass();
-    u.audit.push({ ...line, at: new Date(START).toISOString() });
-    await u.pass();
-    assert.equal(u.rec.stopped?.rule, 'blocked', JSON.stringify(line));
-  }
-  assert.equal(wroteSinceCarryOn([{ action: 'send', kind: 'message' }]), false, 'none was sent');
-  // After a stop, his answer: carry is null.
+test('Carry on is counted afresh only once he decides a gate, or Auto is switched on: not after a message of his, whatever cleared the stop', async () => {
   const u = blockedUnit();
-  await u.pass(); await u.pass();
-  assert.ok(u.rec.stopped && u.rec.carry);
-  u.audit.push({ action: 'send', kind: 'approve', gateBrief: 1, at: new Date(START + MIN).toISOString() });
-  u.over = { stageState: 'working' };
   await u.pass();
-  assert.deepEqual([u.rec.stopped, u.rec.carry], [null, null]);
+  u.audit.push({ action: 'send', kind: 'changes', gateBrief: 1, text: 'Use the other table.', at: new Date(START).toISOString() });
+  await u.pass();
+  assert.deepEqual([u.carried.length, u.rec.stopped, u.rec.carry.total, u.rec.carry.here], [2, null, 1, 1]);
+  await u.pass();
+  assert.equal(u.rec.stopped?.rule, 'blocked', 'what he decided before the last one counts once');
+  // Starbase's own sends, Auto's, and his answer to a card are no decision of his.
+  for (const line of [{ action: 'send', kind: 'status-fix' }, { action: 'send', kind: 'resume' }, { action: 'send', kind: 'approve', by: 'auto', gateBrief: 1 }, { action: 'permission', decision: 'allow' }]) {
+    const w = blockedUnit();
+    await w.pass();
+    w.audit.push({ ...line, at: new Date(START).toISOString() });
+    await w.pass();
+    assert.deepEqual([w.carried.length, w.rec.stopped?.reason.startsWith(BLOCKED_STOP)], [1, true], JSON.stringify(line));
+  }
+  assert.equal(decidedSinceCarryOn([{ action: 'send', kind: 'approve' }]), false, 'none was sent');
+  // A stop cleared by his decision: carry is null. Cleared by a message (a cut-off's): the six go on.
+  const carry = { total: 4, stage: 'plan', mark: 'x', here: 1, idle: false };
+  for (const [line, stopped, kept] of [[{ kind: 'approve', gateBrief: 1 }, { rule: 'blocked', reason: 'x' }, null], [{ kind: 'message' }, { rule: 'blocked', reason: CUT_OFF }, carry]]) {
+    const c = gateUnit({ record: { carry, stopped: { ...stopped, at: new Date(START).toISOString() } } });
+    c.over = { running: true };
+    c.audit.push({ action: 'send', ...line, at: new Date(START + MIN).toISOString() });
+    await c.pass();
+    assert.deepEqual([c.rec.stopped, c.rec.carry], [null, kept]);
+  }
   assert.equal(autoRecord({ on: false, ran: true, carry: { total: 6 }, resumed: 'r1' }, { on: true }).carry ?? null, null);
+});
+
+test('his own words last (after the last gate or Carry on): a job that then says blocked, or that nothing moves, is his, with no Carry on', async () => {
+  const gateGo = { action: 'send', kind: 'approve', by: 'auto', gateBrief: 1, at: ON_AT };
+  for (const his of [{ action: 'send', kind: 'message' }, { action: 'steer' }]) {
+    for (const after of [[], [{ action: 'send', kind: 'status-fix' }], [{ action: 'send', kind: 'resume-after-restart', by: 'auto' }]]) {
+      for (const make of [blockedUnit, idleUnit]) {
+        const u = make();
+        u.audit.push(gateGo, { ...his, text: 'Hold off until I have checked.', at: ON_AT }, ...after);
+        await at(u, 0); await at(u, 11);
+        assert.deepEqual([u.carried.length, u.rec.stopped?.reason, u.notes.length], [0, YOURS, 1], JSON.stringify([his, after]));
+      }
+    }
+  }
+  const msg = { action: 'send', kind: 'message', at: ON_AT };
+  assert.equal(hisWordsLast([]), false);
+  assert.equal(hisWordsLast([{ action: 'send', kind: 'feature' }]), false, 'the request that started the job');
+  assert.equal(hisWordsLast([msg, gateGo]), false, 'a gate answered since');
+  assert.equal(hisWordsLast([msg, { action: 'send', kind: 'changes', gateBrief: 1 }]), false, 'his own decision is the gate\'s');
+  assert.equal(hisWordsLast([msg, { action: 'send', kind: CARRY_ON_KIND, by: 'auto' }]), false);
+  assert.equal(hisWordsLast([msg, { action: 'auto', what: 'on' }]), false, 'Auto switched on since');
+  assert.equal(hisWordsLast([{ action: 'auto', what: 'on' }, msg]), true);
 });
 
 test('Carry on never goes out: no one to send it, paused or stopped by him, his message waiting, or past PR #1: Auto stops as before', async () => {
@@ -1122,4 +1153,11 @@ test('cut off: never over his message that can\'t go now', async () => {
   const u = cutUnit({ job: () => ({ waitingHeld: true }) });
   await u.pass();
   assert.deepEqual([u.resumed.length, u.rec.stopped?.reason], [0, CUT_OFF]);
+});
+
+test('a card: a failure that can\'t be written down is not asked, or paid for, again', async () => {
+  const u = cardUnit({ ask: () => no() });
+  u.onUpdate = () => { if (u.asks.length && !u.rec.stopped) throw new Error('the record'); };
+  await u.run();
+  assert.deepEqual([u.asks.length, u.waited.length, u.rec.stopped?.reason], [1, 0, CARD_THREW]);
 });

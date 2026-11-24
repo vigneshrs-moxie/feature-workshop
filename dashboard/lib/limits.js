@@ -49,7 +49,7 @@ export class LimitWatch extends EventEmitter {
     if (s.usageLimit?.jobs) this.limit = s.usageLimit;
     this.queue = Array.isArray(s.usageResumeQueue) ? s.usageResumeQueue : [];
     this.#watch();
-    if (!this.#holds() && this.queue.length) this.#drain('auto').catch(() => {});
+    if (!this.holds() && this.queue.length) this.#drain('auto').catch(() => {});
   }
 
   /** Sends wait while a limit is in force: until it resets, or for good while you carry on by hand. */
@@ -58,7 +58,7 @@ export class LimitWatch extends EventEmitter {
     return this.autoResume || this.now() < this.#dueAt();
   }
   /** Is nothing carried on now? isLimited, and, with the switch off, the wait after a job of carriesOn's hit it again (againAt). */
-  #holds() { return this.isLimited() || Boolean(this.limit) && this.now() < (this.limit.againAt ?? 0); }
+  holds() { return this.isLimited() || Boolean(this.limit) && this.now() < (this.limit.againAt ?? 0); }
   pausedJob(featureDir) { return this.limit?.jobs.find((j) => j.featureDir === featureDir) ?? null; }
 
   view() {
@@ -134,10 +134,10 @@ export class LimitWatch extends EventEmitter {
   // The limit has reset and the switch is off: only the jobs carriesOn names leave it, the rest wait for the click.
   async #resumeThose() {
     const limit = this.limit;
-    if (!limit || this.autoResume || this.resuming || this.#holds()) return;
+    if (!limit || this.autoResume || this.resuming || this.holds()) return;
     const those = [];
     for (const j of [...limit.jobs]) if (!j.send && await this.#carriedOn(j)) those.push(j);
-    if (this.limit !== limit || this.autoResume || this.#holds()) return;
+    if (this.limit !== limit || this.autoResume || this.holds()) return;
     const going = those.filter((j) => limit.jobs.includes(j));
     if (!going.length) return;
     limit.jobs = limit.jobs.filter((j) => !going.includes(j));
@@ -146,6 +146,13 @@ export class LimitWatch extends EventEmitter {
     await this.state.audit({ action: 'usage-limit-resumed', how: 'auto', jobs: going.map((j) => j.slug), featureDirs: going.map((j) => j.featureDir) });
     this.emit('change');
     await this.#drain('auto');
+    // Nothing is left to wait for the click: the limit is over.
+    if (this.limit === limit && !limit.jobs.length && !this.queue.length && !this.autoResume && !this.holds()) {
+      this.limit = null;
+      this.#watch();
+      await this.#save();
+      this.emit('change');
+    }
   }
   async #carriedOn(job) { try { return (await this.carriesOn?.(job)) === true; } catch { return false; } }
 
@@ -206,10 +213,10 @@ export class LimitWatch extends EventEmitter {
     this.resuming = (async () => {
       const resumed = [];
       let first = true;
-      while (this.queue.length && !this.#holds()) {
+      while (this.queue.length && !this.holds()) {
         if (!first) await new Promise((r) => this.setTimer(r, STAGGER_MS));
         first = false;
-        if (this.#holds()) break; // an earlier one hit the limit again: the rest wait with it (onLimit took them)
+        if (this.holds()) break; // an earlier one hit the limit again: the rest wait with it (onLimit took them)
         const job = this.queue[0];
         // Only #resumeThose leaves the limit in place: asked again, as Auto may have stopped or gone off since. It waits with the rest.
         if (this.limit && job && !(await this.#carriedOn(job))) {
@@ -222,7 +229,7 @@ export class LimitWatch extends EventEmitter {
         for (let tries = 0; !outcome && tries < BUSY_TRIES; tries++) {
           // Gone from the queue while we waited: the limit hit again (it waits with the limit now),
           // or you sent a message yourself (forget), so a held reply must not go after yours.
-          if (!this.queue.includes(job)) { outcome = this.#holds() ? LIMITED_AGAIN : MANUAL_SEND; break; }
+          if (!this.queue.includes(job)) { outcome = this.holds() ? LIMITED_AGAIN : MANUAL_SEND; break; }
           try {
             // A held reply (hold) goes in place of the carry-on message, as you composed it.
             const send = job.send ? { text: job.send.text, kind: job.send.kind, gateBrief: job.send.gateBrief } : { text: RESUME_TEXT, kind: 'resume' };

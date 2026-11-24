@@ -49,7 +49,7 @@
 // Everything Auto writes is an audit line { action: 'auto', what, stage, asked, chose, why, ... } and
 // nothing reaches the Foreman but through decide.gate, decide.carryOn and decide.resume, each by 'auto'.
 
-import { AUTO_CARDS_PER_REPLY, AUTO_MARK, AUTO_REFUSALS_PER_REPLY, CARRY_ON_KIND, CARRY_ON_LIMIT, CUT_OFF_LIMIT, OWN_SENDS, REFUSED_RULES, YOURS_NOW, blockedWhy, carryOnText, endedSince, finishBody, oneLine, refuseNote, refuseReason, wroteSinceCarryOn, wroteWhileWaiting } from '../lib/auto.js';
+import { AUTO_CARDS_PER_REPLY, AUTO_MARK, AUTO_REFUSALS_PER_REPLY, CARRY_ON_KIND, CARRY_ON_LIMIT, CUT_OFF_LIMIT, OWN_SENDS, REFUSED_RULES, YOURS_NOW, blockedOnLine, blockedWhy, carryOnText, decidedSinceCarryOn, endedSince, finishBody, hisWordsLast, oneLine, refuseNote, refuseReason, wroteWhileWaiting } from '../lib/auto.js';
 import { APPROVER_FAILURE_LIMIT, AUTO_STOP_REASONS, HIDDEN_PROGRAM_REASON, OUTSIDE_REASONS, autoVerdict, fixedStop, plainPushCard, pr1StepGate, refusedAsWritten, refusedOutright } from '../lib/auto-rules.js';
 import { APPROVER_RETRY_BUDGET_USD, APPROVER_RETRY_WAIT_MS, approverBudget, approverCut, approverModelFor, approverModelName, approverPaths, approverRoots, callPreview, checkAnswer } from '../lib/approver.js';
 import { DECIDING_KINDS } from '../lib/gate.js';
@@ -303,8 +303,10 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
         // A message of the person's own after the cut-off stop does what Resume would (it ends the pause, F2).
         || (cutOffStop && l.action === 'send' && !OWN_SENDS.has(l.kind))));
     if (!yours) return false;
+    // Only his decision on a gate starts the Carry on counts afresh (six in one job), not his message, Resume or answer to a card.
+    const decision = lines.some((l) => l.by !== 'auto' && Date.parse(l.at) > stoppedAt && l.action === 'send' && DECIDES.has(l.kind));
     const at = now().toISOString();
-    await update(job.dir, (prev) => (prev?.stopped ? { ...prev, stopped: null, ...NOTHING_FAILED, step: null, cards: 0, refusals: 0, cutOffs: 0, carry: null, since: at } : null));
+    await update(job.dir, (prev) => (prev?.stopped ? { ...prev, stopped: null, ...NOTHING_FAILED, step: null, cards: 0, refusals: 0, cutOffs: 0, ...(decision ? { carry: null } : {}), since: at } : null));
     return true;
   }
 
@@ -488,7 +490,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
   const needOf = {
     blocked: (job) => {
       const why = blockedWhy(job.blockedOn);
-      return { key: 'carry-on:blocked', why, hit: stopFor(job, {}, null, { blockedOn: job.blockedOn ? why.replace('The job reported that it is blocked', 'It was blocked on') : null }), still: (j) => j.stageState === 'blocked' && !asks(gateOf(j)), spent: (c) => c.here > 0 };
+      return { key: 'carry-on:blocked', why, hit: stopFor(job, {}, null, { blockedOn: blockedOnLine(job.blockedOn) }), still: (j) => j.stageState === 'blocked' && !asks(gateOf(j)), spent: (c) => c.here > 0 };
     },
     idle: () => ({ key: 'carry-on:idle', why: IDLE_WHY, hit: { rule: 'blocked', reason: IDLE }, still: isIdle, spent: (c) => c.idle || c.here > 0, idle: true }),
   };
@@ -508,10 +510,13 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     if (gate && tooBigForAuto(job, gate)) { await setAside(job, gate.briefNumber); return false; }
     // Paused or stopped by him, a message of his that waits, or a stage past PR #1: nothing goes to it, and Auto stops as it did.
     if (typeof decide.carryOn !== 'function' || job.pausedByYou === true || job.waitingHeld === true || pastPr1(job.stage)) return stopHere(need.hit);
-    // Counted afresh once he has decided or written since the last one.
-    const before = job.auto.carry ?? null;
+    // Questions that wait in a gate Auto can't answer (stale, or with no brief's number): the person can, so nothing goes over them.
+    if (asks(job.gate) && !gate && (job.gate.briefNumber === null || (job.gate.stale && !job.answered.includes(job.gate.briefNumber) && job.gate.briefNumber !== job.auto.lastBrief))) return stopHere(need.hit);
     const lines = await state.auditFor(job.dir, Infinity);
-    const counted = before && !wroteSinceCarryOn(lines) ? before : null;
+    if (hisWordsLast(lines)) return stopHere({ rule: 'blocked', reason: YOURS_NOW });
+    // Counted afresh once he has decided a gate himself since the last one.
+    const before = job.auto.carry ?? null;
+    const counted = before && !decidedSinceCarryOn(lines) ? before : null;
     const total = counted?.total ?? 0;
     if (total >= CARRY_ON_LIMIT) return stopHere(CARRIED_TOO_OFTEN);
     let at = null;
@@ -929,6 +934,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     const tell = () => { if (!told) { told = true; leftWaiting(card); } };
     let quiet = false;
     let failed = null; // the reason of the stop when the last try failed
+    let last = false; // and no more tries
     const kept = {}; // the Approver's answer to this card, across its tries
     cardRuns.set(card.id, card.runId);
     const oneTry = async () => {
@@ -939,12 +945,13 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
       } catch (err) {
         console.error(`auto card (${card.slug}):`, err.message);
         failed = CARD_THREW;
+        last = err.last === true;
       }
     };
     const mine = (queues.get(dir) ?? Promise.resolve())
       .then(async () => {
         await oneTry();
-        for (let waited = 0; failed && waited < STUCK_MS && pendingCard(card.id); waited += CARD_RETRY_MS) {
+        for (let waited = 0; failed && !last && waited < STUCK_MS && pendingCard(card.id); waited += CARD_RETRY_MS) {
           await retryWait(card.id, CARD_RETRY_MS);
           if (pendingCard(card.id)) await oneTry();
         }
@@ -1149,13 +1156,14 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
       if (!checked?.ok) {
         let count = 0;
         const problem = res?.ok ? checked.problem : res?.problem ?? 'It ended with an error.';
-        await update(job.dir, (prev) => {
+        // A paid failure that can't be written down would be asked, and paid for, again on every try: no more tries (onPermission).
+        try { await update(job.dir, (prev) => {
           if (!prev) return null;
           count = (prev.failures ?? 0) + 1;
           // One of another card that is still on the record was kept (cancelled, above): the two go together.
           const onThis = prev.cardFailures ?? { count: 0, retried: job.auto.retried ?? 0 };
           return { ...prev, failures: count, problem, spent: (prev.spent ?? 0) + cost, cardFailures: { ...onThis, id: card.id, count: onThis.count + 1 } };
-        });
+        }); } catch (err) { throw Object.assign(err, { last: true }); }
         failures = count;
         // The same sentence as for a gate (stopFor): the problem without its closing full stop. On a second look the dead end
         // shows what the Approver first said, as for a gate.

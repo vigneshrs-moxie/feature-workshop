@@ -2367,8 +2367,8 @@ export async function createRunner(config) {
         artifacts: (f.recordedArtifacts ?? []).map((a) => a?.path).filter((x) => typeof x === 'string' && x),
         made: (f.recordedArtifacts ?? []).map((a) => [a?.name ?? '', a?.path ?? null]),
         running: Boolean(driver.activeRunFor({ featureDir: f.dir })), locked: Boolean(locked), restarting: restarting.has(f.dir),
-        // The usage limit: in force, or this job still waits to be carried on after it (not one whose held reply waits for his click).
-        paused: limits.isLimited() || limits.entriesFor(f.dir).some((j) => !j.send),
+        // The usage limit: in force (for Auto, also the wait after one of its jobs hit it again, the switch off), or this job still waits to be carried on after it (not one whose held reply waits for his click).
+        paused: limits.holds() || limits.entriesFor(f.dir).some((j) => !j.send),
         // His message waiting for the Foreman that can't go now (kept after a stop, held back): his, as a message he wrote.
         waitingHeld: Boolean(waitingMessages.get(f.dir)?.why && !waitingMessages.get(f.dir)?.toBox),
         // A reply cut off by a crash, or by a restart that could not carry it on: Auto resumes it, once for each cut-off (its run's id).

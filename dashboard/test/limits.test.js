@@ -333,3 +333,16 @@ test('usage limit, the switch off: Auto stopped in between waits with the rest; 
   for (let i = 0; i < 60; i++) { await new Promise((r) => setTimeout(r, 2)); await again.resuming; }
   assert.deepEqual(u.driver.started.map((s) => s.slug), ['a', 'b']);
 });
+
+test('usage limit, the switch off: once the last job has carried on, no limit is left to show; the half hour holds Auto\'s other jobs', async () => {
+  const u = await offWatch(['a', 'b']);
+  u.c.t += 4000_000;
+  u.c.fire(); await u.turn(150);
+  assert.deepEqual(u.driver.started.map((s) => s.slug), ['a', 'b']);
+  assert.deepEqual([u.limits.limit, u.limits.view().limited, u.c.ticks.length], [null, false, 0]);
+  const one = await offWatch();
+  one.c.t += 4000_000;
+  one.c.fire(); await one.turn();
+  await one.limits.onLimit({ run: one.driver.runs[0], info: null });
+  assert.deepEqual([one.limits.isLimited(), one.limits.holds()], [false, true]);
+});

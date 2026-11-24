@@ -22,7 +22,7 @@
 // carry      { total, stage, mark, here, idle }: the Carry on messages Starbase sent this job (CARRY_ON_KIND): all of them, and at
 //              the last one's stage, with how the job stood then (the runner's mark: commit, artifacts, stage), how many went with
 //              nothing new since (here), and whether one was for a job nothing moved (idle). Null or absent: none, or you have
-//              decided, written, cleared a stop or switched Auto on since.
+//              decided a gate yourself or switched Auto on since.
 // resumed    the id of the last cut-off reply Auto resumed (the run's id): each is resumed once.
 // cutOffs    how many cut-offs in a row Auto has resumed with no reply that ended well in between (endedSince); the next one
 //              after CUT_OFF_LIMIT - 1 stops it. Back to 0 when you clear a stop.
@@ -327,6 +327,12 @@ export function blockedWhy(words) {
   return q ? `The job reported that it is blocked: ${q}.` : 'The job reported that it is blocked.';
 }
 
+/** The same words for Auto's stop: `It was blocked on: "…".`; null when it gave none. */
+export function blockedOnLine(words) {
+  const q = quoted(words);
+  return q ? `It was blocked on: ${q}.` : null;
+}
+
 /** Carry on's text. why: Starbase's sentence on why it comes; refused, failed: what was refused, and the checks that failed, by name. */
 export function carryOnText({ why = '', refused = null, failed = null } = {}) {
   const no = names(refused);
@@ -351,11 +357,26 @@ export const OWN_SENDS = new Set(['nudge', 'resume', 'resume-after-restart', 'st
 /** A message of the person's own: a send that is not Auto's nor one of Starbase's own, or one steered into a running reply. */
 const ownMessage = (l) => l.by !== 'auto' && ((l.action === 'send' && !OWN_SENDS.has(l.kind)) || l.action === 'steer');
 
-/** Has the person sent this job a message or a decision of his own since the last Carry on? lines: the job's, oldest first. */
-export function wroteSinceCarryOn(lines) {
+const decided = (l) => l.action === 'send' && ['approve', 'changes', 'stop'].includes(l.kind); // lib/gate.js DECIDING_KINDS; this file imports nothing
+const carriedOn = (l) => l.action === 'send' && l.kind === CARRY_ON_KIND;
+/** The line that starts a job is the request itself (its kind is the job's own). */
+const startsJob = (l) => l.action === 'send' && (l.kind === 'feature' || l.kind === 'bug');
+
+/** Has the person decided a gate himself since the last Carry on? Its counts then start afresh. lines: the job's, oldest first. */
+export function decidedSinceCarryOn(lines) {
   const all = lines ?? [];
-  const last = all.findLastIndex((l) => l.action === 'send' && l.kind === CARRY_ON_KIND);
-  return last >= 0 && all.slice(last + 1).some(ownMessage);
+  const last = all.findLastIndex(carriedOn);
+  return last >= 0 && all.slice(last + 1).some((l) => decided(l) && l.by !== 'auto');
+}
+
+/**
+ * Is the newest thing said to the job the person's own message (or one he steered in), later than the last gate's answer and the
+ * last Carry on, with Auto not switched on since? Then a job that says it is blocked, or that nothing moves, is his: no Carry on.
+ */
+export function hisWordsLast(lines) {
+  const all = lines ?? [];
+  const from = all.findLastIndex((l) => decided(l) || carriedOn(l) || startsJob(l) || (l.action === 'auto' && l.what === 'on'));
+  return all.slice(from + 1).some(ownMessage);
 }
 
 /**
