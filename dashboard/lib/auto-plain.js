@@ -15,6 +15,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { readPlain } from './plain-read.js';
 
 import { githubOwner, isInside, pathCandidates, prCreateProblem, TEXT_OPTION } from './policy.js';
 import { namesThisComputer, physicalPath } from './hard-lines.js';
@@ -674,7 +675,7 @@ function scriptInPackage(name, ctx) {
     for (let guard = 0; guard < 40 && dir && inRoots(dir, ctx.roots); guard++) {
       const file = path.join(dir, 'package.json');
       try {
-        if (fs.existsSync(file)) { const scripts = JSON.parse(fs.readFileSync(file, 'utf8'))?.scripts; return Boolean(scripts) && Object.prototype.hasOwnProperty.call(scripts, name) && typeof scripts[name] === 'string'; }
+        if (fs.existsSync(file)) { const scripts = JSON.parse(readPlain(file))?.scripts; return Boolean(scripts) && Object.prototype.hasOwnProperty.call(scripts, name) && typeof scripts[name] === 'string'; }
       } catch { return false; }
       const up = path.dirname(dir);
       if (up === dir) break;

@@ -831,7 +831,8 @@ export const GIT_SETTING_CHANGE = /\bgit\b[^\n;&|]*\s(?:config|remote)\b|\bgit\b
  * has none. cover(toolName, input) says whether your go-ahead covers an 'ask' one (auto mode,
  * goAheadCovers()); then the hook doesn't force a card and the setting decides as usual.
  * port is the one Starbase is served on (the starbase-api line); autoStop(toolName, input, verdict) is Auto's fixed stop list: null, or { rule, reason }, which makes
- * the hook ask whatever cover says. It returns null for a job whose Auto is off.
+ * the hook ask whatever cover says. It returns null for a job whose Auto is off. For a job in its locked workspace it may
+ * return { hook }: the hook's whole answer ({ permissionDecision, permissionDecisionReason, updatedInput }).
  */
 export function hardLineHook(onVerdict = () => {}, { check = orgPushCheck(), cwd = null, cover = null, autoStop = null, port = null } = {}) {
   return async (input) => {
@@ -848,7 +849,9 @@ export function hardLineHook(onVerdict = () => {}, { check = orgPushCheck(), cwd
     // cover says. A check that fails to run asks too; it never lets the call through.
     if (autoStop) {
       let stop = null;
-      try { stop = await autoStop(input.tool_name, input.tool_input, verdict, input.cwd || null, input.tool_use_id ?? null); } catch { stop = { rule: null, reason: AUTO_CHECK_FAILED }; }
+      try { stop = await autoStop(input.tool_name, input.tool_input, verdict, input.cwd || null, input.tool_use_id ?? null, input.agent_id ?? null); } catch { stop = { rule: null, reason: AUTO_CHECK_FAILED }; }
+      // A locked job's call has its whole answer here: allowed as rewritten, refused, or asked (lib/locked-session.js).
+      if (stop?.hook) return { hookSpecificOutput: { hookEventName: 'PreToolUse', ...stop.hook } };
       if (stop) {
         if (verdict) { try { await onVerdict(verdict, input); } catch { /* recording must not change the answer */ } }
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: stop.reason } };

@@ -36,6 +36,7 @@ import path from 'node:path';
 import { classify, commandParts, githubOwner, isInside, prCreateProblem, TEMP_DIRS } from './policy.js';
 import { databaseLine, databaseText, goAheadCovers, handedOnStarts, hardLine, namesStarbaseAddress, namesThisComputer, ORG_REMOTES, ORG_URL, physicalPath, rmInsideJob, withPathMemo, WRAPPERS } from './hard-lines.js';
 import { envCopy, gitReadForm, localPlain, plainWhy, psRead, starbaseDecisions } from './auto-plain.js';
+import { readPlain } from './plain-read.js';
 import { STAGES, STAGE_IDS } from './stages.js';
 
 export const AUTO_STOP_REASONS = Object.freeze({
@@ -169,6 +170,45 @@ export function refusedOutright(input, ctx = {}) {
   const own = hardLineOf(input?.toolName, input?.input ?? {}, { cwd: ctx.cwd ?? null, stateDir: ctx.stateDir });
   const deny = [own, input?.hardLine].find((h) => h?.decision === 'deny');
   return deny ? { line: deny.line ?? '', reason: deny.reason ?? null } : null;
+}
+
+/** A line of a locked job that is too long, or made of too many commands, to be read: the crew's words. */
+export const LOCKED_TOO_LONG = 'This line is too long for Starbase to read whole. Write the text to a file with Write, or run it in parts.';
+/** A push or a gh pr create read in a line that is not one Starbase can run itself: the crew's words. */
+export const LOCKED_NETWORK = 'Starbase reads a git push or a gh pr create in this line. Nothing in the locked workspace has the network: run it as a line of its own (git push <fork> <the job\'s branch>, gh pr create …) and Starbase runs it. If it is only text, use Write, Read or Grep instead of Bash.';
+const LOCKED_STOPS = ['merge', 'database', 'push'];
+// Hard lines that ask, and need not inside the lock: what it bounds (a delete), and a line with too many paths to look up.
+const LOCKED_HARD = new Set(['rm-rf', 'too-long']);
+const LOCKED_NETWORK_HARD = new Set(['git-push', 'gh-pr-create']);
+
+/**
+ * A Bash line of a job in its locked workspace (locked-session.js; auto-lock.js says what the lock bounds):
+ *   { verdict: 'refuse', line, reason }  a hard line refuses it (a force or org push, Starbase's own address or folder), or it
+ *                                        is too long to read
+ *   { verdict: 'stop', rule, reason }    a merge, a database change or a push that is not the job's own, anywhere in the line:
+ *                                        every rule it hits is looked at, not the first. As for any Auto job
+ *   { verdict: 'ask', line, reason, network }   a hard line that asks and the lock does not answer: a push or gh pr create (network:
+ *                                        only ever run by Starbase, outside), and any hard line this does not know
+ *   { verdict: 'allow' }                 everything else, whatever it is: what it writes, reads and reaches is the lock's
+ * Pure but for looking where a path lands. Throws on a malformed input: the caller refuses the call.
+ */
+export function lockedVerdict(input, ctx = {}) {
+  if (input?.kind !== 'card' || input.toolName !== 'Bash' || typeof input.input?.command !== 'string') throw new TypeError('lockedVerdict: not a Bash call');
+  return withPathMemo(() => {
+    const { command } = input.input;
+    const own = hardLineOf('Bash', { command }, { cwd: ctx.cwd ?? null, stateDir: ctx.stateDir, port: ctx.apiPort });
+    const deny = [own, input.hardLine].find((h) => h?.decision === 'deny');
+    if (deny) return { verdict: 'refuse', line: deny.line ?? '', reason: deny.reason };
+    if (tooBig(command)) return { verdict: 'refuse', line: 'too-long', reason: LOCKED_TOO_LONG };
+    const hard = input.hardLine ?? own;
+    const { st } = readLine(command, command, hard, ctx);
+    const rule = LOCKED_STOPS.find((r) => st.hits.has(r));
+    if (rule) return { verdict: 'stop', ...stop(rule) };
+    // A push or a gh pr create anywhere in it, also one behind another hard line (a line has one: rm -rf x && git push …).
+    const asks = [own, input.hardLine].find((h) => h && !LOCKED_HARD.has(h.line));
+    if (st.pushed || st.prCreate || own?.pushes?.length || LOCKED_NETWORK_HARD.has(asks?.line)) return { verdict: 'ask', line: LOCKED_NETWORK_HARD.has(asks?.line) ? asks.line : 'git-push', network: true, reason: LOCKED_NETWORK };
+    return asks ? { verdict: 'ask', line: asks.line ?? '', reason: asks.reason } : { verdict: 'allow' };
+  });
 }
 
 // ---------- gate and job ----------
@@ -398,14 +438,8 @@ function readElsewhere(p, roots) {
   return far && !roots.some((r) => isInside(q, fold(r)));
 }
 
-// A Bash call: a fixed stop if a rule matches; else an ask if it is not plain; else null (pass).
-function bashVerdict(whole, hard, ctx, first = true) {
-  // ( cd <folder> && … ) as the whole command is judged as the line inside it (R13).
-  let command = whole;
-  for (let inner = wholeSubshell(command); inner !== null; inner = wholeSubshell(command)) command = inner;
-  // The workflow's set-up lines, in their exact forms, from the main checkout or a folder of the job's (N7).
-  const setup = setupStep(command, ctx);
-  if (setup) return setup === true ? null : { ask: setup };
+// One Bash line read whole: st holds every rule it hits (st.hits) and what else was noticed; read is the line as it was read.
+function readLine(command, whole, hard, ctx) {
   const st = { ctx, asks: [], cdTargets: [], hits: new Set(), unknown: false, ranRunner: false, ranMake: false, pkgEdit: false, runs: [], written: [], touched: [], cloneDirs: [], branchChange: false, pushed: false, funcs: functionNames(command), roots: jobRoots(ctx), codeRoots: codeRoots(ctx), gitRoots: gitRoots(ctx), readRoots: readRoots(ctx), work: [...(ctx.worktrees ?? []), ctx.cwd].filter(Boolean).map((d) => physicalPath(d, null)).filter(Boolean) };
   if (hard?.line === 'gh-pr-merge') st.hits.add('merge');
   if (hard?.line === 'database') st.hits.add('database');
@@ -427,6 +461,18 @@ function bashVerdict(whole, hard, ctx, first = true) {
   // package.json or a Makefile written and a runner started in one call (T3e).
   const wroteBase = (names) => st.pkgEdit && names.includes('package.json') || st.written.some((w) => names.includes(path.basename(w)));
   if ((st.ranRunner && wroteBase(['package.json'])) || (st.ranMake && wroteBase(['Makefile', 'makefile', 'GNUmakefile']))) st.hits.add('outside');
+  return { st, read };
+}
+
+// A Bash call: a fixed stop if a rule matches; else an ask if it is not plain; else null (pass).
+function bashVerdict(whole, hard, ctx, first = true) {
+  // ( cd <folder> && … ) as the whole command is judged as the line inside it (R13).
+  let command = whole;
+  for (let inner = wholeSubshell(command); inner !== null; inner = wholeSubshell(command)) command = inner;
+  // The workflow's set-up lines, in their exact forms, from the main checkout or a folder of the job's (N7).
+  const setup = setupStep(command, ctx);
+  if (setup) return setup === true ? null : { ask: setup };
+  const { st, read } = readLine(command, whole, hard, ctx);
   const rule = PRIORITY.find((r) => st.hits.has(r));
   if (rule) {
     // Only the words change for a command refused for how it is written: it is still a stop under outside.
@@ -1620,9 +1666,7 @@ function scriptFile(word, cwd, st, kind = 'shell', depth = 0) {
   if (!at || !inRoots(at, st.roots)) { st.hits.add('outside'); return; }
   let text;
   try {
-    const info = fs.statSync(at);
-    if (!info.isFile() || info.size > MAX_SCRIPT) { st.hits.add('outside'); return; }
-    text = fs.readFileSync(at, 'utf8');
+    text = readPlain(at, MAX_SCRIPT);
   } catch { st.hits.add('outside'); return; }
   st.runs.push(at);
   // #!/usr/bin/env -S bash (and env's other options) is that shell (m5); a shell given the file reads it as shell.
@@ -1705,9 +1749,7 @@ function packageScripts(cmd, args, cwd, st, depth = 0) {
   let scripts;
   let deps = {};
   try {
-    const info = fs.statSync(file);
-    if (info.size > MAX_SCRIPT) { st.hits.add('outside'); return; }
-    const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const pkg = JSON.parse(readPlain(file, MAX_SCRIPT));
     scripts = pkg?.scripts ?? {};
     deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   } catch { st.hits.add('outside'); return; }
@@ -1931,6 +1973,7 @@ function ghStep(cmd, args, a, st) {
     return;
   }
   if (group === 'pr' && action === 'merge') { hit('merge'); return; }
+  if (group === 'pr' && action === 'create') st.prCreate = true; // only a locked job's verdict reads it
   // A pull request that is not PR #1's own (policy.js prCreateProblem: into a branch that is not the job's, from someone
   // else's, with a reviewer or a label), or on a repository that is not the job's own, or with a word chosen while it
   // runs. A card that carries a hard line other than the plain push (st.prLine: written plainly, gh pr create is one) is

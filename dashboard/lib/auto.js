@@ -159,7 +159,7 @@ const LOCK_PATHS = ['worktree', 'gitDir', 'gitCommonDir'];
 const LOCK_FIELDS = ['worktree', 'branch', 'base', 'gitDir', 'gitCommonDir'];
 
 /** Is there anything of a locked workspace in this record: locked, or one of its fields? A record that is not whole counts. */
-const saysLocked = (record) => Boolean(record) && ((record.locked ?? false) !== false || LOCK_FIELDS.some((k) => (record[k] ?? null) !== null));
+export const saysLocked = (record) => Boolean(record) && ((record.locked ?? false) !== false || LOCK_FIELDS.some((k) => (record[k] ?? null) !== null));
 
 /**
  * A locked job's workspace, { worktree, branch, base, gitDir, gitCommonDir }, from its Auto record, whether Auto is on or
