@@ -2421,6 +2421,11 @@ export async function createRunner(config) {
 
   // Files of a job's folder that a reply, or Starbase after it, writes again whatever was done: never something new (mark).
   const EVERY_REPLY = new Set(['status.json', 'workflow-status.md', 'options.json', 'ticket.md', 'decisions.md', 'auto-log.md']);
+  /** Something of his goes to the Foreman before anything Auto sends of its own accord: his message waiting for it, or his reply held for the limit. */
+  function waitsFirst(dir) {
+    const w = waitingMessages.get(dir);
+    return flushing.has(dir) || Boolean(w && !w.toBox) || Boolean(limits.heldFor(dir));
+  }
   const auto = createAuto({
     read: autoJobs, update: updateAuto, state: { audit: auditAuto, auditFor: (...a) => state.auditFor(...a) }, notify: autoNotify, askApprover: askForAuto,
     ...(typeof testHooks?.autoWait === 'function' ? { wait: testHooks.autoWait } : {}), // tests only: a card's five minutes before the third ask
@@ -2431,8 +2436,7 @@ export async function createRunner(config) {
       carryOn: async (job, text) => {
         const f = await jobOf(job.slug);
         const drive = await driveState(f);
-        const waits = waitingMessages.get(f.dir);
-        if (flushing.has(f.dir) || (waits && !waits.toBox) || restartPaused.has(f.dir) || limits.heldFor(f.dir)) throw new HttpError(409, 'Something waits to go to the Foreman first.', { code: 'busy' });
+        if (waitsFirst(f.dir) || restartPaused.has(f.dir)) throw new HttpError(409, 'Something waits to go to the Foreman first.', { code: 'busy' });
         const out = sendPlan(f, drive, {}, text);
         if (!out.sessionId) throw new HttpError(409, 'This job has no Foreman session to carry on.', { code: 'no-session' });
         return startSend(f, out, { kind: CARRY_ON_KIND, by: 'auto' });
@@ -3396,6 +3400,7 @@ export async function createRunner(config) {
     const p = restartPaused.get(f.dir) ?? null;
     const drive = await driveState(f);
     if (drive.mode === 'running') throw new HttpError(409, 'The Foreman is already working on this job.', auto ? { code: 'busy' } : {});
+    if (auto && waitsFirst(f.dir)) throw new HttpError(409, 'Something waits to go to the Foreman first.', { code: 'busy' });
     const stoppedHere = !auto && drive.mode === 'workshop' && runEnds[f.dir]?.status === 'stopped';
     if ((!p && !stoppedHere) || (auto && (p.how !== 'crash' || (p.runId ?? p.at) !== cutOffId))) throw new HttpError(409, 'This job isn’t paused, so there is nothing to resume. Send the Foreman a message instead.', { code: 'not-paused' });
     const out = sendPlan(f, drive, { model: p?.model ?? null }, RESTART_TEXT);
@@ -4960,8 +4965,6 @@ export async function createRunner(config) {
     refreshRunTypical().catch(() => {});
     // What waits for you now: later changes are told as notifications, these never are.
     checkWaiting().catch(() => {});
-    // Jobs in Auto that waited at the last stop carry on.
-    auto.pass();
     // A gate Auto can't act on stops it after ten minutes (runner/auto.js): the pass looks about once a minute even when nothing changes.
     setInterval(() => { auto.pass(); }, 60_000).unref?.();
     // Replies the last clean stop paused carry on.
@@ -4969,7 +4972,8 @@ export async function createRunner(config) {
     // Messages waiting for the Foreman at the last stop go now (one whose reply carries on first goes when it ends).
     // One for a job folder that is gone is dropped.
     for (const dir of waitingMessages.dirs()) if (!fs.existsSync(dir)) await waitingMessages.cancel(dir).catch(() => {});
-    flushAllWaiting().catch((err) => console.error('waiting messages:', err.message));
+    // Then jobs in Auto that waited at the last stop carry on: his messages have had their turn.
+    flushAllWaiting().catch((err) => console.error('waiting messages:', err.message)).finally(() => { auto.pass(); });
     // The hosted site (packet 2A): idle until `starbase login` pairs this laptop.
     if (siteLinkOn) startSiteLink().catch((err) => console.error('site link:', err.message));
   }

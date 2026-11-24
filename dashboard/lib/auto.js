@@ -24,6 +24,8 @@
 //              nothing new since (here), and whether one was for a job nothing moved (idle). Null or absent: none, or you have
 //              decided, written, cleared a stop or switched Auto on since.
 // resumed    the id of the last cut-off reply Auto resumed (the run's id): each is resumed once.
+// cutOffs    how many cut-offs in a row Auto has resumed with no reply that ended well in between (endedSince); the next one
+//              after CUT_OFF_LIMIT - 1 stops it. Back to 0 when you clear a stop.
 // Auto's pass (runner/auto.js) also keeps, while it runs: problem (why the last Approver answer failed),
 // spent (the Approver's cost not yet written to an audit line) and finished (when PR #1 was seen open).
 // retryAt (an ISO time, gates only): the Approver has failed twice running on a step, and is not asked again before it;
@@ -373,6 +375,15 @@ export function pausedByYou(lines, { cutOff = null } = {}) {
   if (cutOff) return cutOff.clean !== true && all.some((l) => l.action === 'stop-now' && l.runId === cutOff.runId && !l.reason);
   const ended = all.findLastIndex((l) => l.action === 'run-ended');
   return ended >= 0 && all[ended].status === 'stopped' && all[ended].stopReason !== 'usage-limit' && !all.slice(ended + 1).some((l) => l.action === 'send');
+}
+
+/** The cut-offs in a row (no reply that ended well in between) that stop Auto: a reply that brings Starbase down is not resumed for ever. */
+export const CUT_OFF_LIMIT = 3;
+/** Has a reply of the job ended well (done) since the reply `runId` was sent? A send that is not in the lines says no. */
+export function endedSince(lines, runId) {
+  const all = lines ?? [];
+  const sent = all.findLastIndex((l) => l.action === 'send' && l.runId === runId);
+  return sent >= 0 && all.slice(sent + 1).some((l) => l.action === 'run-ended' && l.status === 'done');
 }
 
 /** Auto's stop when the person wrote to a job while its step waited (I5). The board's lane says it from the moment they write. */

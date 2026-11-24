@@ -38,7 +38,7 @@
 // Auto recovers (hands-off Auto, section 2). A job that stopped with nothing to ask is sent Carry on: one that reports blocked
 // with no question, at once; one nothing moves, after ten minutes. A second with nothing new since (blocked), or a second at one
 // stage (nothing moves), stops Auto, and so does the need of a seventh in one job. A reply cut off by a crash or a restart is
-// resumed, once each. What is refused only for now (Carry on, Resume, a go-ahead) or fails on a card is tried for ten minutes,
+// resumed, once each, and the third in a row with no reply that ended in between stops. What is refused only for now (Carry on, Resume, a go-ahead) or fails on a card is tried for ten minutes,
 // then Auto stops. Nothing of these goes to a job the person paused or stopped, or that is running, locked, closed, restarting,
 // set aside or past PR #1.
 //
@@ -49,7 +49,7 @@
 // Everything Auto writes is an audit line { action: 'auto', what, stage, asked, chose, why, ... } and
 // nothing reaches the Foreman but through decide.gate, decide.carryOn and decide.resume, each by 'auto'.
 
-import { AUTO_CARDS_PER_REPLY, AUTO_MARK, AUTO_REFUSALS_PER_REPLY, CARRY_ON_KIND, CARRY_ON_LIMIT, OWN_SENDS, REFUSED_RULES, YOURS_NOW, blockedWhy, carryOnText, finishBody, oneLine, refuseNote, refuseReason, wroteSinceCarryOn, wroteWhileWaiting } from '../lib/auto.js';
+import { AUTO_CARDS_PER_REPLY, AUTO_MARK, AUTO_REFUSALS_PER_REPLY, CARRY_ON_KIND, CARRY_ON_LIMIT, CUT_OFF_LIMIT, OWN_SENDS, REFUSED_RULES, YOURS_NOW, blockedWhy, carryOnText, endedSince, finishBody, oneLine, refuseNote, refuseReason, wroteSinceCarryOn, wroteWhileWaiting } from '../lib/auto.js';
 import { APPROVER_FAILURE_LIMIT, AUTO_STOP_REASONS, HIDDEN_PROGRAM_REASON, OUTSIDE_REASONS, autoVerdict, fixedStop, plainPushCard, pr1StepGate, refusedAsWritten, refusedOutright } from '../lib/auto-rules.js';
 import { APPROVER_RETRY_BUDGET_USD, APPROVER_RETRY_WAIT_MS, approverBudget, approverCut, approverModelFor, approverModelName, approverPaths, approverRoots, callPreview, checkAnswer } from '../lib/approver.js';
 import { DECIDING_KINDS } from '../lib/gate.js';
@@ -91,6 +91,7 @@ const riskyPlusOne = (prev) => (Number.isInteger(prev?.risky) && prev.risky > 0 
 /** Auto's stop for a job nothing moves (I3), and for a reply cut off by a crash or restart, when it can't be carried on. */
 const IDLE = 'nothing is running on this job and no step waits, so it needs you.';
 const CUT_OFF = 'Starbase stopped while this job was working, so it needs you: press Resume.';
+const CUT_OFF_AGAIN = 'Starbase stopped three times while this job was working, so it needs you.';
 /**
  * Auto never leaves a card silently (Task 13, fix round 1): while Auto is on and not stopped, a card it does not answer is a
  * stop on that card, with one of these reasons, and he is told Needs you. His answer to the card clears the stop.
@@ -295,7 +296,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     const cardStop = job.auto.stopped?.card === true ? job.auto.stopped.cardId ?? null : null;
     // The cut-off stop asks for Resume: the person's Resume (a `resumed` line not via Starbase's own carry-on) clears it (N5),
     // and so does a message of their own, which ends the pause as Resume would (F2).
-    const cutOffStop = job.auto.stopped?.reason === CUT_OFF; // Auto could not resume it, or it is not Auto's to resume
+    const cutOffStop = [CUT_OFF, CUT_OFF_AGAIN].includes(job.auto.stopped?.reason); // Auto could not resume it, or it is not Auto's to resume
     const yours = lines.some((l) => l.by !== 'auto' && Date.parse(l.at) > stoppedAt
       && ((l.action === 'send' && DECIDES.has(l.kind) && l.gateBrief) || (cardStop && l.action === 'permission' && l.requestId === cardStop) || (statusStop && l.action === 'status_invalid_answer')
         || (cutOffStop && l.action === 'resumed' && l.via !== 'auto')
@@ -303,7 +304,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
         || (cutOffStop && l.action === 'send' && !OWN_SENDS.has(l.kind))));
     if (!yours) return false;
     const at = now().toISOString();
-    await update(job.dir, (prev) => (prev?.stopped ? { ...prev, stopped: null, ...NOTHING_FAILED, step: null, cards: 0, refusals: 0, carry: null, since: at } : null));
+    await update(job.dir, (prev) => (prev?.stopped ? { ...prev, stopped: null, ...NOTHING_FAILED, step: null, cards: 0, refusals: 0, cutOffs: 0, carry: null, since: at } : null));
     return true;
   }
 
@@ -552,19 +553,21 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
   async function resumeCutOff(job) {
     const hit = { rule: 'blocked', reason: CUT_OFF };
     const id = job.cutOffId ?? null;
-    const before = job.auto.resumed ?? null;
-    if (typeof decide.resume !== 'function' || id === null || before === id || job.pausedByYou === true || pastPr1(job.stage)) return stop(job, hit);
+    const before = { resumed: job.auto.resumed ?? null, cutOffs: job.auto.cutOffs ?? 0 };
+    if (typeof decide.resume !== 'function' || id === null || before.resumed === id || job.pausedByYou === true || job.waitingHeld === true || pastPr1(job.stage)) return stop(job, hit);
+    const inARow = before.cutOffs > 0 && !endedSince(await state.auditFor(job.dir, Infinity), before.resumed) ? before.cutOffs + 1 : 1;
+    if (inARow >= CUT_OFF_LIMIT) return stop(job, { rule: 'loop', reason: CUT_OFF_AGAIN });
     let reserved = false;
     await update(job.dir, (prev) => {
       if (prev?.on !== true || prev.stopped) return null;
       reserved = true;
-      return { ...prev, resumed: id };
+      return { ...prev, resumed: id, cutOffs: inARow };
     });
     if (!reserved) return null;
     try {
       await decide.resume(job);
     } catch (err) {
-      await update(job.dir, (prev) => (prev?.resumed === id ? { ...prev, resumed: before } : null));
+      await update(job.dir, (prev) => (prev?.resumed === id ? { ...prev, ...before } : null));
       if (MOVED_ON.has(codeOf(err)) || codeOf(err) === 'not-paused') { refused.delete(job.dir); return null; }
       if (!isNotNow(err)) console.error(`auto resume (${job.slug}):`, err.message);
       if (refusedTooLong(job.dir, `resume:${id}`)) { refused.delete(job.dir); return stop(job, hit); }

@@ -1090,3 +1090,36 @@ test('N1: a card Claude Code took back in the middle of its reply keeps what was
   await other.auto.onPermission({ ...other.card, id: 'c2', runId: 'run-2' });
   assert.deepEqual([other.asks.length, other.rec.stopped, other.rec.failures], [4, null, 0], 'it starts from nothing: its first failure is not the third');
 });
+
+test('cut off three times in a row, with no reply that ended in between: the third stops Auto; a reply that ended clears the count', async () => {
+  const crash = (u, n) => { u.audit.push({ action: 'send', by: 'auto', kind: 'resume-after-restart', runId: `run-${n}` }); u.over = { cutOffId: `run-${n}` }; u.restart(); };
+  const AGAIN = 'Starbase stopped three times while this job was working, so it needs you.';
+  const u = cutUnit();
+  for (const n of [1, 2]) { crash(u, n); await u.pass(); }
+  assert.deepEqual([u.resumed, u.rec.cutOffs, u.rec.stopped], [['run-1', 'run-2'], 2, null]);
+  crash(u, 3); await u.pass();
+  assert.deepEqual([u.resumed.length, u.rec.stopped?.rule, u.rec.stopped?.reason, u.notes.length], [2, 'loop', AGAIN, 1]);
+  // His Resume clears it, and the count.
+  u.t = START + MIN;
+  u.audit.push({ action: 'resumed', via: 'page', at: new Date(START + 1000).toISOString() });
+  await u.pass();
+  assert.deepEqual([u.rec.stopped, u.rec.cutOffs], [null, 0]);
+  // A reply that ended well in between; one that only stopped, errored or is another job's run before it does not count.
+  for (const [status, resumed] of [['done', 3], ['error', 2], ['stopped', 2]]) {
+    const w = cutUnit();
+    for (const n of [1, 2]) { crash(w, n); await w.pass(); }
+    w.audit.push({ action: 'run-ended', runId: 'run-2b', status });
+    crash(w, 3); await w.pass();
+    assert.equal(w.resumed.length, resumed, status);
+  }
+  // A refused resume is not counted.
+  const no = cutUnit({ resume: () => { throw refusal(); } });
+  crash(no, 1); await at(no, 0); await at(no, 1);
+  assert.deepEqual([no.rec.cutOffs, no.rec.resumed], [0, null]);
+});
+
+test('cut off: never over his message that can\'t go now', async () => {
+  const u = cutUnit({ job: () => ({ waitingHeld: true }) });
+  await u.pass();
+  assert.deepEqual([u.resumed.length, u.rec.stopped?.reason], [0, CUT_OFF]);
+});

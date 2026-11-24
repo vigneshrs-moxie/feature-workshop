@@ -6897,3 +6897,23 @@ test('recover: only a job whose Auto is working carries on at the limit\'s reset
   const s = await world({ auto: { ...autoRecord(null, { on: true, now: OLD }), stopped: { reason: 'x', rule: 'blocked', at: OLD } } });
   try { assert.equal(await s.hooks.limits.carriesOn({ featureDir: s.dir, slug: s.slug }), false); } finally { await s.stop(); }
 });
+
+test('recover: a message of his that waits goes before Auto\'s Resume of a cut-off reply, whichever asks first', { timeout: 60_000 }, async () => {
+  for (const flushFirst of [true, false]) {
+    const w = await world({ auto: { ...autoRecord(null, { on: true, now: OLD }), lastBrief: 1 }, jobStatus: WORKING });
+    try {
+      const { sessionId } = JSON.parse(await fs.readFile(path.join(w.dirs.state, 'sessions.json'), 'utf8'))[w.dir];
+      await auditLine(w, { at: AT(0), action: 'service-start', pid: 1, featureDir: undefined, slug: undefined });
+      await auditLine(w, { at: AT(1), action: 'send', sessionId, runId: 'r-auto', kind: 'approve', by: 'auto', text: 'Go.' });
+      await fs.writeFile(path.join(w.dirs.state, 'waiting.json'), JSON.stringify({ [w.dir]: { slug: w.slug, text: 'Stop, do not do that.', at: new Date().toISOString() } }));
+      await w.restart();
+      await w.hooks.replay();
+      if (!flushFirst) { await w.pass(); assert.equal((await w.sends()).length, 1, 'Auto waits for his message'); }
+      await w.hooks.flushWaiting();
+      await w.idle();
+      await w.pass();
+      assert.deepEqual((await w.sends()).slice(1).map((l) => [l.by ?? 'you', l.text]), [['you', 'Stop, do not do that.']]);
+      assert.equal((await w.record()).stopped, null);
+    } finally { await w.stop(); }
+  }
+});
