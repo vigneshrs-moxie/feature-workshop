@@ -1,0 +1,184 @@
+// A locked job's lock as the runner makes it (runner/index.js workspaceLock): what a session starts with, and what happens when
+// it can't be made. A real runner on temp folders with a local git repository; the Foreman is a stub, gh a fake.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { createRunner } from '../runner/index.js';
+import { saysLocked } from '../lib/auto.js';
+import { State } from '../lib/state.js';
+
+const DASH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const only = { skip: process.platform !== 'darwin' && 'the lock is macOS\'s', timeout: 60_000 };
+const SLUG = 'orbit-526-status-filter';
+
+async function world(t) {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sb-locked-runner-')));
+  const dirs = Object.fromEntries(['claude', 'features', 'projects', 'agents', 'skills', 'state'].map((n) => [n, path.join(root, n)]));
+  for (const d of Object.values(dirs)) await fs.mkdir(d, { recursive: true });
+  const org = path.join(root, 'org.git');
+  const repo = path.join(root, 'orbit');
+  const g = (dir, ...a) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-C', dir, ...a], { stdio: 'pipe' }).toString().trim();
+  g(root, 'init', '-q', '--bare', '-b', 'main', org);
+  g(root, 'init', '-q', '-b', 'main', repo);
+  await fs.writeFile(path.join(repo, 'README.md'), 'hi\n');
+  g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'base');
+  g(repo, 'remote', 'add', 'moxie', org);
+  g(repo, 'push', '-q', 'moxie', 'main');
+  g(repo, 'remote', 'set-url', '--push', 'moxie', 'git@github.com:acme-org/orbit.git'); // nothing pushes
+  g(repo, 'remote', 'add', 'origin', 'git@github.com:me/orbit.git');
+  const claudeFile = path.join(root, 'claude.json');
+  await fs.writeFile(claudeFile, JSON.stringify({ mcpServers: { 'orbit-feedback': { type: 'http', url: 'https://orbit.example/mcp', headers: { Authorization: 'Bearer ${ORBIT_FEEDBACK_TOKEN}' } }, other: { command: 'npx', args: ['x'] } } }));
+  const seen = [];
+  const notes = [];
+  let hooks = {};
+  const boot = async () => {
+    const r = await createRunner({
+      testHooks: (hooks = {}),
+      host: '127.0.0.1', port: 1, token: 't', dashboardDir: DASH, claudeDir: dirs.claude, featuresDir: dirs.features, projectsDir: dirs.projects,
+      agentsDir: dirs.agents, skillsDir: dirs.skills, stateDir: dirs.state, demo: true, claudePath: null,
+      claudeSettingsFile: claudeFile, legacySettingsFile: null, planUsage: false, orbitStore: 'file',
+      integrateDir: dirs.state, integrateRoot: path.join(DASH, '..'), siteLink: false, env: {},
+      queryFn: ({ prompt, options }) => {
+        const sid = options.resume ?? crypto.randomUUID();
+        seen.push(options);
+        const gen = (async function* () {
+          yield { type: 'system', subtype: 'init', session_id: sid, model: 'm', apiKeySource: 'none', cwd: options.cwd, permissionMode: options.permissionMode };
+          const it = prompt[Symbol.asyncIterator]();
+          await it.next();
+          yield { type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0, session_id: sid, permission_denials: [] };
+          yield { type: 'system', subtype: 'session_state_changed', state: 'idle', session_id: sid };
+          while (!(await it.next()).done) { /* until closed */ }
+        })();
+        gen.interrupt = async () => {};
+        gen.setPermissionMode = async () => {};
+        return gen;
+      },
+      askApprover: async () => ({ ok: false, problem: 'not here', costUsd: 0 }),
+      lockedStarts: { platform: 'darwin', gh: async (args) => { g(org, 'update-ref', args.find((a) => a.startsWith('ref=')).slice(4), args.find((a) => a.startsWith('sha=')).slice(4), ''); return { ok: true, out: '{}', err: null }; } },
+    });
+    r.on('notification', (_job, entry) => notes.push(entry));
+    return r;
+  };
+  let runner = await boot();
+  const until = async (fn, what) => { for (let i = 0; i < 300; i++) { const v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 50)); } throw new Error(`Timed out waiting for ${what}`); };
+  const runs = async () => (await runner.read.runs()).runs;
+  const idle = () => until(async () => { const l = await runs(); return l.length > 0 && l.every((r) => !['starting', 'running', 'waiting_permission', 'stopping'].includes(r.status)); }, 'the reply to end');
+  t.after(async () => { await idle().catch(() => {}); runner.stop(); });
+  const dir = path.join(dirs.features, SLUG);
+  return {
+    root, dirs, repo, seen, notes, until, runs, idle, dir, g,
+    get driver() { return hooks.driver; },
+    record: () => JSON.parse(fsSync.readFileSync(path.join(dirs.state, 'sessions.json'), 'utf8'))[dir]?.auto ?? null,
+    start: () => hooks.startJob({ description: 'ORBIT-526: Status filter', ticket: { key: 'ORBIT-526', title: 'Status filter', url: 'https://orbit.example/526' }, kind: 'feature', repoPath: repo, options: { auto: true, level: 1 } }, {}),
+    handle: (cmd) => runner.handle(cmd, { from: 'local' }),
+    settings: (o) => fsSync.writeFileSync(path.join(dirs.claude, 'settings.json'), typeof o === 'string' ? o : JSON.stringify(o)),
+    async restart() { runner.stop(); runner = await boot(); },
+  };
+}
+
+test('a locked job\'s session starts in its lock, at every reply, whatever Settings say by then', only, async (t) => {
+  const w = await world(t);
+  w.settings({ enabledPlugins: { 'figma@x': true } });
+  process.env.SB_TEST_SECRET_TOKEN = 'made-up';
+  t.after(() => { delete process.env.SB_TEST_SECRET_TOKEN; });
+  await w.start();
+  await w.idle();
+  const place = path.join(w.root, SLUG);
+  const check = (o) => {
+    assert.equal(o.cwd, place);
+    assert.deepEqual(o.additionalDirectories, [place, w.dir, w.dirs.skills, w.dirs.agents]);
+    assert.deepEqual([o.permissionMode, o.settingSources, o.strictMcpConfig], ['default', ['user'], true]);
+    assert.deepEqual([o.sandbox.enabled, o.sandbox.allowUnsandboxedCommands, o.sandbox.network.strictAllowlist], [true, false, true]);
+    assert.ok(o.sandbox.filesystem.allowWrite.includes(place) && o.sandbox.filesystem.allowWrite.includes(w.dir));
+    assert.ok(o.sandbox.filesystem.denyRead.length > 0 && o.sandbox.filesystem.denyWrite.some((p) => p.endsWith('/options.json')));
+    assert.deepEqual(Object.keys(o.mcpServers), ['orbit-feedback']);
+    assert.deepEqual([o.settings.enabledPlugins, o.settings.syncClaudeAiPlugins], [{ 'figma@x': false }, false]);
+    assert.equal(o.env.SB_TEST_SECRET_TOKEN, undefined);
+    assert.match(o.env.CLAUDE_CODE_TMPDIR, /^\/private\/tmp\/sb-[0-9a-f]{8}$/);
+    assert.ok(o.sandbox.credentials.envVars.some((v) => v.name === 'ORBIT_FEEDBACK_TOKEN' && v.mode === 'deny'));
+    assert.equal(o.hooks.PreToolUse.length, 2);
+  };
+  check(w.seen[0]);
+  await w.handle({ type: 'settings', workflow: { autoLock: false } });
+  await w.restart();
+  await w.handle({ type: 'reply', slug: SLUG, text: 'Carry on.' });
+  await w.until(() => w.seen.length === 2, 'the second reply');
+  await w.idle();
+  check(w.seen[1]);
+  assert.ok(w.seen[1].resume);
+  // A push of Starbase's own from its worktree runs no hooks: the record says the worktree is Starbase's (lib/review-round.js).
+  assert.equal(saysLocked(w.record()), true);
+  // Auto off: the job is the person's, not locked.
+  await w.handle({ type: 'auto', slug: SLUG, on: false });
+  await w.handle({ type: 'reply', slug: SLUG, text: 'Yours now.' });
+  await w.until(() => w.seen.length === 3, 'the third reply');
+  await w.idle();
+  for (const k of ['sandbox', 'settingSources', 'strictMcpConfig', 'mcpServers']) assert.equal(k in w.seen[2], false, k);
+  assert.equal(saysLocked(w.record()), true, 'and a push from it still runs none');
+});
+
+test('a lock that can\'t start: no session, the job\'s lock given back, Auto stops once and says why, one notice', only, async (t) => {
+  const w = await world(t);
+  w.settings({ permissions: { allow: ['Edit(~/**)'] } });
+  await w.start();
+  await w.idle();
+  assert.equal(w.seen.length, 0);
+  const [run] = await w.runs();
+  assert.equal(run.status, 'error');
+  assert.match(run.error, /permissions\.allow: Edit\(~\/\*\*\)/);
+  assert.equal(fsSync.existsSync(path.join(w.dir, 'lock.json')), false);
+  await w.until(() => w.record()?.stopped, 'Auto\'s stop');
+  const words = 'The locked workspace could not start (your Claude Code settings (~/.claude/settings.json) hold permissions.allow: Edit(~/**), which would open it. Take that out of the file), so it needs you.';
+  assert.equal(w.record().stopped.reason, words);
+  await w.until(() => w.notes.length, 'the notice');
+  await new Promise((r) => setTimeout(r, 1800)); // Auto's pass after the reply ended
+  assert.deepEqual(w.notes.map((n) => n.body), [`Auto stopped: ${words}`]);
+  // His next message tries again: still no session, and the stop is not written twice.
+  const { at } = w.record().stopped;
+  await w.handle({ type: 'reply', slug: SLUG, text: 'Again.' }).catch(() => {});
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(w.seen.length, 0);
+  assert.equal(w.record().stopped?.at, at);
+});
+
+test('records that could not be read are not taken for "not locked"', only, async (t) => {
+  const w = await world(t);
+  await w.start();
+  await w.idle();
+  assert.equal(w.seen.length, 1);
+  const file = path.join(w.dirs.state, 'sessions.json');
+  fsSync.writeFileSync(file, '{ half');
+  await w.restart();
+  const go = async (slug) => {
+    const featureDir = path.join(w.dirs.features, slug);
+    await fs.mkdir(featureDir, { recursive: true });
+    const { id } = await w.driver.start({ featureDir, slug, title: slug, cwd: w.repo, text: 'Go on.' });
+    return w.until(() => w.driver.list().find((r) => r.id === id && ['done', 'error'].includes(r.status)), 'the reply to end');
+  };
+  const again = await go(SLUG);
+  assert.equal(again.status, 'error');
+  assert.match(again.error, /record of this job could not be read/);
+  assert.equal(w.seen.length, 1, 'no session');
+  assert.equal((await go('another-job')).status, 'done', 'a job that never had a workspace: as ever');
+  assert.equal('sandbox' in w.seen[1], false);
+  fsSync.writeFileSync(file, '{ half');
+  const s = new State(w.dirs.state);
+  assert.equal(await s.sessionFor(w.dir), null);
+  assert.equal(s.sessionsUnread, true);
+  const none = new State(path.join(w.root, 'nowhere'));
+  await none.sessionFor(w.dir);
+  assert.equal(none.sessionsUnread, false, 'no file yet is no job yet');
+});
+
+test('a record that says anything of a locked workspace counts, whole or not', () => {
+  for (const r of [{ locked: true }, { worktree: '/x' }, { locked: 'yes' }, { base: 'x' }]) assert.equal(saysLocked(r), true, JSON.stringify(r));
+  for (const r of [null, undefined, {}, { on: true }, { locked: false }]) assert.equal(saysLocked(r), false, JSON.stringify(r));
+});

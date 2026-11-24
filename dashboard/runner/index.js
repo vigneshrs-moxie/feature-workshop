@@ -62,7 +62,7 @@ import { proofStamp } from '../lib/proof.js';
 import { suggestLevel, changedPaths, diffSummary } from '../lib/levels.js';
 import { checkDiff, chooseLevel, ownLevelStands } from '../lib/auto-level.js';
 import { crewAgents, effortOf } from '../lib/auto-effort.js';
-import { AUTO_MARK, autoAllowed, autoCardView, autoOption, autoRecord, lockedNow, workspaceOf, wroteWhileWaiting } from '../lib/auto.js';
+import { AUTO_MARK, autoAllowed, autoCardView, autoOption, autoRecord, lockedNow, saysLocked, workspaceOf, wroteWhileWaiting } from '../lib/auto.js';
 import { makeAutoWorktree } from '../lib/auto-worktree.js';
 import { createAuto } from './auto.js';
 import { askApprover as askApproverLib, approverOptions, setApproverStateDir, approverEnv } from '../lib/approver.js';
@@ -119,6 +119,7 @@ import { createStacks } from './stacks.js';
 import { commentKey, itemSummary, lookAt, noteFeedback, readFeedback } from '../lib/pr-feedback.js';
 import { ReviewRefused, createReviewRounds, gitRead, readRounds } from '../lib/review-round.js';
 import { ACTION_NUDGE, prLines, readDue, tellMerges as tellMergesFor, unpushedOf } from '../lib/pr-lines.js';
+import { makeLock } from '../lib/locked-session.js';
 import { WriteRefused, createGhWrite, yes as ghYes } from '../lib/gh-write.js';
 import { askMessage, checkMessage, createPrComments, fixMessage, markCheck, markPosted, markRows, readKept } from '../lib/pr-comments.js';
 import { createSiteLink, siteTokenStore } from './site-link.js';
@@ -216,6 +217,8 @@ export async function createRunner(config) {
     envFor: async () => ({ ...process.env, ...(orbitStoreReady ? await sessionEnv(orbitStoreReady) : {}) }),
     // An Auto job's effort and its workers' definitions, asked at each reply (lib/auto-effort.js).
     sessionFor: sessionOptions,
+    // A locked job's lock, made at each reply's start (lib/locked-session.js); null for every other job.
+    lockOf: workspaceLock,
   });
   // Tests only: they hand in an object and get the driver in it. Nothing the site or the pages reach holds it.
   if (testHooks && typeof testHooks === 'object') testHooks.driver = driver;
@@ -489,6 +492,36 @@ export async function createRunner(config) {
     try { there = fs.lstatSync(w.worktree).isDirectory(); } catch { there = false; }
     if (!there) throw new HttpError(409, `This job's Foreman works in its own worktree, ${w.worktree}, and that folder is not there any more, so the conversation can't go on. Nothing was sent.`, { code: 'no-workspace' });
     return { cwd: w.worktree, ...(lockedNow(record) ? { additionalDirectories: lockedDirs(w, dir) } : {}) };
+  }
+  /**
+   * The driver's lockOf: the lock of a job whose record says it is locked now, else null. Anything that can't be told is a throw:
+   * a record not whole, records that could not be read when Starbase started (a job its log says it made a workspace for is then
+   * not taken for one that has none), another system, a place that is not what it was.
+   */
+  async function workspaceLock(run) {
+    const dir = run.featureDir;
+    const record = (await state.sessionFor(dir))?.auto ?? null;
+    if (!lockedNow(record)) {
+      if (state.sessionsUnread && !record && (await state.auditAll()).some((e) => e?.action === 'auto-worktree' && e.featureDir === dir)) throw new Error('The locked workspace can\'t be made: Starbase\'s record of this job could not be read.');
+      return null;
+    }
+    const w = workspaceOf(record);
+    if (lockedStarts?.platform !== 'darwin') throw new Error('The locked workspace can\'t be made: it is macOS\'s.');
+    const mainCheckout = path.dirname(w.gitCommonDir);
+    const hit = await local.registry?.profileFor(mainCheckout).catch(() => null);
+    const profile = hit?.ok ? hit.profile : null;
+    const facts = await autoGitFacts({ cwd: mainCheckout, exec: gitStdout });
+    const forkRemote = stackRules(profile).fork;
+    const others = Object.entries(await state.allSessions()).filter(([d]) => d !== dir).map(([, x]) => knownWorkspace(x?.auto)?.worktree);
+    const registered = local.registry ? (await local.registry.entries().catch(() => [])).map((e) => e.path) : [];
+    const jobs = (await fsp.readdir(FEATURES_DIR, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => path.join(FEATURES_DIR, e.name));
+    return makeLock({
+      workspace: w, mainCheckout, featureDir: dir, stateDir: state.dir, home: os.homedir(), readRoots: [SKILLS_DIR, AGENTS_DIR].filter(Boolean),
+      otherCheckouts: [...new Set([...registered, ...others])].filter((p) => p && p !== mainCheckout), otherJobs: jobs.filter((d) => d !== dir),
+      env: { ...process.env, ...(orbitStoreReady ? await sessionEnv(orbitStoreReady) : {}) }, settingsFile: path.join(CLAUDE_DIR, 'settings.json'), claudeFile: CLAUDE_SETTINGS_FILE,
+      forkRemote, forkOwner: githubOwner(facts.remoteUrl(forkRemote)), orgRepo: orgOf(profile, facts).orgRepo, additionalDirectories: lockedDirs(w, dir),
+      ...(process.platform === 'darwin' ? {} : { base: fs.realpathSync(os.tmpdir()) }), // a test elsewhere says it is a Mac
+    });
   }
   /** A folder as the repository it stands for: a locked job's worktree is its main checkout. */
   async function mainOf() {
@@ -2002,6 +2035,8 @@ export async function createRunner(config) {
   let roundsFetchedAt = null;
   const reviewRounds = createReviewRounds({
     gh: feedbackGh, driver, write: ghWrites,
+    // A worktree Starbase made for a locked job holds the job's own hooks: a push from it runs none (a record not whole counts).
+    noHooks: async (dir) => saysLocked((await state.sessionFor(dir))?.auto),
     // A branch Starbase only guessed (lib/locate.js): no round, every action refused in `guess`'s words, and no worktree to push from.
     jobs: async () => (await featuresShared()).map((f) => ({ dir: f.dir, slug: f.slug, title: f.title, branch: f.branch ?? null, worktree: ownWorktree(f), repoPath: f.repoPath ?? null, closed: f.closed ?? null, ticket: slugTicketKey(f.slug) ?? null, guess: f.locate?.branchGuessed ? guessWords(f) : null })),
     profileFor: async (repo) => { const hit = await local.registry?.profileFor(repo).catch(() => null); return hit?.ok ? hit.profile : null; },
@@ -2542,7 +2577,11 @@ export async function createRunner(config) {
     if (!ACTIVE_RUN.has(run.status) && !endedRuns.has(run.id)) { endedRuns.add(run.id); setTimeout(() => { checkWaiting(); auto.pass(); runAutoStart(); }, 1000); }
     if (run.status !== 'error' || toldErrors.has(run.id)) return;
     toldErrors.add(run.id);
-    tell({ level: 'problem', title: run.title ?? run.slug, body: noticeBody({ stage: stageOfSlug(run.slug), what: 'The reply ended with an error. Open the job to see it.' }), slug: run.slug, key: `error:${run.id}` });
+    const problem = () => tell({ level: 'problem', title: run.title ?? run.slug, body: noticeBody({ stage: stageOfSlug(run.slug), what: 'The reply ended with an error. Open the job to see it.' }), slug: run.slug, key: `error:${run.id}` });
+    // The lock could not start: Auto stops the job and says why (its one notice); the ordinary one when Auto is off or stopped already.
+    const why = driver.runs.get(run.id)?.lockFailed?.split('\n')[0].replace(/^The locked workspace can't be made: /, '').replace(/\.$/, '').slice(0, 300);
+    if (!why) { problem(); return; }
+    stopAutoFor({ dir: run.featureDir, slug: run.slug, title: run.title ?? run.slug, stage: null }, `The locked workspace could not start (${why}), so it needs you.`).then((wrote) => { if (!wrote) problem(); }, () => problem());
   });
   driver.on('usage-limit', ({ run }) => tell({ level: 'problem', title: 'Usage limit reached', body: `Work is paused until Claude’s limit resets${run?.title ? ` (${run.title})` : ''}.`, slug: run?.slug ?? null, key: 'usage-limit' }));
   // Marked done: the finish line crossed by hand (unless this job was already told).

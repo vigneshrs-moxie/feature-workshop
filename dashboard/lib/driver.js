@@ -20,6 +20,8 @@
 // crew's definitions (lib/auto-effort.js). It is asked at each reply, so a change applies from the next
 // one. A section keeps its own effort (run.effort). Unlike the settings and the environment, a failure
 // here ends the reply before any session starts: what is added here may not be left out.
+// lockOf(run) says whether the reply runs in the job's locked workspace, and what its lock is (lib/locked-session.js): asked
+// once, at its start, so it is locked to its end whatever is switched meanwhile. A failure ends the reply the same way.
 //
 // Steer (a message you send while the Foreman is still replying): the session's input is a queue.
 // The first message starts the reply; anything you steer joins the queue and is handed to Claude
@@ -104,6 +106,7 @@ import { FEEDBACK_LEAVE, FEEDBACK_SEND, cardWords, feedbackMessage } from './pr-
 import { WRITE_TOOLS_MATCHER, ownedPathsHook, sectionOwnership } from './stack.js';
 import { PRODUCT } from './brand.js';
 import { withoutMark } from './auto.js';
+import { LockedCalls, lockedOptions, startLock } from './locked-session.js';
 import { keptReply } from './notes-block.js';
 
 /** The text without Auto's mark at its end; a text that had words and is empty without the mark is refused (F8). */
@@ -170,7 +173,7 @@ export class Driver extends EventEmitter {
    * queryFn: the SDK's query() (injectable for tests).
    * state: State instance. projectsDir: where Claude Code keeps session logs.
    */
-  constructor({ queryFn, state, projectsDir, cliPath = null, policy = null, modeFor = null, cover = null, autoCtx = null, apiPort = null, settingsFor = null, envFor = null, placeOf = null, sessionFor = null, locks = jobLock, statusWatch = watchStatusFile, statusRetries = STATUS_RETRIES, ticketKeyFor = ticketKeyOf, feedbackSession = null, ownedFor = sectionOwnership }) {
+  constructor({ queryFn, state, projectsDir, cliPath = null, policy = null, modeFor = null, cover = null, autoCtx = null, apiPort = null, settingsFor = null, envFor = null, placeOf = null, sessionFor = null, lockOf = null, build = null, locks = jobLock, statusWatch = watchStatusFile, statusRetries = STATUS_RETRIES, ticketKeyFor = ticketKeyOf, feedbackSession = null, ownedFor = sectionOwnership }) {
     super();
     this.apiPort = apiPort; // the port Starbase is served on: the starbase-api hard line
     // Stacks: ownedFor(featureDir) -> { section, owns, worktree, jobDir } for a section's job, else null.
@@ -213,6 +216,10 @@ export class Driver extends EventEmitter {
     this.placeOf = placeOf;
     // sessionFor(run) -> more query options for this reply ({ effort, agents }), or null: see the top.
     this.sessionFor = sessionFor;
+    // lockOf(run) -> the run's lock (lib/locked-session.js startLock), or null for a job that is not locked; build: what
+    // runs a locked job's build ({ line, run }, LockedCalls), or null.
+    this.lockOf = lockOf;
+    this.build = build;
     this.state = state;
     this.projectsDir = projectsDir;
     this.cliPath = cliPath;
@@ -370,8 +377,8 @@ export class Driver extends EventEmitter {
       }
     }
     run.requestedMode = sdkModeFor(run.mode);
-    const hook = hardLineHook((verdict, input) => this.#onHardLine(run, verdict, input), { check: run.orgPushCheck, cwd: run.cwd, cover: this.cover ? (tool, input) => this.cover(run, tool, input) : null, autoStop: (tool, input, verdict, cwd, id) => this.#hookStop(run, tool, input, verdict, cwd, id), port: this.apiPort });
-    const options = {
+    const hook = hardLineHook((verdict, input) => this.#onHardLine(run, verdict, input), { check: run.orgPushCheck, cwd: run.cwd, cover: this.cover ? (tool, input) => this.cover(run, tool, input) : null, autoStop: (tool, input, verdict, cwd, id, agentID) => this.#hookStop(run, tool, input, verdict, cwd, id, agentID), port: this.apiPort });
+    let options = {
       cwd: run.cwd,
       // 'default' (every risky action reaches canUseTool) or, when you chose it, 'auto' (Claude
       // Code's safety model). Never acceptEdits, dontAsk or bypassPermissions.
@@ -393,6 +400,7 @@ export class Driver extends EventEmitter {
     if (this.cliPath) options.pathToClaudeCodeExecutable = this.cliPath;
 
     try {
+      if (this.lockOf && run.featureDir) await this.#lock(run);
       // A stack's section: its writes stay inside its owned paths (see the top).
       let owned = run.owned;
       if (owned === undefined && this.ownedFor && run.featureDir) { try { owned = await this.ownedFor(run.featureDir); } catch { owned = null; } }
@@ -411,10 +419,15 @@ export class Driver extends EventEmitter {
       if (this.envFor) {
         try { const env = await this.envFor(run); if (env) options.env = env; } catch { /* the session starts with the default environment */ }
       }
+      const own = { ...options }; // the driver's own: what a locked session keeps of them is not sessionFor's to change
       if (this.sessionFor) {
         const extra = await this.sessionFor(run);
         if (extra) Object.assign(options, extra, run.effort ? { effort: run.effort } : {});
         if (run.stopRequested) throw new Error('Stopped before it started.');
+      }
+      if (run.locked) {
+        options = lockedOptions(run.locked.lock, own, options); // last, so nothing above undoes the lock
+        run.requestedMode = options.permissionMode;
       }
       const q = this.queryFn({ prompt: input(), options });
       run.query = q;
@@ -452,6 +465,23 @@ export class Driver extends EventEmitter {
       // So does a review round's message (lib/review-round.js).
       this.#flushRound(run).catch(() => {});
     }
+  }
+
+  /** The run's lock, when its job has one (lib/locked-session.js). A lock that can't be made is the run's error: nothing starts. */
+  async #lock(run) {
+    let lock;
+    try { lock = await startLock(this.lockOf, run); } catch (err) { run.lockFailed = String(err?.message ?? err); throw err; }
+    if (run.stopRequested) throw new Error('Stopped before it started.');
+    if (!lock) return;
+    run.cwd = lock.places.worktree;
+    run.additionalDirectories = lock.additionalDirectories;
+    run.locked = new LockedCalls({
+      lock, run, port: this.apiPort, check: run.orgPushCheck, build: this.build,
+      rules: (call) => (typeof this.autoCtx === 'function' ? this.autoCtx(run, call) : null),
+      autoStop: (tool, input, hard, cwd) => this.#autoStop(run, tool, input, hard, cwd),
+      refused: (input, verdict, where) => this.#recordRefusal(run, where.toolName, input ?? {}, verdict, where.id, where.agentID),
+      ran: (input, where, { code, reason }) => this.#recordAllowed(run, where.toolName, input, { agentID: where.agentID }, { reason }, { outside: true, code }),
+    });
   }
 
   // ---------- The status.json check (see the top of the file) ----------
@@ -994,8 +1024,9 @@ export class Driver extends EventEmitter {
   // job's folders and remotes; without it an Auto job's call asks (the hook turns the throw into an ask).
   // cwd: the folder the hook reports for the call (Auto's rules read relative paths from there, as the hard lines do; m12).
   async #autoStop(run, toolName, input, hard = null, cwd = null) {
-    const record = await this.state.sessionFor?.(run.featureDir);
-    if (record?.auto?.on !== true) return null;
+    // A locked reply keeps Auto's rules to its end, as it keeps its lock.
+    const record = run.locked ? null : await this.state.sessionFor?.(run.featureDir);
+    if (!run.locked && record?.auto?.on !== true) return null;
     if (typeof this.autoCtx !== 'function') throw new Error('Auto is on but there is no way to find the job’s folders.');
     // The stop object, or for a call Starbase can't tell the meaning of { rule: null, ask: true, why, reason }: both ask, and
     // neither the job's setting, a saved rule nor a go-ahead answers them.
@@ -1009,13 +1040,15 @@ export class Driver extends EventEmitter {
    * (Round 3); the entry goes when the call is answered (#ask) or the run ends. A check that throws keeps nothing: the
    * hook asks, and the card road answers as it would with no hook.
    */
-  async #hookStop(run, toolName, input, hard, cwd, id) {
-    const answer = await this.#autoStop(run, toolName, input, hard, cwd);
+  async #hookStop(run, toolName, input, hard, cwd, id, agentID = null) {
+    const locked = run.locked ? await run.locked.hook(toolName, input, { hard, cwd: typeof cwd === 'string' && cwd ? cwd : run.cwd, id, agentID }) : null;
+    const answer = locked ? locked.answer : await this.#autoStop(run, toolName, input, hard, cwd);
     if (id) {
       if (!run.hookCalls) run.hookCalls = new Map();
       run.hookCalls.set(id, { cwd: typeof cwd === 'string' && cwd ? cwd : run.cwd, answer: answer ?? null });
       if (run.hookCalls.size > 500) run.hookCalls.delete(run.hookCalls.keys().next().value); // calls the hook passed and no card followed
     }
+    if (locked?.hook) return { hook: locked.hook }; // what the hook says itself (hard-lines.js hardLineHook)
     return answer;
   }
 
@@ -1064,7 +1097,7 @@ export class Driver extends EventEmitter {
       let mode;
       try { mode = await this.modeFor(run); } catch { continue; }
       if (!mode || mode === run.mode) continue;
-      const want = sdkModeFor(mode);
+      const want = run.locked ? 'default' : sdkModeFor(mode); // a locked session's mode never changes
       const had = run.requestedMode;
       run.mode = mode;
       run.requestedMode = want;
@@ -1114,7 +1147,8 @@ export class Driver extends EventEmitter {
 
   async #ask(run, toolName, input, opts = {}) {
     try {
-      const result = await this.#askInner(run, toolName, input, opts);
+      const kept = opts.toolUseID ? run.hookCalls?.get(opts.toolUseID) ?? null : null;
+      const result = run.locked ? await run.locked.ask(toolName, input, opts, kept, (asked, held) => this.#askInner(run, toolName, asked, opts, held)) : await this.#askInner(run, toolName, input, opts, kept);
       if (result?.behavior === 'deny' && opts.toolUseID) run.deniedIds.add(opts.toolUseID);
       return result;
     } finally {
@@ -1124,18 +1158,23 @@ export class Driver extends EventEmitter {
 
   // Allowed without a card (a routine step, a saved rule, or a hard line your go-ahead covers), and logged.
   async #autoAllow(run, toolName, input, opts, verdict) {
-    const plain = describePermission(toolName, input, { cwd: run.cwd });
-    run.autoAllowed = (run.autoAllowed ?? 0) + 1;
-    await this.state.audit({ action: 'auto-allowed', featureDir: run.featureDir, slug: run.slug, sessionId: run.sessionId, runId: run.id, tool: toolName, agentType: await this.#agentType(run, opts.agentID), headline: plain.headline, preview: (plain.preview ?? '').slice(0, 300) || undefined, reason: verdict.reason, rule: verdict.rule ?? undefined });
-    this.emit('run', this.view(run));
+    // A locked job's Bash line is written down when Starbase has run it (LockedCalls), not before.
+    if (run.locked && toolName === 'Bash') return { behavior: 'allow', updatedInput: input, why: verdict.reason };
+    await this.#recordAllowed(run, toolName, input, opts, verdict);
     return { behavior: 'allow', updatedInput: input };
   }
 
-  async #askInner(run, toolName, input, opts) {
+  async #recordAllowed(run, toolName, input, opts, verdict, more = {}) {
+    const plain = describePermission(toolName, input, { cwd: run.cwd });
+    run.autoAllowed = (run.autoAllowed ?? 0) + 1;
+    await this.state.audit({ action: 'auto-allowed', featureDir: run.featureDir, slug: run.slug, sessionId: run.sessionId, runId: run.id, tool: toolName, agentType: await this.#agentType(run, opts.agentID), headline: plain.headline, preview: (plain.preview ?? '').slice(0, 300) || undefined, reason: verdict.reason, rule: verdict.rule ?? undefined, ...more });
+    this.emit('run', this.view(run));
+  }
+
+  async #askInner(run, toolName, input, opts, kept) {
     // The hook's answer for this call and the folder it judged in, when the hook ran (Round 3): the card road judges the
     // call in that folder (the hard line, Auto's stop, the routine list) and keeps the hook's answer, so a call the hook
     // stopped is never handed to the routine list, and one it asked about is never turned into a stop by another folder.
-    const kept = opts.toolUseID ? run.hookCalls?.get(opts.toolUseID) ?? null : null;
     const cwd = kept?.cwd ?? run.cwd;
     // Hard lines first (the hook already did this; checked again in case it didn't run): a refusal
     // never asks, and an "ask" one is never settled by the routine list or a saved rule.
@@ -1177,7 +1216,7 @@ export class Driver extends EventEmitter {
       fromAutoMode: run.permissionMode === 'auto' && !hard && toolName !== 'AskUserQuestion',
       // "Allow for this reply" is offered only when Claude Code suggests a rule, and is kept in memory
       // for this run only (destination 'session'); nothing is written to settings files.
-      canAllowForRun: !hard && !opts.suppressAlwaysAllowRule && Array.isArray(opts.suggestions) && opts.suggestions.length > 0,
+      canAllowForRun: !hard && !run.locked && !opts.suppressAlwaysAllowRule && Array.isArray(opts.suggestions) && opts.suggestions.length > 0,
       suggestions: (opts.suggestions ?? []).map((s) => ({ ...s, destination: 'session' })),
       // "Always allow…": saved rules never apply to questions, hard lines or steps Claude Code flagged as risky.
       draft: toolName === 'AskUserQuestion' || opts.defaultToNo || hard ? null : draftRule(toolName, input, opts.suggestions ?? []),

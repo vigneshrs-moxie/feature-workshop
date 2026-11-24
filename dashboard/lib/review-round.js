@@ -1011,6 +1011,7 @@ export class ReviewRefused extends Error {
  * The coordinator. deps:
  *   gh(args)            read-only gh runner (lib/git.js ghRunner), or null: no GitHub is read
  *   write               lib/gh-write.js createGhWrite(): the only writer, every call with a yes
+ *   noHooks(dir)        (or none) whether a push from this job's worktree runs no git hooks: one Starbase made for a locked job
  *   driver              lib/driver.js: round cards, sendRoundMessage, activeRunFor
  *   jobs()              [{ dir, slug, title, branch, worktree, repoPath, closed, ticket, guess }]; guess: the words when the
  *                       job's branch is only a guess (lib/locate.js guessWords): no round, and every action is refused in them
@@ -1413,7 +1414,7 @@ export function createReviewRounds(deps) {
     const items = () => round.items.filter((i) => i.included && i.added);
     return {
       push: async () => {
-        const res = await deps.write.push({ ...ctx, dir: f.worktree, remote: fx.fork, branch });
+        const res = await deps.write.push({ ...ctx, dir: f.worktree, remote: fx.fork, branch, ...(deps.noHooks && await deps.noHooks(f.dir) ? { noHooks: true } : {}) });
         if (res.ok) { round.sentHead = await shaOf(f); deps.refresh?.(); }
         return res.ok ? res : { ...res, failWords: 'the push didn’t go through' };
       },

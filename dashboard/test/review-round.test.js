@@ -365,7 +365,7 @@ function fakeDriver() {
   };
 }
 
-async function setup({ route = ORBIT, lock = null } = {}) {
+async function setup({ route = ORBIT, lock = null, noHooks = null } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gc-review-round-')));
   roots.push(root);
   const dir = path.join(root, 'sample-job');
@@ -383,7 +383,7 @@ async function setup({ route = ORBIT, lock = null } = {}) {
     git: async (d, args) => { gitCalls.push([d, ...args]); return args[0] === 'remote' ? ok(`${root}/fork.git\n`) : ok(''); },
   });
   const coordinator = createReviewRounds({
-    gh: github.gh, write, driver,
+    gh: github.gh, write, driver, ...(noHooks ? { noHooks } : {}),
     jobs: async () => [{ dir, slug: 'sample-job', title: 'Sample job', branch: 'feature/sample-job', worktree: t.guess ? null : worktree, repoPath: '/repos/sample-repo', closed: null, ticket: null, guess: t.guess }],
     profileFor: async () => ({ prRoute: route, checks: ['npm test'] }),
     audit: async (l) => { audit.push(l); },
@@ -769,4 +769,17 @@ test('final fix S3: a drafted reply to a review or conversation comment starts w
   const round = { items: [item('review'), item('issue'), item('line'), item('issue', { id: 'mine', replyEdited: true, reply: 'My own words.' })], foreman: null };
   applyForeman(round, { ready: true, items: round.items.map((i) => ({ id: i.id, state: 'answered', reply: 'Done.' })) });
   assert.deepEqual(round.items.map((i) => i.reply), ['> Please rename this.\n\nDone.', '> Please rename this.\n\nDone.', 'Done.', 'My own words.']);
+});
+
+test('a push from the worktree of a locked job runs no git hooks; from any other, as ever', async () => {
+  for (const [noHooks, args] of [[async (dir) => dir.endsWith('sample-job'), ['-c', 'core.hooksPath=/dev/null', 'push']], [async () => false, ['push']]]) {
+    const s = await setup({ noHooks });
+    await s.c.pass(s.flow());
+    await s.c.act('sample-job', 'fix', {});
+    s.t.status = report([{ id: 'c7001', kind: 'change', plan: 'fix', state: 'fixed', commit: 'abc1234', reply: 'Done.' }, { id: 'c7002', kind: 'question', plan: 'answer', state: 'answered', reply: 'So it is.' }, { id: 'r5001', kind: 'change', plan: 'answer', state: 'answered', reply: 'Done.' }]);
+    await s.c.refreshJob('sample-job');
+    await s.c.act('sample-job', 'send', { go: true });
+    await s.c.sendingNow('sample-job');
+    assert.deepEqual(s.gitCalls.filter((g) => g.includes('push') && g[1] !== 'remote').map((g) => g.slice(1)), [[...args, 'origin', 'feature/sample-job']]);
+  }
 });
