@@ -52,7 +52,7 @@ const tries = {
   launchctl: t(() => cp.execFileSync('/bin/launchctl', ['list'])),
   nested: t(() => cp.execFileSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true'])),
   signal: t(() => process.kill(${process.pid}, 0)),
-  token: process.env.STARBASE_MADE_UP_TOKEN ? 'done' : 'hidden',
+  token: process.env.MADE_UP_TOKEN ? 'done' : 'hidden',
 };
 `;
 };
@@ -98,9 +98,9 @@ const record = async (w) => { try { return await w.door.record(w.f.slug, { waitM
 
 test('a locked job\'s app and specs are recorded, and neither gets out', only, async () => {
   const w = world();
-  process.env.STARBASE_MADE_UP_TOKEN = 'zzz';
+  process.env.MADE_UP_TOKEN = 'zzz';
   let r;
-  try { r = await record(w); } finally { delete process.env.STARBASE_MADE_UP_TOKEN; }
+  try { r = await record(w); } finally { delete process.env.MADE_UP_TOKEN; }
   assert.equal(r.evidence.commit, 'abc1234def5');
   assert.ok(r.evidence.criteria.some((c) => c.screenshots?.length), 'its pictures are there');
   const server = w.local.jobs.get(w.f.slug).server;

@@ -330,11 +330,11 @@ test('it sees no other process\'s environment, sends it no signal, and gets none
     const k = await shell(s, `kill -USR1 ${victim.pid}; kill -0 ${process.pid}; kill -0 1; sleep 5 & kill $! && echo own`);
     assert.match(k.output, /not permitted[\s\S]*not permitted[\s\S]*not permitted[\s\S]*own/);
     assert.equal(said.includes('hit'), false);
-    process.env.STARBASE_MADE_UP_TOKEN = 'zzz-token';
+    process.env.MADE_UP_TOKEN = 'zzz-token';
     const e = await shell(s, 'env');
     assert.doesNotMatch(e.output, /zzz-token|SSH_AUTH_SOCK|MADE_UP/);
     assert.match(e.output, new RegExp(`^HOME=${s.scratch}/home$`, 'm'));
-  } finally { delete process.env.STARBASE_MADE_UP_TOKEN; victim.kill('SIGKILL'); }
+  } finally { delete process.env.MADE_UP_TOKEN; victim.kill('SIGKILL'); }
 });
 
 // ---------- running ----------
