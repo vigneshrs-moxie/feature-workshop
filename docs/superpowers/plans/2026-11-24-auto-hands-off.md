@@ -182,6 +182,7 @@ Text (exact): `Carry on. This is Starbase, not the person: it approves nothing a
 - [ ] Commands: profile `checks` when set, else in the app folder (profile tryIt app, else the repository root) `npm run check` when there is one, then `npm run build` when there is one; `npm ci` first when `node_modules` is missing. All under `buildProfile`, 30-minute cap each, output to `<featureDir>/checks/<sha7>.log` (written by Starbase).
 - [ ] Failures also at the branch's starting commit don't count: only then is the same command run at the base in Starbase's own worktree `<stateDir>/checks-base/<repo>` (detached), and names present there are left out; if it can't be run, nothing is left out.
 - [ ] One job at a time (a queue); a job waiting for checks is not "stuck" and nobody is told.
+- [ ] Once the checks are green and before the go-ahead, Starbase writes the job's decisions file into the worktree (lib/decisions.js `writeDecisionsFile`, the same file `starbase decisions <slug> --worktree` writes, a ticket's job only, never through a link); the crew commits it. A failure is logged and never holds the go-ahead.
 - [ ] A locked job only. An unlocked Auto job: as today.
 - [ ] Commit.
 
