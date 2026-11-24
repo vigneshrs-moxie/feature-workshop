@@ -1,6 +1,6 @@
 # Auto runs hands-off to PR #1
 
-Date: November 23, 2026. Base: main f0de20a. Status: draft, waiting for the owner's approval.
+Date: November 23, 2026. Base: main f0de20a. Status: approved by the owner on November 24, 2026, with one change: ORBIT-526's failed recordings need no explaining.
 
 ## Why
 
@@ -119,7 +119,7 @@ Auto past PR #1 (it ends there, as today). Running with the lid closed. A trial 
 
 A over B and C. Auto ends at PR #1 open. No trial. Medium by default with a choice per job; reviewers unchanged; L3 stays High. `gh` must work so Auto opens PR #1 itself. Five jobs at once. Starbase may make the worktree and org branch.
 
-## My calls, for the owner to check
+## My calls, approved by the owner
 
 - Only jobs started after this goes live are locked.
 - One test copy used in turn, for the recording only, instead of five databases.
@@ -137,4 +137,4 @@ Names, file layout, how crew effort is passed (the SDK `agents` option or a sett
 - Each refusal in "What the test showed" is a test that runs a real lock on this computer.
 - The 95 cards of ORBIT-530 and every refused call of 526 and 518 are replayed: none may reach the owner.
 - An independent review whose only question is how to get out of the lock (git hooks, the build, the specs, the app).
-- ORBIT-526's ten failed recordings are explained, since a recording nobody watches has to work.
+- Not needed, the owner's decision: explaining ORBIT-526's ten failed recordings. Recordings aren't finished as a feature; the owner tests locally once PR #1 is open. A recording that fails is reported in the brief and never stops Auto.
