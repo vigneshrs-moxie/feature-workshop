@@ -116,7 +116,7 @@ test('an unknown type, a local command from the site, an extra field and a wrong
 });
 
 test('the Auto switch (Auto mode): a job and on or off, both needed; the protocol moved to 4', () => {
-  assert.equal(PROTOCOL_VERSION, 7);
+  assert.equal(PROTOCOL_VERSION, 8);
   assert.equal(parseCommand({ type: 'auto', slug: 'sample-job', on: false }, { from: 'site' }).ok, true);
   assert.match(parseCommand({ type: 'auto', slug: 'sample-job' }, { from: 'site' }).error, /needs “on”/);
   assert.match(parseCommand({ type: 'auto', on: true }, { from: 'site' }).error, /needs “slug”/);
@@ -153,7 +153,7 @@ test('makeEvent: known types only; never a diff, patch, environment, token or so
 });
 
 test('the hosted site’s events (packet 2A): hello and job-list, checked like every other', () => {
-  assert.equal(PROTOCOL_VERSION, 7);
+  assert.equal(PROTOCOL_VERSION, 8);
   for (const type of ['hello', 'job-list']) assert.ok(EVENT_TYPES.includes(type), type);
   const hello = makeEvent('hello', { name: 'Test Laptop', os: 'macOS', version: '0.1.0', protocol: PROTOCOL_VERSION });
   assert.equal(hello.ok, true);
@@ -192,6 +192,8 @@ test('a start carries its choices', () => {
   assert.equal(r.ok, true, r.error);
   assert.deepEqual(r.command, { type: 'start', description: 'ORBIT-12: Tidy the export button', kind: 'bug', repo: 'orbit', model: 'claude-fable-5-2', options: { level: 1, stack: true, all_fable: true }, ticket: { key: 'ORBIT-12' } });
   assert.equal(site({ options: { level: 0 } }).command.options.level, 0);
+  for (const effort of ['low', 'medium', 'high']) assert.deepEqual(site({ options: { level: 1, effort } }).command.options, { level: 1, effort });
+  for (const effort of ['max', '', true, null]) assert.equal(site({ options: { effort } }).ok, false, JSON.stringify(effort));
 });
 
 test('a start with an unknown model, level 4, or a repo path is refused', () => {

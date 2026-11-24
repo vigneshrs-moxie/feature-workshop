@@ -56,11 +56,11 @@ test('options.json says Auto only while the record does, at every level', () => 
   assert.deepEqual(autoOption({ on: 'yes', since: 'x' }, 1), { on: false, since: null }, 'only a literal true');
 });
 
-test('a stack section never takes its parent’s Auto', async () => {
+test('a stack section never takes its parent’s Auto, nor its effort (the stack’s own is the section’s)', async () => {
   const { sectionOptions } = await import('../runner/stacks.js');
-  const parent = { level: 2, skip: ['refine'], provided: {}, auto: true, auto_since: '2026-11-10T09:00:00.000Z', locked: true, from_session: { id: 'x' }, updated_at: 'x' };
+  const parent = { level: 2, skip: ['refine'], provided: {}, auto: true, auto_since: '2026-11-10T09:00:00.000Z', locked: true, effort: 'low', from_session: { id: 'x' }, updated_at: 'x' };
   const o = sectionOptions(parent, '/tmp/fw/section.md');
-  assert.deepEqual(['auto' in o, 'auto_since' in o, 'locked' in o, 'from_session' in o, 'updated_at' in o], [false, false, false, false, false]);
+  assert.deepEqual(['auto' in o, 'auto_since' in o, 'locked' in o, 'effort' in o, 'from_session' in o, 'updated_at' in o], [false, false, false, false, false, false]);
   assert.deepEqual(o.skip, ['refine', 'clarify', 'spec']);
   assert.deepEqual(o.provided, { spec: '/tmp/fw/section.md' });
   assert.equal(o.level, 2);

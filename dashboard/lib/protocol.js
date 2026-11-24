@@ -17,7 +17,7 @@
 // Both lists are closed and frozen: adding a command is a change to this file and its test.
 
 import { scrubDeep } from './orbit.js';
-import { FOREMAN_MODEL_IDS } from './options.js';
+import { AUTO_EFFORTS, FOREMAN_MODEL_IDS } from './options.js';
 
 /**
  * Bumped whenever a command, a field or an event changes shape. 2: the events hello and job-list
@@ -26,8 +26,9 @@ import { FOREMAN_MODEL_IDS } from './options.js';
  * (Auto mode's switch). 6: the command auto-start (Settings → Workflow → Auto start: on and the Orbit tag).
  * 7: auto-start takes max (how many jobs at a time); the board record says the laptop's protocol, and the
  * site sends max only to a laptop whose board says 7 or more (an older one refuses the whole command).
+ * 8: a start's options take effort (low, medium or high); the site sends it only to a laptop whose board says 8 or more.
  */
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 /** The most a job's notes.md may hold (characters): the notes command's text, and meta.jobOptions.notesMax. */
 export const NOTES_MAX = 20000;
@@ -185,8 +186,8 @@ export function parseCommand(raw, { from = 'site' } = {}) {
 
 /**
  * A start that came from the site holds only what this computer's own Start form can set: a
- * repository by name (never a folder), a Foreman model it offers, and the level, stack and
- * whole-job-on-Fable choices. Any other option (`auto` included) is dropped, and a past
+ * repository by name (never a folder), a Foreman model it offers, and the level, stack,
+ * whole-job-on-Fable and effort choices. Any other option (`auto` included) is dropped, and a past
  * conversation is dropped too. A value out of range is refused. Changes `command` in place.
  */
 const TICKET_JSON_MAX = 4000;
@@ -211,6 +212,10 @@ function siteStart(command) {
       if (o?.[key] === undefined) continue;
       if (o[key] !== true) return { ok: false, error: `“${key}” of a start must be true, or left out.` };
       kept[key] = true;
+    }
+    if (o?.effort !== undefined) {
+      if (!AUTO_EFFORTS.includes(o.effort)) return { ok: false, error: 'The effort of a start must be low, medium or high, or left out.' };
+      kept.effort = o.effort;
     }
     command.options = Object.freeze(kept);
   }

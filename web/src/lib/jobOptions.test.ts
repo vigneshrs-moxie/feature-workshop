@@ -2,9 +2,9 @@
 // defaults are the bug workflow's (the Examiner at L1, reproduce skipped), from the dashboard's
 // own tables (dashboard/lib/options.js), so the page and the dashboard can't drift apart.
 import { describe, expect, it } from 'vitest';
-import { FABLE as DASHBOARD_FABLE, FABLE_POINTS, levelsForClient, RETIRED_FABLE_IDS, REVIEWERS, SKIPPABLE } from '../../../dashboard/lib/options.js';
-import type { Meta } from '../api/types';
-import { bodyFrom, currentModel, FABLE, formFrom, levelDefaults, optionLists, type LevelKeep } from './jobOptions';
+import { AUTO_EFFORTS as DASHBOARD_EFFORTS, DEFAULT_AUTO_EFFORT as DASHBOARD_DEFAULT_EFFORT, FABLE as DASHBOARD_FABLE, FABLE_POINTS, levelsForClient, RETIRED_FABLE_IDS, REVIEWERS, SKIPPABLE } from '../../../dashboard/lib/options.js';
+import { AUTO_EFFORTS, DEFAULT_AUTO_EFFORT, type Meta } from '../api/types';
+import { bodyFrom, currentModel, effortChoices, FABLE, formFrom, levelDefaults, optionLists, sameOptions, type LevelKeep } from './jobOptions';
 import { levelChange, lensNames } from './levels';
 
 const levels = levelsForClient();
@@ -31,6 +31,44 @@ describe('Fable 5.2 and the whole job on Fable', () => {
     // Reset to the level's defaults (no `from`) turns it off with everything else.
     expect(levelDefaults(3, levels, lists, keep).all_fable).toBe(false);
     expect(formFrom({ level: 1 }, 1, levels, lists).all_fable).toBe(false);
+  });
+});
+
+describe('a job’s effort', () => {
+  const lists = optionLists(meta);
+
+  it('is one of the dashboard’s three, Medium unless set', () => {
+    expect(AUTO_EFFORTS).toEqual(DASHBOARD_EFFORTS);
+    expect(DEFAULT_AUTO_EFFORT).toBe(DASHBOARD_DEFAULT_EFFORT);
+  });
+
+  it('opens as saved, Default when there is none or it isn’t one, and Default is sent as null', () => {
+    const form = formFrom({ level: 2, effort: 'high' }, 2, levels, lists);
+    expect(form.effort).toBe('high');
+    expect(bodyFrom(form).effort).toBe('high');
+    for (const effort of [undefined, null, 'max']) {
+      const none = formFrom({ level: 2, effort: effort as never }, 2, levels, lists);
+      expect(none.effort).toBeNull();
+      expect(bodyFrom(none).effort).toBeNull();
+    }
+    expect(formFrom(null, 2, levels, lists).effort).toBeNull();
+    expect(sameOptions(form, { ...form, effort: null })).toBe(false);
+  });
+
+  it('is the job’s own, so a level change and Reset keep it', () => {
+    const form = formFrom({ level: 2, effort: 'low' }, 2, levels, lists);
+    expect(levelDefaults(3, levels, lists, { ...keep, effort: form.effort, from: form }).effort).toBe('low');
+    expect(levelDefaults(3, levels, lists, keep).effort).toBeNull();
+  });
+
+  it('Default says what it is: the setting’s word, High at L3, and no word when the setting isn’t known', () => {
+    const words = (...a: Parameters<typeof effortChoices>) => effortChoices(...a).map((c) => c.label);
+    expect(words('medium', 2)).toEqual(['Default (Medium)', 'Low', 'Medium', 'High']);
+    expect(words('low', null)[0]).toBe('Default (Low)');
+    expect(words('low', 3)[0]).toBe('Default (High)');
+    expect(words(null, 1)[0]).toBe('Default');
+    expect(words(null, 3)[0]).toBe('Default (High)');
+    expect(effortChoices('medium', 2).map((c) => c.value)).toEqual(['', 'low', 'medium', 'high']);
   });
 });
 

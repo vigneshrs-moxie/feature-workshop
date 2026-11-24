@@ -59,6 +59,9 @@
 /* Segmented choices: the level and the model share the width evenly. */
 .level-segments, .model-segments { display: flex; max-width: 100%; }
 .level-segments > .segmented-option, .model-segments > .segmented-option { flex: 1 1 0; min-width: 0; padding: 0 var(--space-2); }
+/* The effort's four: Default and its word need more than a quarter. */
+.effort-segments { display: flex; max-width: 100%; }
+.effort-segments > .segmented-option { flex: 1 1 auto; min-width: 0; padding: 0 var(--space-2); }
 .level-suggested-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 /* The picked level's hint keeps two lines' room, so the sheet doesn't jump as the pick changes. */
 .level-hint { min-height: calc(2 * 1.5em); }

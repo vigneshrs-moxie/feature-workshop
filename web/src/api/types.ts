@@ -538,6 +538,11 @@ export interface PlaySettings {
 export type WorkflowChoice = 'auto' | 'always' | 'off';
 export const WORKFLOW_CHOICES: WorkflowChoice[] = ['auto', 'always', 'off'];
 
+/** How hard an Auto job thinks (dashboard/lib/auto-effort.js): Settings → Workflow's Auto effort, and a job's own choice. */
+export type AutoEffort = 'low' | 'medium' | 'high';
+export const AUTO_EFFORTS: AutoEffort[] = ['low', 'medium', 'high'];
+export const DEFAULT_AUTO_EFFORT: AutoEffort = 'medium';
+
 /** Settings → Workflow → Auto start: the switch and the Orbit tag (at most 60 characters, trimmed). */
 export interface AutoStartSetting { on: boolean; tag: string; /** How many Auto jobs work at once, 1 to 10 (5 when missing). */ max?: number }
 
@@ -556,6 +561,8 @@ export interface WorkflowSettings {
   autoStart?: AutoStartSetting;
   /** Run Auto jobs in a locked workspace (dashboard/lib/auto-worktree.js), from a job's start on. On unless turned off. */
   autoLock?: boolean;
+  /** Auto effort: how hard Auto jobs think. Medium unless set. */
+  autoEffort?: AutoEffort;
   /** Sections of stacks that build at once, across every stack (1 to 20; absent: the default, 3). Saved by POST /api/stacks/cap. */
   sectionsAtOnce?: number;
 }
@@ -911,6 +918,8 @@ export interface JobOptions {
   all_fable?: boolean;
   /** Screenshots and a video of each acceptance line at the test stage (never at L0). */
   evidence?: EvidenceChoice;
+  /** The job's own Auto effort; none (or null, as the page sends it) is the default. */
+  effort?: AutoEffort | null;
   /** When options.json was last written (the options editor's "changed elsewhere" check). */
   updated_at?: string;
   [key: string]: unknown;

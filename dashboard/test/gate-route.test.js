@@ -67,14 +67,14 @@ before(async () => {
   await writeJob('checks-job');
   await writeJob('notes-job');
   await writeJob('dropped-job');
-  await writeJob('edit-job');
+  await writeJob('edit-job', { options: { effort: 'low' } });
   // notes.md and a brief that are symlinks to a file outside the job folder: never followed.
   const linkDir = await writeJob('link-job');
   await fs.writeFile(path.join(root, 'secret.md'), 'Not for the dashboard.\n');
   await fs.symlink(path.join(root, 'secret.md'), path.join(linkDir, 'notes.md'));
   await fs.symlink(path.join(root, 'secret.md'), path.join(linkDir, 'briefs', '003-linked.md'));
   await writeJob('nolevel-job', { options: null });
-  await writeJob('level-job', { options: { manual_test: false, models: { foreman: 'claude-opus-5-5', build: 'claude-sonnet-5-5', checks: 'claude-haiku-5-5' } } });
+  await writeJob('level-job', { options: { effort: 'high', manual_test: false, models: { foreman: 'claude-opus-5-5', build: 'claude-sonnet-5-5', checks: 'claude-haiku-5-5' } } });
   await writeJob('send-stale-job');
   await writeJob('long-job');
   await writeJob('versions-job');
@@ -340,6 +340,7 @@ test('gate: a level chip keeps the job’s own manual test and models (they diff
   assert.ok(Array.isArray(o.reviewers) && o.reviewers.length > 1, 'L3: every reviewer');
   assert.deepEqual(o.fable_checks, ['plan', 'review']);
   assert.equal(o.manual_test, false, 'kept (L3’s default is true)');
+  assert.equal(o.effort, 'high', 'the job’s own effort is kept');
   assert.deepEqual(o.models, { foreman: 'claude-opus-5-5', build: 'claude-sonnet-5-5', checks: 'claude-haiku-5-5' });
   assert.equal(o.notes, 'Keep it small.');
   assert.equal(o.review_rounds, 2);
@@ -386,6 +387,7 @@ test('gate: “Edit, then approve” sends your edited text instead of the compo
   assert.equal(r.body.sent, true);
   assert.equal(r.body.text, edited);
   assert.deepEqual((await readJson(featuresDir, 'edit-job', 'options.json')).fable_checks, ['plan']);
+  assert.equal((await readJson(featuresDir, 'edit-job', 'options.json')).effort, 'low', 'a chip keeps the job’s own effort');
   const [sent] = await sendsFor('edit-job');
   assert.equal(sent.kind, 'approve');
   assert.equal(sent.gateBrief, 2);

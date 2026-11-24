@@ -2,7 +2,7 @@
 // to another level, reset to a level's defaults, and turned back into the body POST
 // /api/job/:slug/options takes. The dashboard checks and tidies whatever is sent (lib/options.js
 // normalize), so these mirror its rules only as far as the page needs to show them right.
-import type { JobOptionLists, JobOptions, LevelInfo, LevelNumber, Meta, ModelInfo, OptionChoice, ReviewerInfo } from '../api/types';
+import { AUTO_EFFORTS, DEFAULT_AUTO_EFFORT, type AutoEffort, type JobOptionLists, type JobOptions, type LevelInfo, type LevelNumber, type Meta, type ModelInfo, type OptionChoice, type ReviewerInfo } from '../api/types';
 import { isLevel, levelForKind } from './levels';
 
 export const OPUS = 'claude-opus-5-5';
@@ -91,6 +91,29 @@ export interface OptionsForm {
   notes: string;
   /** The whole job on Fable: the Foreman, the build, the checks and every other worker and lens. */
   all_fable: boolean;
+  /** How hard the job thinks while Auto is on; null: the default (effortChoices). */
+  effort: AutoEffort | null;
+}
+
+/** An effort's word. */
+export const EFFORT_WORDS: Record<AutoEffort, string> = { low: 'Low', medium: 'Medium', high: 'High' };
+export const EFFORT_NOTE = 'Used when Auto is on.';
+export const EFFORT_HINT = 'How hard the Foreman and the workers think while Auto is on. Reviewers keep their own. A change applies from the next reply.';
+const effortOf = (v: unknown): AutoEffort | null => (AUTO_EFFORTS.includes(v as AutoEffort) ? (v as AutoEffort) : null);
+
+/**
+ * The Effort choices, Default first with what it comes to: the setting's word, or High at L3 (the
+ * dashboard's effortOf). setting null: not known (the website before the laptop's settings are here).
+ */
+export function effortChoices(setting: AutoEffort | null, level: LevelNumber | null): { value: AutoEffort | ''; label: string }[] {
+  const now = level === 3 ? 'high' : setting;
+  return [{ value: '', label: now ? `Default (${EFFORT_WORDS[now]})` : 'Default' }, ...AUTO_EFFORTS.map((e) => ({ value: e, label: EFFORT_WORDS[e] }))];
+}
+
+/** The Auto effort setting as the page knows it: Medium when the laptop's settings say none, null without any settings. */
+export function effortSetting(meta: Meta | null | undefined): AutoEffort | null {
+  const w = meta?.settings?.workflow;
+  return w ? effortOf(w.autoEffort) ?? DEFAULT_AUTO_EFFORT : null;
 }
 
 /** The whole job on Fable: what the switch does, in its hint and under it while it's on. */
@@ -132,16 +155,17 @@ export function formFrom(options: JobOptions | null | undefined, jobLevel: Level
     models: options.all_fable === true ? { ...ALL_FABLE } : Object.fromEntries(MODEL_ROLES.map((r) => [r, typeof options.models?.[r] === 'string' && options.models[r] ? currentModel(options.models[r]) : base.models[r]])) as Record<ModelRole, string>,
     notes: typeof options.notes === 'string' ? options.notes : '',
     all_fable: options.all_fable === true,
+    effort: effortOf(options.effort),
   };
 }
 
 /** What carries over when the level changes: always these, and your own testing, models and whole-job Fable from `from`. */
-export type LevelKeep = Pick<OptionsForm, 'provided' | 'notes' | 'review_rounds'> & { from?: Pick<OptionsForm, 'level' | 'manual_test' | 'models'> & Partial<Pick<OptionsForm, 'all_fable'>> };
+export type LevelKeep = Pick<OptionsForm, 'provided' | 'notes' | 'review_rounds'> & Partial<Pick<OptionsForm, 'effort'>> & { from?: Pick<OptionsForm, 'level' | 'manual_test' | 'models'> & Partial<Pick<OptionsForm, 'all_fable'>> };
 
 /**
  * A level's own defaults (meta.levels: stages skipped, reviewers, you testing it, Fable points,
  * models), keeping what isn't the level's: the documents provided (and the stages they skip), the
- * process notes and the fix rounds given in `keep`. No level: the dashboard's defaults for a job
+ * process notes, the fix rounds and the job's own effort given in `keep`. No level: the dashboard's defaults for a job
  * the Foreman will size (nothing skipped, the usual reviewers).
  * keep.from (moving from another level): you testing it and each model are kept only when they are
  * your own choice, i.e. differ from the OLD level's default; otherwise they follow the new level.
@@ -165,6 +189,7 @@ export function levelDefaults(level: LevelNumber | null, levels: LevelInfo[] | n
     models: { ...DEFAULT_MODELS, ...(info?.models ?? {}) },
     notes: keep.notes,
     all_fable: keep.from?.all_fable === true,
+    effort: keep.effort ?? null,
   };
   if (keep.from) {
     const old = levelDefaults(keep.from.level, levels, lists, { provided: {}, notes: '', review_rounds: 1 }, kind);
@@ -189,6 +214,7 @@ export function bodyFrom(form: OptionsForm): JobOptions {
     models: { ...form.models },
     notes: form.notes.trim(),
     all_fable: form.all_fable,
+    effort: form.effort, // null (Default) takes it out
   };
 }
 

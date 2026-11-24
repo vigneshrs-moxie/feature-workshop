@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { normalize, defaultsFor, skippedFor, describeOptions, readOptions, writeOptions, FLOWS, LEVELS, flowFor, levelFor, foremanModel, levelsForClient, levelChangeLine, optionsAtLevel, currentModel, OPUS, FABLE, SONNET, HAIKU } from '../lib/options.js';
+import { normalize, defaultsFor, skippedFor, describeOptions, readOptions, writeOptions, writeAutoOption, FLOWS, LEVELS, flowFor, levelFor, foremanModel, levelsForClient, levelChangeLine, optionsAtLevel, currentModel, OPUS, FABLE, SONNET, HAIKU } from '../lib/options.js';
 import { buildThread } from '../lib/thread.js';
 import { workflowSettings } from '../lib/state.js';
 
@@ -46,8 +46,8 @@ test('job options: screens and clarify follow the job’s own choice, else Setti
   assert.equal(normalize({ level: 3 }, { previous: stacked }).stack, true, 'kept when the options are saved again');
   assert.equal(normalize({ level: 3, stack: false }, { previous: stacked }).stack, undefined, 'and can be taken off');
   assert.ok(!describeOptions(normalize({ level: 3 })).some((l) => l.startsWith('Run as a stack')));
-  assert.deepEqual(workflowSettings({ finishLine: 'main', wireframes: 'off', clarify: 'nope' }), { finishLine: 'main', wireframes: 'off', clarify: 'auto', autoLevel: false, inboxSuggest: true, autoStart: { on: false, tag: '', max: 5 }, autoLock: true });
-  assert.deepEqual(workflowSettings(undefined), { finishLine: 'pr1-merged', wireframes: 'auto', clarify: 'auto', autoLevel: false, inboxSuggest: true, autoStart: { on: false, tag: '', max: 5 }, autoLock: true });
+  assert.deepEqual(workflowSettings({ finishLine: 'main', wireframes: 'off', clarify: 'nope' }), { finishLine: 'main', wireframes: 'off', clarify: 'auto', autoLevel: false, inboxSuggest: true, autoEffort: 'medium', autoStart: { on: false, tag: '', max: 5 }, autoLock: true });
+  assert.deepEqual(workflowSettings(undefined), { finishLine: 'pr1-merged', wireframes: 'auto', clarify: 'auto', autoLevel: false, inboxSuggest: true, autoEffort: 'medium', autoStart: { on: false, tag: '', max: 5 }, autoLock: true });
 });
 
 test('job options: the clarify and wireframe stages follow their fields; L0 and L1 skip both by default', () => {
@@ -384,4 +384,32 @@ test('describeOptions has the Auto line', () => {
   assert.ok(!describeOptions(normalize({ level: 2 })).includes(line));
   for (const level of [0, 1, 3]) assert.ok(describeOptions(normalize({ level, auto: true })).includes(line), `L${level}`);
   assert.ok(describeOptions(normalize({ auto: true })).includes(line), 'no level yet');
+});
+
+test('job options: a job\'s effort is Low, Medium or High, or left out; it stays through every save', async () => {
+  for (const effort of ['low', 'medium', 'high']) assert.equal(normalize({ level: 2, effort }).effort, effort);
+  for (const effort of ['max', 'xhigh', 'LOW', '', null, 3, ['low'], {}]) assert.equal('effort' in normalize({ level: 2, effort }), false, JSON.stringify(effort));
+  assert.equal('effort' in normalize({ level: 2 }), false, 'left out: the default');
+  const previous = normalize({ level: 2, effort: 'high' });
+  assert.equal(normalize({ level: 2 }, { previous }).effort, 'high', 'a page that doesn\'t know it keeps it');
+  assert.equal(normalize({ level: 2, effort: 'low' }, { previous }).effort, 'low');
+  assert.equal('effort' in normalize({ level: 2, effort: null }, { previous }), false, 'Default takes it out');
+  assert.equal('effort' in normalize({ level: 2 }, { previous: { level: 2, effort: 'max' } }), false, 'a stray one is not kept');
+  for (const level of [0, 1, 3]) assert.equal(optionsAtLevel(previous, level).effort, 'high', `moved to L${level}`);
+  assert.equal('effort' in optionsAtLevel(normalize({ level: 2 }), 3), false);
+  const dir = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'workshop-options-effort-')), 'job');
+  await writeOptions(dir, previous);
+  assert.equal((await readOptions(dir)).effort, 'high');
+  await writeAutoOption(dir, { on: true, since: '2026-11-24T09:00:00.000Z' });
+  assert.equal((await readOptions(dir)).effort, 'high', 'Auto\'s switch leaves it');
+  // Told to the Foreman only when it is in force and its own choice.
+  assert.ok(describeOptions(normalize({ level: 2, auto: true, effort: 'low' })).some((l) => l.startsWith('Effort: Low.')));
+  for (const o of [{ effort: 'low' }, { auto: true }]) assert.ok(!describeOptions(normalize({ level: 2, ...o })).some((l) => l.startsWith('Effort')));
+  await fs.rm(path.dirname(dir), { recursive: true, force: true });
+});
+
+test('settings: Auto effort is Low, Medium or High, and Medium unless set', () => {
+  assert.equal(workflowSettings(undefined).autoEffort, 'medium');
+  assert.equal(workflowSettings({ autoEffort: 'high' }).autoEffort, 'high');
+  assert.equal(workflowSettings({ autoEffort: 'max' }).autoEffort, 'medium');
 });

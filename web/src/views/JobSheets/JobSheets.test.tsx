@@ -100,6 +100,22 @@ describe('NewJobSheet', () => {
     expect(post).toHaveBeenCalledWith('/api/jobs', expect.objectContaining({ model: 'claude-fable-5-2', options: expect.objectContaining({ all_fable: true }) }));
   });
 
+  it('Effort: Default first with the setting’s word, sent only when you pick one', async () => {
+    const { post, onClose, wrap, store } = setup();
+    store.dispatch({ type: 'settings', settings: { policy: 'hands-off', workflow: { finishLine: 'pr1-merged' } } });
+    wrap(<NewJobSheet onClose={onClose} />);
+    const dialog = screen.getByRole('dialog', { name: 'Start a new job' });
+    await waitFor(() => expect(within(dialog).getByRole('combobox', { name: 'Repository' })).toHaveAttribute('data-value', '/tmp/fw-test/sample-one'));
+    const group = within(dialog).getByRole('radiogroup', { name: 'Effort' });
+    expect(within(group).getAllByRole('radio').map((r) => r.textContent)).toEqual(['Default (Medium)', 'Low', 'Medium', 'High']);
+    expect(within(group).getByRole('radio', { name: 'Default (Medium)' })).toBeChecked();
+    expect(dialog).toHaveTextContent('Used when Auto is on.');
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /What should the crew build/ }), { target: { value: 'Fix the typo on the login page' } });
+    fireEvent.click(within(group).getByRole('radio', { name: 'Low' }));
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Start job' })); });
+    expect(post).toHaveBeenCalledWith('/api/jobs', expect.objectContaining({ options: expect.objectContaining({ effort: 'low' }) }));
+  });
+
   it('takes any folder path, and shows the dashboard’s answer when it refuses', async () => {
     const post = vi.fn(async () => { throw new ApiError(400, 'That folder isn’t a git repository.'); });
     const { onClose, wrap } = setup({ post });
