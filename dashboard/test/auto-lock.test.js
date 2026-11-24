@@ -98,7 +98,9 @@ test('reading: the home folder is closed but for what a job needs', only, () => 
   const nodeBin = path.join(p.home, '.nvm', 'versions', 'node', 'v1', 'bin');
   const lock = lockFor(p.lockPlaces(j, { searchPath: `${nodeBin}:${p.home}/.ssh:${p.home}:/usr/bin:${p.home}/.claude/projects/other:relative`, execPath: path.join(nodeBin, 'node') }));
   const f = lock.filesystem;
-  assert.deepEqual(f.denyRead, [p.home, '/Users', '/Volumes', '/private/tmp', '/private/var/folders', '/private/var/tmp', '/opt/homebrew/var', '/usr/local/var', '/Library/PostgreSQL', `${p.home}/.config/git/credentials`]);
+  const env = f.denyRead.filter((x) => x.startsWith(`${j.worktree}/**/.env`)); // the settings files, but the tracked example
+  assert.equal(env.length, 4);
+  assert.deepEqual(f.denyRead.filter((x) => !env.includes(x)), [p.home, '/Users', '/Volumes', '/private/tmp', '/private/var/folders', '/private/var/tmp', '/opt/homebrew/var', '/usr/local/var', '/Library/PostgreSQL', `${p.home}/.config/git/credentials`]);
   for (const x of [
     ...SECRET_DIRS.map((n) => `${p.home}/${n}/x`), `${p.home}/.netrc`, `${p.home}/.npmrc`, `${p.home}/.claude.json`, `${p.home}/.zshrc`, `${p.home}/.psql_history`, `${p.home}/.pgpass`, `${p.home}/.viminfo`, `${p.home}/Documents/x`, `${p.home}/Library/Application Support/com.vercel.cli/auth.json`, `${p.home}/Library/Cookies/x`,
     p.stateDir, `${p.home}/.claude/settings.json`, `${p.home}/.claude/projects/other/x`, `${p.home}/.claude/history.jsonl`, p.jobs[1].featureDir, p.jobs[1].worktree, `${p.main}/.env`, `${p.main}/a.txt`, `${p.home}/Projects`, `${p.home}/.config/git/credentials`, `${p.home}/.config/gh/hosts.yml`,

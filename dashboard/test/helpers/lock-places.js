@@ -26,6 +26,7 @@ export function places({ name = 'lock-', a = 'feature/orbit-526-dates', b = 'fea
   git(main, 'config', 'user.name', 'T');
   fs.writeFileSync(path.join(main, 'a.txt'), 'a\n');
   fs.writeFileSync(path.join(main, '.gitignore'), 'node_modules\n.env\n');
+  fs.writeFileSync(path.join(main, '.env.example'), 'A=\n');
   git(main, 'add', '.');
   git(main, 'commit', '-qm', 'one');
   const base = git(main, 'rev-parse', 'HEAD').trim();
