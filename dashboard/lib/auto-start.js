@@ -9,8 +9,9 @@
 //     ticket that was started is never tried again;
 //   - a failed start is tried again by itself at most twice (START_TRIES, three tries in all), each at
 //     least START_RETRY_MS (ten minutes) after the last, and only when the earlier try truly made nothing:
-//     no job has or had the ticket, and no folder on this laptop is or may be its job (ticketHasFolder; one
-//     that can't be read counts). Every try is counted in the memory file before it begins, so a crash
+//     no job has or had the ticket, and no folder on this laptop is or may be its job (ticketsWithFolders; one
+//     that can't be read counts). The person's own Start of the ticket and this one never both go: the
+//     second to take it is refused (the runner's start). Every try is counted in the memory file before it begins, so a crash
 //     mid-start counts too. After the third, or when something was made, it stays in Couldn't start until
 //     Start on its row clears it. A failed start kept from before the tries were counted is never retried;
 //   - a pass tries a ticket at most once: a failed one can't be picked again before its nextAt. So a
@@ -20,7 +21,7 @@
 //   - a tag is matched against the row's tag names only, never its title, description or comments.
 // The memory file is AUTO_START_FILE in Starbase's state folder: { started: [{ key, at, slug, tag, tries? }],
 // failed: [{ key, at, reason, tries, nextAt }] }. tries: how many tries were made (on a started entry only
-// from the second try on); nextAt: when the next one is due, or null (none). A file that can't be read
+// while its start is not known to have ended: one cut off with none is never retried); nextAt: when the next one is due, or null (none). A file that can't be read
 // starts nothing (the history is unknown).
 
 import fs from 'node:fs/promises';
@@ -106,30 +107,41 @@ function retriesNow(item, s, memory, now) {
 }
 
 /**
- * Whether a folder in featuresDir is, or may be, a job of this ticket: its status.json or options.json names
- * the ticket, its name is the ticket's (or holds its number, when no record names a ticket), or a record in it can't
- * be read and nothing else names its ticket. Fails closed: a features folder that can't be listed, or a key that
- * isn't one, counts as having one.
+ * The entries' keys (a Set) that have, or may have, a folder in featuresDir, read once for all of them. A folder is a
+ * ticket's when its status.json or options.json names it, or its name is the ticket's (or holds its number, when no record
+ * names a ticket). One with a record that can't be read, and nothing else naming its ticket, may be any ticket's, unless
+ * it is older than the entry's try (`at`, less START_RETRY_MS for how long a try can take). Fails closed: a features folder
+ * that can't be listed, or a key that isn't one, counts as having one.
  */
-export async function ticketHasFolder({ featuresDir, key }) {
-  const number = /^ORBIT-(\d+)$/.exec(String(key ?? ''))?.[1];
-  if (!number) return true;
-  const token = new RegExp(`(?<!\\d)${number}(?!\\d)`);
+export async function ticketsWithFolders({ featuresDir, entries }) {
+  const out = new Set();
+  if (!entries.length) return out;
+  const wants = [];
+  for (const { key, at } of entries) {
+    const number = /^ORBIT-(\d+)$/.exec(String(key ?? ''))?.[1];
+    if (number) wants.push({ key, token: new RegExp(`(?<!\\d)${number}(?!\\d)`), from: Date.parse(at) - START_RETRY_MS });
+    else out.add(key);
+  }
   try {
     for (const e of await fs.readdir(featuresDir, { withFileTypes: true })) {
       if (!e.isDirectory() || e.name.startsWith('.')) continue;
+      const dir = path.join(featuresDir, e.name);
       const named = [slugTicketKey(e.name)].filter(Boolean);
       let unread = false;
       for (const file of ['status.json', 'options.json']) {
         try {
-          const k = canonicalKey(JSON.parse(await fs.readFile(path.join(featuresDir, e.name, file), 'utf8'))?.ticket?.key);
+          const k = canonicalKey(JSON.parse(await fs.readFile(path.join(dir, file), 'utf8'))?.ticket?.key);
           if (k) named.push(k);
         } catch (err) { if (err?.code !== 'ENOENT') unread = true; }
       }
-      if (named.includes(key) || (!named.length && (unread || token.test(e.name)))) return true;
+      // When it was made; not known: it may be from any try.
+      const born = unread && !named.length ? (await fs.stat(dir)).birthtimeMs : 0;
+      for (const w of wants) {
+        if (named.includes(w.key) || (!named.length && (w.token.test(e.name) || (unread && !(born > 0 && born < w.from))))) out.add(w.key);
+      }
     }
-    return false;
-  } catch { return true; }
+  } catch { for (const w of wants) out.add(w.key); }
+  return out;
 }
 
 /**
@@ -230,7 +242,7 @@ export class AutoStarter {
   /** When a failed start is tried again by itself (ISO), or null: it isn't, or no pass has looked yet. */
   failedRetryAt(key) {
     const e = this.memory?.failed?.find?.((x) => x.key === key);
-    return e && retryAt(e) !== null && this.noRetry && !this.noRetry.has(key) ? e.nextAt : null;
+    return e && retryAt(e) !== null && this.noRetry && !this.noRetry.has(key) && !this.hadJobs?.has(key) ? e.nextAt : null;
   }
 
   /** Every failed start, { key, reason, nextAt? } (nextAt: when it is tried again), for the Auto queue's Couldn't start (empty until the memory is read). */
@@ -302,7 +314,7 @@ export class AutoStarter {
     const lost = memory.started.filter((e) => !e.slug && !ticketsWithJobs.has(e.key));
     if (lost.length) {
       memory.started = memory.started.filter((e) => !lost.includes(e));
-      for (const e of lost) memory.failed.push(this.#failedEntry(e.key, 'Starbase stopped while it was starting this one.', e.tries ?? 1));
+      for (const e of lost) memory.failed.push(this.#failedEntry(e.key, 'Starbase stopped while it was starting this one.', e.tries));
       await this.#save();
     }
     const next = pickNext({ items: view.items, setting, memory, ticketsWithJobs, working, unfinished, paused: this.paused(), tagsShown: view.tagsShown, now: Date.parse(this.now()), noRetry: this.noRetry });
@@ -312,17 +324,18 @@ export class AutoStarter {
     // A failed start tried again: its failed entry becomes this try's started one, in the same write.
     const before = memory.failed.filter((e) => e.key === it.key);
     const tries = Math.max(0, ...before.map(triesOf)) + 1;
-    const entry = { key: it.key, at: this.now(), slug: null, tag, ...(tries > 1 ? { tries } : {}) };
+    const entry = { key: it.key, at: this.now(), slug: null, tag, tries };
     memory.failed = memory.failed.filter((e) => e.key !== it.key);
     memory.started.push(entry);
     await this.#save(); // before the start: a crash can never start it twice
     try {
       const { slug } = await this.start(it, tag);
       entry.slug = slug ?? null;
+      delete entry.tries;
     } catch (err) {
       memory.started = memory.started.filter((e) => e !== entry);
       const limited = err?.code === 'limited' || err?.extra?.code === 'limited';
-      if (limited || err?.code === 'starting') {
+      if (limited || err?.code === 'starting' || err?.extra?.code === 'starting') {
         memory.failed.push(...before);
         await this.#save(); // refused for now: not a failed start, the ticket stays as it was (untried, or due again)
         return { wait: limited ? 'paused-limit' : 'nothing' };

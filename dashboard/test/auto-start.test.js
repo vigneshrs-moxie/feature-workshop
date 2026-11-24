@@ -1,13 +1,13 @@
 // Auto start by tag (lib/auto-start.js): which ticket starts by itself, and the starter that keeps it
 // to N jobs at a time (the setting, 5 when missing) and starts nothing at the ceiling of unfinished Auto
-// jobs, one try per ticket. No model, no Orbit, no real job: fakes stand in.
+// jobs, at most one job per ticket; a start that failed and made nothing is tried twice more. No model, no Orbit, no real job: fakes stand in.
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AUTO_CEILING, AUTO_MAX, AutoStarter, START_RETRY_MS, START_TRIES, countAuto, normalizeAutoStart, pausedFor, pickNext, tagMatches, ticketHasFolder } from '../lib/auto-start.js';
+import { AUTO_CEILING, AUTO_MAX, AutoStarter, START_RETRY_MS, START_TRIES, countAuto, normalizeAutoStart, pausedFor, pickNext, tagMatches, ticketsWithFolders } from '../lib/auto-start.js';
 
 const dirs = [];
 async function tmp() { const d = await fs.mkdtemp(path.join(os.tmpdir(), 'sb-autostart-')); dirs.push(d); return d; }
@@ -118,6 +118,7 @@ test('a tagged assigned ticket starts once', async () => {
   await r.starter.run();
   await r.starter.run();
   assert.deepEqual(r.started, [{ key: 'ORBIT-1', tag: 'auto' }]);
+  assert.equal(r.seenFile[0].started[0].tries, 1, 'the try is counted before it begins');
   const saved = JSON.parse(await fs.readFile(r.file, 'utf8'));
   assert.deepEqual(saved.started, [{ key: 'ORBIT-1', at: '2026-11-11T10:00:00.000Z', slug: 'orbit-1-t', tag: 'auto' }]);
   // written before the start, and no temp file left behind
@@ -451,6 +452,7 @@ test('never started twice: a ticket that has or had a job, or may have a folder,
   job.failWith = null; job.tickets.add('ORBIT-1');
   job.t += 10 * MIN; await job.starter.run();
   assert.equal(job.attempts.length, 1, 'it has (or had) a job');
+  assert.equal(job.starter.failedRetryAt('ORBIT-1'), null, 'so no next try is promised');
   const folder = await rig({ failWith: 'The Foreman could not be started.' });
   folder.starter.start = async (it) => { folder.attempts.push(it.key); folder.folders.add(it.key); throw new Error('The Foreman could not be started.'); };
   await folder.starter.run();
@@ -499,7 +501,7 @@ test('a retry refused for the limit, or because his own Start of it is going, us
 });
 
 test('a crash mid-start is tried again too, only when no job has the key, and counts as a try', async () => {
-  const lost = { started: [{ key: 'ORBIT-1', at: 'x', slug: null, tag: 'auto' }], failed: [] };
+  const lost = { started: [{ key: 'ORBIT-1', at: 'x', slug: null, tag: 'auto', tries: 1 }], failed: [] };
   const r = await rig();
   await fs.writeFile(r.file, JSON.stringify(lost));
   await r.starter.run();
@@ -514,6 +516,12 @@ test('a crash mid-start is tried again too, only when no job has the key, and co
   await third.starter.run(); third.t += 60 * MIN; await third.starter.run();
   assert.deepEqual(third.attempts, []);
   assert.deepEqual((await savedOf(third)).failed.map((e) => [e.tries, e.nextAt]), [[3, null]]);
+  // From before the tries were counted: its job may have been made (a save that failed), so never again by itself.
+  const old = await rig();
+  await fs.writeFile(old.file, JSON.stringify({ started: [{ key: 'ORBIT-1', at: 'x', slug: null, tag: 'auto' }], failed: [] }));
+  await old.starter.run(); old.t += 60 * MIN; await old.starter.run();
+  assert.deepEqual(old.attempts, []);
+  assert.deepEqual((await savedOf(old)).failed.map((e) => [e.tries, e.nextAt]), [[3, null]]);
   // Something on this laptop may be its job: shown, never tried again by itself.
   const maybe = await rig({ folders: new Set(['ORBIT-1']) });
   await fs.writeFile(maybe.file, JSON.stringify(lost));
@@ -573,9 +581,9 @@ test('Start on the row clears a failed ticket, its retry with it', async () => {
   assert.equal(r.attempts.length, 1);
 });
 
-test('ticketHasFolder: a folder that is, or may be, the ticket\'s; anything it cannot read counts', async () => {
+test('ticketsWithFolders: a folder that is, or may be, the ticket\'s; anything it cannot read counts, unless it is older than the try', async () => {
   const dir = await tmp();
-  const has = (key = 'ORBIT-471') => ticketHasFolder({ featuresDir: dir, key });
+  const has = async (key = 'ORBIT-471', at = new Date().toISOString(), featuresDir = dir) => (await ticketsWithFolders({ featuresDir, entries: [{ key, at }] })).has(key);
   const put = async (name, files = {}) => { await fs.mkdir(path.join(dir, name), { recursive: true }); for (const [f, v] of Object.entries(files)) await fs.writeFile(path.join(dir, name, f), typeof v === 'string' ? v : JSON.stringify(v)); };
   assert.equal(await has(), false);
   await put('orbit-47-a', { 'options.json': { ticket: { key: 'ORBIT-47' } } });
@@ -593,9 +601,15 @@ test('ticketHasFolder: a folder that is, or may be, the ticket\'s; anything it c
   assert.equal(await has('ORBIT-490'), true, 'its options');
   await put('from-terminal', { 'status.json': { ticket: { key: 'ORBIT-491' } } });
   assert.equal(await has('ORBIT-491'), true, 'its status');
+  assert.deepEqual([...await ticketsWithFolders({ featuresDir: dir, entries: ['ORBIT-471', 'ORBIT-600', 'ORBIT-491'].map((key) => ({ key, at: new Date().toISOString() })) })].sort(), ['ORBIT-471', 'ORBIT-491'], 'several at once');
   assert.equal(await has('ORBIT-600'), false);
   await put('broken', { 'options.json': '{half' });
   assert.equal(await has('ORBIT-600'), true, 'a folder that can\'t be read may be it');
-  assert.equal(await ticketHasFolder({ featuresDir: path.join(dir, 'nope'), key: 'ORBIT-1' }), true, 'no folder to look in: can\'t tell');
-  assert.equal(await ticketHasFolder({ featuresDir: dir, key: 'nonsense' }), true);
+  assert.equal(await has('ORBIT-600', 'not a time'), true, 'a try whose time is not known');
+  assert.equal(await has('ORBIT-600', new Date(Date.now() + 5 * MIN).toISOString()), true, 'made within ten minutes before the failure: may be that try\'s');
+  assert.equal(await has('ORBIT-600', new Date(Date.now() + 11 * MIN).toISOString()), false, 'older than the try: another\'s');
+  assert.equal(await has('ORBIT-471', new Date(Date.now() + 60 * MIN).toISOString()), true, 'one that is the ticket\'s counts at any age');
+  assert.equal(await has('ORBIT-1', undefined, path.join(dir, 'nope')), true, 'no folder to look in: can\'t tell');
+  assert.equal(await has('nonsense'), true);
+  assert.equal((await ticketsWithFolders({ featuresDir: path.join(dir, 'nope'), entries: [] })).size, 0);
 });
