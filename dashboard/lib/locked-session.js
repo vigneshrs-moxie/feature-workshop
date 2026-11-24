@@ -320,6 +320,8 @@ export function writeTarget(file, { worktree, featureDir, temp }) {
   if (/[\u0000-\u001f\u007f]/.test(file) || asked !== file) return 'odd';
   const parts = fold(path.relative(fold(root), fold(at))).split(path.sep);
   if (parts.some((x) => CODE_PARTS.has(x)) || (parts.length === 1 && OWN_FILES.has(parts[0]))) return 'odd';
+  // What Starbase's own checks said (runner/auto-checks.js): closed to the job's commands too.
+  if (parts[0] === 'checks' && !under(root, worktree) && fold(root) !== fold(fs.realpathSync.native(worktree))) return 'odd';
   let stat = null;
   try { stat = fs.lstatSync(at); } catch (err) { if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return 'odd'; }
   return stat && (!stat.isFile() || stat.nlink !== 1) ? 'odd' : 'inside';

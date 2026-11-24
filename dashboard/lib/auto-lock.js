@@ -441,6 +441,11 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
   fs.mkdirSync(path.join(evidence, 'specs'), { recursive: true, mode: 0o700 });
   folder(path.join(evidence, 'specs'), 'the job\'s specs folder');
 
+  // Starbase writes what its own checks said there (runner/auto-checks.js): there before any session, and never the job's.
+  const checks = path.join(job, 'checks');
+  fs.mkdirSync(checks, { recursive: true, mode: 0o700 });
+  folder(checks, 'the job\'s checks folder');
+
   const writable = [wt, job, record, ...inTemp];
   const allowWrite = unique([...writable, `${git}/objects`, `${git}/logs/refs/heads/${branch}`, `${git}/refs/heads/${branch}`, `${git}/refs/heads/${branch}.lock`, `${git}/packed-refs.lock`].flatMap(both));
 
@@ -448,7 +453,7 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
   const denyWrite = ['/tmp/claude', '/private/tmp/claude']; // Claude Code opens these for every session
   for (const w of both(wt)) denyWrite.push(...['.git', '.claude', '.mcp.json'].map((n) => `${w}/${n}`));
   for (const d of unique([wt, job, ...inTemp].flatMap(both))) denyWrite.push(`${d}/**/.git`);
-  for (const j of both(job)) denyWrite.push(`${j}/options.json`, `${j}/auto-log.md`);
+  for (const j of both(job)) denyWrite.push(`${j}/options.json`, `${j}/auto-log.md`, `${j}/checks`);
   // By the first letter, to be short: no name Starbase uses there (a commit, evidence.json, playwright.config.mjs) shares it with specs.
   for (const j of both(job)) denyWrite.push(`${j}/evidence/${notOneOf(['s']).slice(0, -1)}${BEYOND_ASCII.slice(1)}*`); // the folder itself is pinned by it
   for (const r of both(record)) denyWrite.push(`${r}/commondir`);

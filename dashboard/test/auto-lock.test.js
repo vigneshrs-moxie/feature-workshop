@@ -71,7 +71,7 @@ test('never written: the worktree\'s pointer, hooks and servers; any .git; git\'
       'refs/heads/feature/orbit-526-dates.lock2', 'refs/heads/fix/orbit-526-dates', 'refs/heads/feature2/x', 'refs/heads/featur/x', 'refs/heads/feature-x/y', 'refs/heads/feature/Ünder', 'refs/heads/feature/_x', 'refs/heads/feature/#1', 'refs/heads/feature/]x',
       'logs/HEAD', 'logs/refs/remotes/origin/main', 'logs/refs/stash', 'logs/refs/heads/main', 'logs/refs/heads/feature/orbit-526-dates-two',
       'worktrees/orbit-526-dates-two/HEAD', 'worktrees/orbit-526-dates-two/commondir', 'worktrees/orbit-526/HEAD', 'worktrees/not-made-yet/config.worktree'].map((n) => `${g}/${n}`),
-    `${j.featureDir}/options.json`, `${j.featureDir}/auto-log.md`, `${p.home}/.claude/skills/one`, `${p.home}/.claude/agents/x.md`, '/tmp/claude/x', '/private/tmp/claude/x',
+    `${j.featureDir}/options.json`, `${j.featureDir}/auto-log.md`, `${j.featureDir}/checks/abc1234.log`, `${p.home}/.claude/skills/one`, `${p.home}/.claude/agents/x.md`, '/tmp/claude/x', '/private/tmp/claude/x',
   ]) assert.ok(denied(list, x), `${x.replace(p.top, '')} is denied`);
 });
 
