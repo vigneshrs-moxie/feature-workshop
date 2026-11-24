@@ -179,7 +179,7 @@ export async function gatherRepo({ repo, jobs, fetch = false, prs = null, git: g
         const own = f.org.exists && main ? await counts(dir, ref, main) : null;
         if (own) f.org.ahead = own.ahead;
       }
-      if (wt) f.dirty = (await gitFn(wt, ['status', '--porcelain'])).out.split('\n').filter(Boolean).length;
+      if (wt) f.dirty = (await gitFn(wt, ['status', '--porcelain', '--ignore-submodules=all'])).out.split('\n').filter(Boolean).length;
     }
     jobFacts.push(f);
   }

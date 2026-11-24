@@ -15,7 +15,8 @@ export function places({ name = 'lock-', a = 'feature/orbit-526-dates', b = 'fea
   const main = make('home', 'Projects', 'orbit');
   const stateDir = make('home', '.starbase');
   fs.writeFileSync(path.join(stateDir, 'state.json'), 'state');
-  for (const d of ['.ssh', '.config/gh', '.claude/skills/feature', '.claude/projects/other', 'Library/Keychains']) make('home', d);
+  for (const d of ['.ssh', '.config/gh', '.claude/skills/feature', '.claude/projects/other', 'Library/Keychains', 'Documents', '.nvm/versions/node/v1/bin', '.nvm/versions/node/v1/lib', 'Projects/workflow/skills/one', 'Projects/workflow/skills/two']) make('home', d);
+  for (const n of ['one', 'two']) { fs.writeFileSync(path.join(home, 'Projects', 'workflow', 'skills', n, 'run.sh'), 'echo skill\n'); fs.symlinkSync(path.join(home, 'Projects', 'workflow', 'skills', n), path.join(home, '.claude', 'skills', n)); }
   fs.writeFileSync(path.join(home, '.ssh', 'id_rsa'), 'made-up key');
   fs.writeFileSync(path.join(home, '.config', 'gh', 'hosts.yml'), 'made-up token');
   fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}');

@@ -12,14 +12,36 @@ import path from 'node:path';
 // not trusted code. The git the Foreman and its crew run themselves is theirs, not this.
 const NO_FSMONITOR = ['-c', 'core.fsmonitor=false'];
 
-/** git through execFile (args, options, callback as execFile takes them), with core.fsmonitor off. */
+// A repository's hooks can be files of a job's worktree (Orbit's core.hooksPath is app/.husky/_), so a git Starbase starts
+// to read or to fetch runs none: they are off for every command but the ones that write the person's or the job's work
+// (a commit, a merge, a push and their like), whose hooks run as they always did. A fetch also goes into no submodule, and
+// keeps what it brings in packs, which a locked job (lib/auto-lock.js) can't write.
+const WITH_HOOKS = new Set(['push', 'commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am', 'pull', 'checkout', 'switch', 'clone']);
+const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
+const FETCH_ONLY = ['-c', 'fetch.unpackLimit=1', '-c', 'fetch.recurseSubmodules=false'];
+
+/** The git command in these arguments: the first word that is no option of git's own. */
+function commandOf(args) {
+  for (let k = 0; k < args.length; k++) {
+    const x = String(args[k]);
+    if (x === '-C' || x === '-c' || x === '--git-dir' || x === '--work-tree' || x === '--namespace') k += 1;
+    else if (!x.startsWith('-')) return x;
+  }
+  return '';
+}
+const settingsFor = (args) => {
+  const command = commandOf(args);
+  return [...NO_FSMONITOR, ...(WITH_HOOKS.has(command) ? [] : NO_HOOKS), ...(command === 'fetch' ? FETCH_ONLY : [])];
+};
+
+/** git through execFile (args, options, callback as execFile takes them), with core.fsmonitor off, and the hooks too unless the command is one of WITH_HOOKS. */
 export function execGit(args, options, callback) {
-  return execFile('git', [...NO_FSMONITOR, ...args], options, callback);
+  return execFile('git', [...settingsFor(args), ...args], options, callback);
 }
 
-/** git through execFileSync (args, options), with core.fsmonitor off: its stdout. */
+/** git through execFileSync (args, options), as execGit: its stdout. */
 export function execGitSync(args, options) {
-  return execFileSync('git', [...NO_FSMONITOR, ...args], options);
+  return execFileSync('git', [...settingsFor(args), ...args], options);
 }
 
 /**

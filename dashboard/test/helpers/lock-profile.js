@@ -20,6 +20,7 @@ const above = (p) => { const out = []; for (let d = path.dirname(p); d !== '/' &
 /** Claude Code's path reading: a real path when the path's links stay inside its own spelling (or are /private's), else as written. */
 function placed(p) {
   const base = isGlob(p) ? (() => { const s = p.split(/[*?[\]]/)[0]; return s.endsWith('/') ? s.slice(0, -1) : path.dirname(s); })() : p;
+  if (base === '' || base === '/') return p;
   let real;
   try { real = fs.realpathSync(base); } catch { return p; }
   const own = real === base || real === `/private${base}` || real.startsWith(`${base}/`);
@@ -34,9 +35,18 @@ const baseOf = (e) => { if (!e.glob) return e.path; const s = e.path.split(/[*?[
 const rule = (verb, ops, lines) => (lines.length ? [`(${verb} ${ops}`, ...[...new Set(lines)].map((l) => `  ${l}`), ')'] : []);
 const pins = (list) => list.flatMap((e) => [denied(e), ...(e.glob ? [`(literal ${quote(baseOf(e))})`] : []), ...above(baseOf(e)).map((d) => `(literal ${quote(d)})`)]);
 
-/** What Claude Code adds for a session in `cwd`: places it may write, and places it may not. */
-function ownAdditions(cwd, { home, tmp }) {
-  const write = [cwd, tmp, '/dev/stdout', '/dev/stderr', '/dev/null', '/dev/tty', '/dev/dtracehelper', '/dev/autofs_nowait', '/tmp/claude', '/private/tmp/claude', path.join(home, '.npm', '_logs'), path.join(home, '.claude', 'debug')].filter(Boolean);
+/**
+ * Where Claude Code keeps what locked commands write, from the session's environment: claude-<uid> in CLAUDE_CODE_TMPDIR
+ * when that path is at most 44 bytes, else its shared one. It is also the commands' TMPDIR.
+ */
+export function claudeTemp(env) {
+  const at = path.join(env.CLAUDE_CODE_TMPDIR || '/tmp', `claude-${process.getuid()}`);
+  return Buffer.byteLength(at) <= 44 ? at : path.join('/private/tmp', `claude-${process.getuid()}`);
+}
+
+/** What Claude Code adds for a session in `cwd`: places it may write, and places it may not. Two in the home folder it leaves out when they can't be read. */
+function ownAdditions(cwd, { home, tmp, closed }) {
+  const write = [cwd, tmp, '/dev/stdout', '/dev/stderr', '/dev/null', '/dev/tty', '/dev/dtracehelper', '/dev/autofs_nowait', '/tmp/claude', '/private/tmp/claude', ...[path.join(home, '.npm', '_logs'), path.join(home, '.claude', 'debug')].filter((p) => !closed(p))].filter(Boolean);
   const never = [];
   for (const n of ['.gitconfig', '.gitmodules', '.bashrc', '.bash_profile', '.zshrc', '.zprofile', '.profile', '.ripgreprc', '.mcp.json']) never.push(path.join(cwd, n), `${cwd}/**/${n}`);
   for (const n of ['.vscode', '.idea', '.claude/commands', '.claude/agents']) never.push(path.join(cwd, n), `${cwd}/**/${n}`);
@@ -60,7 +70,9 @@ function ownAdditions(cwd, { home, tmp }) {
  * additions: false leaves out what Claude Code adds on its own (the option's lists alone).
  */
 export function lockProfile(sandbox, { cwd, home, tmp = null, additions = true }) {
-  const own = additions ? ownAdditions(cwd, { home, tmp }) : { write: ['/dev/null', '/dev/tty', '/dev/dtracehelper'], never: [] };
+  const under = (list, p) => (list ?? []).some((d) => !isGlob(d) && (p === placed(d) || p.startsWith(`${placed(d)}/`)));
+  const closed = (p) => under(sandbox.filesystem.denyRead, placed(p)) && !under(sandbox.filesystem.allowRead, placed(p));
+  const own = additions ? ownAdditions(cwd, { home, tmp, closed }) : { write: ['/dev/null', '/dev/tty', '/dev/dtracehelper'], never: [] };
   const fsList = sandbox.filesystem;
   const write = [...own.write, ...fsList.allowWrite].map(entry);
   const never = [...fsList.denyWrite, ...own.never].map(entry);

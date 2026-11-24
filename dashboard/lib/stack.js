@@ -488,7 +488,7 @@ export async function mergeSection({ parentWorktree, parentBranch, section, chec
   const on = await gitOk(parentWorktree, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
   if (on !== parentBranch) return { outcome: 'refused', words: `The parent’s worktree (${parentWorktree}) is on ${on ?? 'no branch'}, not ${parentBranch}, so nothing was merged.` };
   if ((await git(parentWorktree, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0) return { outcome: 'refused', words: `A merge is already under way in ${parentWorktree}. Finish it or undo it there first.` };
-  const dirty = await gitOk(parentWorktree, ['status', '--porcelain', '--untracked-files=no']);
+  const dirty = await gitOk(parentWorktree, ['status', '--porcelain', '--ignore-submodules=all', '--untracked-files=no']);
   if (dirty === null) return { outcome: 'refused', words: `git couldn’t read ${parentWorktree}.` };
   if (dirty) return { outcome: 'refused', words: `The parent’s worktree has changes that aren’t committed, so nothing was merged. Commit them or put them aside first.` };
   if (!(await refExists(parentWorktree, `refs/heads/${section.branch}`))) return { outcome: 'failed', words: `There is no branch ${section.branch} to merge.` };
