@@ -53,7 +53,7 @@ export interface JobAuto {
   began?: 'tag' | 'you' | null;
   /** The group it shows in under Auto (null: it is in Yours); missing: no Auto group. */
   group?: AutoGroup | null;
-  /** It waits for the test place, which another Auto job holds; missing: not known. */
+  /** Its recording waits its turn behind another job's; missing: not known. */
   waitingToTest?: boolean;
   /** Set aside as too big for Auto, with why; null: not set aside; missing: not known. */
   tooBig?: { at: string; reason: string } | null;
@@ -90,7 +90,7 @@ export interface AutoQueue {
   /** The most unfinished Auto jobs there can be (AUTO_CEILING, 10). */
   ceiling: number;
   paused: 'limit' | 'limit-reading' | 'orbit' | 'memory' | null;
-  /** The slug holding the test place, else null. */
+  /** The job whose recording holds the test place, else null. */
   testing: string | null;
   /** In Inbox order. */
   tickets: AutoTicket[];
@@ -1712,8 +1712,10 @@ export interface EvidenceView {
   /** Whether this job records evidence (its level and its evidence option), and why in plain words. */
   wanted: boolean;
   why: string;
-  /** A recording is under way now. */
+  /** A recording is under way now, or waits its turn (waitsTurn). */
   recording: boolean;
+  /** An Auto job's recording waits its turn behind another job's; missing: not known. */
+  waitsTurn?: boolean;
   /** The last recording that couldn't finish: what to do, and a line to run when there is one. */
   problem: { commit: string | null; message: string; fix: string | null; at: string } | null;
   /** The evidence folder on this computer, and its address (what "Copy link" copies). */

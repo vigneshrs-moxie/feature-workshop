@@ -22,7 +22,7 @@ import { ApiError } from '../../api/client';
 import type { EvidenceCriterion, EvidenceView, LiveEvent } from '../../api/types';
 import { BRAND } from '../../app/brand';
 import { Button } from '../../components/Button';
-import { canPlay } from '../../panes/Foreman/EvidenceStrip';
+import { RECORDING_WAITS, canPlay } from '../../panes/Foreman/EvidenceStrip';
 import { TryTab } from '../../panes/Preview/TryTab';
 import { onLiveEvent } from '../../state/live';
 import { useWorkshop } from '../../state/store';
@@ -274,6 +274,7 @@ function Recording({ slug, hosted, ev, commits }: { slug: string; hosted: boolea
 }
 
 function progressWords(view: EvidenceView): string {
+  if (view.waitsTurn) return RECORDING_WAITS;
   const p = view.progress;
   if (p && Number(p.line) >= 1) return `Recording now: line ${p.line} of ${p.of || p.lines?.length || '?'}.`;
   return 'Recording now.';

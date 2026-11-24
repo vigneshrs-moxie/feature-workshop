@@ -341,7 +341,7 @@ describe('Jobs: Yours and Auto (design section 2)', () => {
     const jobs: Job[] = [
       waits('a-stop', 'Auto stopped here', { laneReason: 'Auto stopped: the Foreman says it is blocked', auto: { on: true, ran: true, stopped: { reason: 'the Foreman says it is blocked' }, group: 'needs-you' } }),
       waits('a-deciding', 'Auto decides this', { lane: 'working', laneReason: 'Auto is deciding: the plan', auto: { on: true, ran: true, group: 'working' } }),
-      waits('a-wait', 'Auto waits to test', { lane: 'working', laneReason: 'Waiting for its turn to test', auto: { on: true, ran: true, group: 'working', waitingToTest: true } }),
+      waits('a-wait', 'Auto waits to test', { lane: 'working', laneReason: 'Waiting for its turn to record', auto: { on: true, ran: true, group: 'working', waitingToTest: true } }),
       waits('a-big', 'Auto set this aside', { auto: { on: false, ran: true, tooBig: { at: '2026-10-21T09:00:00Z', reason: 'Big.' }, group: 'needs-you' } }),
       waits('a-ready', 'Auto finished this', { auto: { on: false, ran: true, finished: '2026-10-21T09:00:00Z', risky: 1, group: 'ready' } }),
     ];

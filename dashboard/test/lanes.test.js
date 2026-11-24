@@ -285,17 +285,22 @@ test('an Auto job whose waiting step he wrote to needs him and does not say Auto
   }
 });
 
-test('an Auto job waiting for its turn to test is working, with that reason', () => {
+test('an Auto job whose go-ahead to PR #1 waits for its recording is working, with that reason', () => {
   const auto = { on: true, ran: true, stopped: null, deciding: false, allowed: true, why: null, waitingToTest: true };
-  assert.deepEqual(laneFor(card({ needsYou: true, waitingFor: 'approval', stage: 'implement', auto })), { lane: 'working', laneReason: 'Waiting for its turn to test' });
+  const at = (over, opts = { recordingFirst: true }) => laneFor(card({ needsYou: true, waitingFor: 'approval', stage: 'review', auto, ...over }), opts);
+  assert.deepEqual(at({}), { lane: 'working', laneReason: 'Waiting for its turn to record' });
+  assert.deepEqual(at({ auto: { ...auto, waitingToTest: false } }), { lane: 'working', laneReason: 'Waiting for its recording' });
+  assert.deepEqual(at({ auto: { ...auto, waitingToTest: false }, testing: 'Recording evidence: line 4 of 19' }), { lane: 'working', laneReason: 'Recording evidence: line 4 of 19' });
+  // Its recording waits its turn while the job goes on: the step that waits is Auto's to decide, and says so.
+  assert.deepEqual(at({}, {}), { lane: 'working', laneReason: 'Auto is deciding: the review' });
   // Not waiting (false, or a card from an older Starbase without the field): Auto is deciding, as before.
   for (const waitingToTest of [false, undefined]) {
     assert.deepEqual(laneFor(card({ needsYou: true, waitingFor: 'approval', stage: 'implement', auto: { ...auto, waitingToTest } })), { lane: 'working', laneReason: 'Auto is deciding: the build' });
   }
-  // Stopped, or Auto off: the wait for the place says nothing.
+  // Stopped, or Auto off: the wait for the recording says nothing.
   const stopped = { reason: 'the plan adds a migration', rule: 'database', at: '2026-11-10T09:30:00.000Z' };
-  assert.deepEqual(laneFor(card({ needsYou: true, waitingFor: 'approval', stage: 'implement', auto: { ...auto, stopped } })), { lane: 'needs-you', laneReason: 'Auto stopped: the plan adds a migration' });
-  assert.deepEqual(laneFor(card({ needsYou: true, waitingFor: 'approval', stage: 'implement', auto: { ...auto, on: false } })), { lane: 'needs-you', laneReason: 'Waiting for your go-ahead on the build' });
+  assert.deepEqual(laneFor(card({ needsYou: true, waitingFor: 'approval', stage: 'implement', auto: { ...auto, stopped } }), { recordingFirst: true }), { lane: 'needs-you', laneReason: 'Auto stopped: the plan adds a migration' });
+  assert.deepEqual(laneFor(card({ needsYou: true, waitingFor: 'approval', stage: 'implement', auto: { ...auto, on: false } }), { recordingFirst: true }), { lane: 'needs-you', laneReason: 'Waiting for your go-ahead on the build' });
 });
 
 test('lanes: what waits on an Auto job is Auto\'s only while Auto can answer it', async () => {

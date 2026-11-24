@@ -55,7 +55,7 @@ export function groupCards(cards) {
 //   ready      a PR's checks passed and its approvals are in: merging is the next step
 // and two folded under the board: resting (nothing happening, nothing asked) and done.
 //
-// laneFor(card, { lane, pending, handled }) → { lane, laneReason, paused? }. card: as boardCard builds it;
+// laneFor(card, { lane, pending, handled, recordingFirst }) → { lane, laneReason, paused? }. card: as boardCard builds it;
 // lane: the job's flow lane (lib/flow.js laneOf: pr1, pr2 with state, review and checks), if known;
 // pending: the job's pending permission and question cards (driver.pendingPermissions()). Every
 // reason is a plain sentence the card shows, so the lane is never told by its colour alone.
@@ -100,7 +100,7 @@ export function autoHas(card, { pending = [], handled = null } = {}) {
   return Boolean(cards.length || card.needsYou) && !leftToPerson(cards, handled);
 }
 
-export function laneFor(card, { lane = null, pending = [], handled = null } = {}) {
+export function laneFor(card, { lane = null, pending = [], handled = null, recordingFirst = false } = {}) {
   const needs = (laneReason) => ({ lane: 'needs-you', laneReason });
   if (card.closed) return { lane: 'done', laneReason: card.closed.as === 'dropped' ? 'Dropped' : 'Marked done' };
 
@@ -113,9 +113,10 @@ export function laneFor(card, { lane = null, pending = [], handled = null } = {}
     // The person wrote to this job while its step waited (the runner's boardCards, lib/auto.js wroteWhileWaiting): the step is
     // theirs from that moment, in the words Auto's stop writes a moment later, never "Auto is deciding".
     if (card.auto.yours === true) return needs(`Auto stopped: ${YOURS_NOW}`);
-    // Its go-ahead into Test waits while another Auto job holds the test place (runner/auto.js): not waiting for the person.
+    // Its go-ahead to PR #1 waits for its recording (recordingFirst, runner/auto.js): not waiting for the person. In words:
+    // the line it is on, else whether it waits its turn (waitingToTest) or is being made.
     const its = autoHas(card, { pending, handled });
-    if (card.auto.waitingToTest === true && its) return { lane: 'working', laneReason: 'Waiting for its turn to test' };
+    if (recordingFirst && its) return { lane: 'working', laneReason: card.testing ? String(card.testing) : card.auto.waitingToTest === true ? 'Waiting for its turn to record' : 'Waiting for its recording' };
     if (its) return { lane: 'working', laneReason: `Auto is deciding: ${STAGE_WORDS[card.stage] ?? 'the next step'}` };
   }
   if (cards.length) {

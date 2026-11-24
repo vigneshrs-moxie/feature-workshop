@@ -54,6 +54,7 @@ Merging a pull request and database changes still ask. In the other two settings
 
 - An approver (a Fable agent, shown in the conversation as `Auto`) answers each step for you and takes the recommended answers, up to PR #1.
 - When something is unsure or risky, it takes the safer option (the one that changes least and can be undone) and writes it down as a **risky call**.
+- Any number of Auto jobs can be in Test at once. Their recordings are made one at a time, and a job goes on while its recording waits its turn. Before PR #1 Auto waits for the recording, at most 30 minutes, and reports it in the go-ahead (`Recording: 9 of 10 lines recorded.`). A recording that fails never stops Auto.
 - Auto **ends at PR #1**. It never merges, and it does not answer the cards that come after PR #1 (PR feedback, review rounds).
 
 ### What Auto refuses

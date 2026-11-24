@@ -346,6 +346,9 @@ describe('a strip given the page’s evidence view', () => {
       expect(strip()).toBeNull();
       rerenderWith({ ...VIEW, evidence: null, recording: true, progress: { commit: 'abc1234def5', startedAt: '2026-10-28T12:00:00.000Z', line: 1, of: 3, lines: [] } });
       expect(strip()).toHaveTextContent('Recording the evidence now');
+      rerenderWith({ ...VIEW, evidence: null, recording: true, waitsTurn: true });
+      expect(strip()).toHaveTextContent('Waiting for its turn to record: one job is recorded at a time.');
+      expect(strip()).not.toHaveTextContent('Recording the evidence now');
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
       rerenderWith(VIEW);
       expect(rows()).toHaveLength(3);

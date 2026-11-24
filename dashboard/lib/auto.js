@@ -249,7 +249,7 @@ export function autoOption(record, level = null) {
  * The board card's `auto`: { on, by, ran, stopped, deciding, allowed, why } (by: who turned it on; the tag is the job page's, added with it). deciding is false until
  * Auto answers gates (a later part); allowed and why are autoAllowed's (allowed at every level, why
  * null). The Auto queue adds began (beganOf), group (autoGroup; null when closed),
- * waitingToTest (the runner's: it waits for the test place), tooBig ({ at, reason } when both are strings, else null), risky
+ * waitingToTest (the runner's: its recording waits its turn), tooBig ({ at, reason } when both are strings, else null), risky
  * (a count, 0 when not known) and finished (when PR #1 was seen open, else null).
  */
 export function autoCardView(sessionAuto, { level = null, suggestedLevel = null, closed = false, waitingToTest = false } = {}) {

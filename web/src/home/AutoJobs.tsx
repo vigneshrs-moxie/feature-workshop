@@ -1,7 +1,7 @@
 // Jobs' Auto tab (design section 2, decision 11): three groups, side by side on a laptop and one
 // after another on a phone. Working, with the places in its heading ("Working · 3 of 5"), as the
-// lanes' cards: each says its own lane reason, so a job waiting for the test place says the
-// server's "Waiting for its turn to test". Needs you: stopped jobs with their reason, and jobs set
+// lanes' cards: each says its own lane reason, so one waiting for its recording before PR #1
+// says the server's "Waiting for its turn to record". Needs you: stopped jobs with their reason, and jobs set
 // aside as Too big for Auto with theirs. Ready for you to try: PR #1 is open; each row has its
 // level and its risky calls. Why Auto is paused, when it is, sits at the top. The groups are the
 // server's (job.auto.group, autoTab.ts); a fact an older laptop doesn't send is left out.
