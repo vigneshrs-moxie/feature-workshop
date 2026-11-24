@@ -168,6 +168,25 @@ test('what a build needs works: node, npm, a port of its own, a pipe, files in t
   const olds = fs.readdirSync(s.scratch).filter((n) => n.startsWith('old-next-'));
   assert.equal(olds.length, 1);
   assert.equal(fs.readFileSync(path.join(s.scratch, olds[0], '.next', 'server', 'stale'), 'utf8'), 'old');
+  // The one moved before is removed, through no link: one inside it, and one by such a name, lead nowhere.
+  const docs = path.join(s.p.home, 'Documents');
+  fs.writeFileSync(path.join(docs, 'd.txt'), 'kept');
+  fs.symlinkSync(docs, path.join(s.scratch, olds[0], '.next', 'docs'));
+  fs.symlinkSync(docs, path.join(s.scratch, 'old-next-aaaaaa'));
+  fs.mkdirSync(path.join(s.scratch, 'old-next-mine'));
+  assert.equal((await run()).code, 0);
+  assert.equal(fs.readFileSync(path.join(docs, 'd.txt'), 'utf8'), 'kept');
+  assert.equal(fs.existsSync(path.join(s.scratch, olds[0])), false);
+  assert.equal(fs.existsSync(path.join(s.temp, 'old-next')), false);
+  const left = fs.readdirSync(s.scratch).filter((n) => n.startsWith('old-next-'));
+  assert.equal(left.length, 3, 'the last one, the link, and a name that is not its own');
+  // A link where its own folder goes: nothing is moved or removed there.
+  const t = setup();
+  fs.mkdirSync(path.join(t.p.home, 'keep'));
+  fs.symlinkSync(path.join(t.p.home, 'keep'), path.join(t.temp, 'old-next'));
+  fs.mkdirSync(path.join(t.scratch, 'old-next-bbbbbb'));
+  await runBuild({ cwd: t.j.worktree, argv: ['npm', 'run', 'build'], places: { worktree: t.j.worktree, temp: t.temp }, profile: t.profile() });
+  assert.deepEqual([fs.readdirSync(path.join(t.p.home, 'keep')), fs.existsSync(path.join(t.scratch, 'old-next-bbbbbb'))], [[], true]);
 });
 
 test('a .next that is a link, or that is reached through one, is never followed', only, async () => {

@@ -32,7 +32,8 @@
 //     a hard link is refused (the repository's settings are readable), terminals (/dev/tty*) are closed. No .git can be made
 //     anywhere (git would run its settings), nor the worktree's .claude and .mcp.json, in any letter case.
 //   - A folder the job may write, itself renamed away and a link put in its place for Starbase to follow *: pinned.
-//   - Starbase's own writes: it makes plain leaf folders in the pinned scratch folder, and no other; the output file of a
+//   - Starbase's own writes: it makes plain leaf folders in the pinned scratch folder, and no other; an old .next it removes
+//     is first moved where the job can't write (removeOldNext); the output file of a
 //     `> file` is written inside Claude Code's lock. .next is moved by a program under the job's own profile, so a link
 //     put on the way can only lead where the job may write anyway.
 //   - sandbox-exec, which starts outside the profile: with a fixed environment; everything else is given inside, by env.
@@ -384,6 +385,26 @@ export class BuildQueue {
   }
 }
 
+/**
+ * Removes the .next folders moved away before, which fill the disk: Starbase's own fs.rm, in the scratch folder only. The
+ * scratch folder is pinned (nobody under a lock can put a link in its place), and only a real folder by mkdtemp's name in it
+ * counts. It is first renamed into a folder of Starbase's own beside it, which the job can't write: so nothing in it is
+ * swapped for a link while it is removed. A link in it is removed as a link. Not removed is no harm: it is tried again.
+ */
+function removeOldNext(temp) {
+  try {
+    const scratch = scratchOf(temp);
+    const gone = path.join(temp, 'old-next');
+    fs.mkdirSync(gone, { recursive: true, mode: 0o700 });
+    if (realOf(scratch) !== scratch || realOf(gone) !== gone) return;
+    for (const n of fs.readdirSync(scratch)) {
+      if (!/^old-next-[A-Za-z0-9]{6}$/.test(n) || !fs.lstatSync(path.join(scratch, n)).isDirectory()) continue;
+      fs.renameSync(path.join(scratch, n), path.join(gone, `${n}-${Date.now().toString(36)}`));
+    }
+    fs.rmSync(gone, { recursive: true, force: true });
+  } catch { /* left for the next time */ }
+}
+
 const refusedRun = (why) => ({ code: 2, output: `Starbase did not run this: ${why}.\n`, timedOut: false, refused: why });
 
 /** npm, npx and node are the ones beside the node Starbase runs on; anything else is named by its whole path. */
@@ -416,7 +437,7 @@ if (stat) {
  *   queue     the BuildQueue over every job; null: it runs at once
  *   env       more variables, set inside the lock only; those the run is given are not changed by it
  *   exec      (file, args, { cwd, env, timeout }) -> { code, output, timedOut }; the tests hand in one
- *   cleanNext move <cwd>/.next away first (runBuild)
+ *   cleanNext move <cwd>/.next away first, and remove those moved before (runBuild)
  */
 export async function runLocked({ cwd, argv, places, profile, queue = null, exec = runCapped, env = {}, timeout = RUN_TIMEOUT, execPath = process.execPath, platform = process.platform, cleanNext = false }) {
   const go = async () => {
@@ -434,6 +455,7 @@ export async function runLocked({ cwd, argv, places, profile, queue = null, exec
       const more = Object.entries(env ?? {}).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === 'string' && !v.includes('\0') && !Object.hasOwn(fixed, k)).map(([k, v]) => `${k}=${v}`);
       const locked = (list, limit) => exec(SANDBOX_EXEC, ['-p', lock, ...list], { cwd: at, env: fixed, timeout: limit });
       if (cleanNext) {
+        removeOldNext(temp);
         const moved = await locked([execPath, '-e', MOVE, path.join(at, '.next'), scratchOf(temp)], 60_000);
         if (moved.code !== 0) return refusedRun(`the last build's .next could not be moved away${/^[\w .]+$/.test(moved.output.trim()) ? ` (${moved.output.trim()})` : ''}`);
       }
