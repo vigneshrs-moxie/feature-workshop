@@ -79,7 +79,7 @@ import { GIT_SETTING_CHANGE, goAheadCovers, ORG_REMOTES, PR_STAGES, setApiPort, 
 import { jobRepo, slugWorktreeOf, verifiedJobContext } from '../lib/auto-context.js';
 import { guessedWorktree, guessWords, jobTerminals, ownBranch, ownCodeDir, ownLane, ownWorktree } from '../lib/locate.js';
 import { autoGitFacts, gitIsAncestor, gitRemoteDefault, gitWorktrees } from '../lib/auto-git.js';
-import { readStack } from '../lib/stack.js';
+import { readStack, sectionOwnership } from '../lib/stack.js';
 import { fillPattern, stackNames, stackRules, tryItRules } from '../lib/profile.js';
 import { FlowWatch, gatherRepo } from '../lib/flow.js';
 import { noticeBody, Notifier, validateNotifyPatch } from '../lib/notify.js';
@@ -1996,11 +1996,12 @@ export async function createRunner(config) {
   // On, for each open job: with no level yet and the Foreman's first suggestion in, pick the level
   // (or, when the rules say to ask you, say why once in the conversation and leave the level card);
   // with a level, check the branch's real diff after each change and raise the level when a rule or
-  // the L0 limits say so. Never lowers a level. Each automatic change is an 'auto-level' audit line
+  // the L0 limits say so. Never lowers a level. The diff is the branch's own, from where
+  // it left the org's main (levelBaseOf). Each automatic change is an 'auto-level' audit line
   // (shown in the conversation and the Decisions tab). One pass at a time, like checkWaiting.
   let levelling = null;
   let levelAgain = false;
-  const levelDiffSeen = new Map(); // job folder → the worktree, base and head last checked
+  const levelDiffSeen = new Map(); // job folder → the worktree, base (the one used) and head last checked
   function checkLevels() {
     if (levelling) { levelAgain = true; return levelling; }
     levelling = checkLevelsNow().catch(() => {}).finally(() => {
@@ -2016,8 +2017,41 @@ export async function createRunner(config) {
     invalidate();
     auto.pass(); // the level changed: Auto's pass looks again (an Auto job stays in Auto at every level)
   }
+  // Where a job's branch left the org's main (the org remote's own ref, never a branch or tag of that name), for the diff
+  // its level is judged on: a branch that starts at a newer main than the base its job recorded would else be judged on
+  // main's commits too, and a job can't hide its own by recording a late base. The recorded base is used when git has no such
+  // ref or can't say, and for a stack's section, which is judged from its parent's branch. Few git calls: where a worktree's
+  // refs are is asked once, the org's main once a pass for each repository (`mains`), and the merge base only when the
+  // branch or that main has moved.
+  const levelRefsDirs = new Map(); // worktree → where git keeps its refs (shared by a repository's worktrees)
+  const levelBases = new Map(); // job folder → { from, sha }: the last merge base asked for, and from which worktree, head and main
+  async function levelBaseOf(f, head, recorded, mains) {
+    const refsDir = levelRefsDirs.get(f.worktree) ?? await git.commonDirOf(f.worktree);
+    if (!refsDir) return recorded;
+    levelRefsDirs.set(f.worktree, refsDir);
+    if (!mains.has(refsDir)) mains.set(refsDir, await orgMainOf(f.worktree, refsDir));
+    const main = mains.get(refsDir);
+    if (!main) return recorded;
+    const from = `${f.worktree}\n${head}\n${main}`;
+    const known = levelBases.get(f.dir);
+    if (known?.from === from) return known.sha;
+    const sha = (await sectionOwnership(f.dir)) ? null : await git.mergeBase(f.worktree, head, main);
+    if (sha) levelBases.set(f.dir, { from, sha });
+    return sha ?? recorded;
+  }
+  /** The commit the org remote's main names in a worktree's repository: the profile's org remote, else a usual name for one; null when there is none. */
+  async function orgMainOf(worktree, refsDir) {
+    const hit = local.registry ? await local.registry.profileFor(path.dirname(refsDir)).catch(() => null) : null;
+    const org = stackRules(hit?.ok ? hit.profile : null).org;
+    for (const remote of org ? [org] : ORG_REMOTES) {
+      const sha = await git.headOf(worktree, `refs/remotes/${remote}/main`);
+      if (sha) return sha;
+    }
+    return null;
+  }
   async function checkLevelsNow() {
     if (!(await state.getSettings()).workflow.autoLevel) return;
+    const mains = new Map(); // where a repository's refs are → its org main's commit, read once a pass
     for (const f of await featuresShared()) {
       if (closedOff(f)) continue;
       if (f.level === null || f.level === undefined) {
@@ -2029,12 +2063,14 @@ export async function createRunner(config) {
         if (!said) await state.audit({ action: 'auto-level-ask', featureDir: f.dir, slug: f.slug, foreman: f.suggestedLevel, rules: c.rules, reason: c.ask });
         continue;
       }
-      const base = f.baseSha ?? f.baseBranch;
+      const recorded = f.baseSha ?? f.baseBranch;
       // Not a worktree found only through a guessed branch (lib/locate.js): it may be another job's.
-      if (!f.worktree || !base || guessedWorktree(f)) continue;
+      if (!f.worktree || !recorded || guessedWorktree(f)) continue;
       const head = await git.headOf(f.worktree, 'HEAD');
+      if (!head) continue;
+      const base = await levelBaseOf(f, head, recorded, mains);
       const key = `${f.worktree}\n${base}\n${head}`;
-      if (!head || levelDiffSeen.get(f.dir) === key) continue;
+      if (levelDiffSeen.get(f.dir) === key) continue;
       levelDiffSeen.set(f.dir, key);
       // You changed an automatic level yourself (the options editor or a gate card's level chip): your choice stands; no more
       // automatic raises here. The one rule Auto's pass uses too (lib/auto-level.js ownLevelStands), on all of the job's lines.

@@ -64,6 +64,13 @@ export async function headOf(dir, ref) {
   try { return (await git(dir, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])).trim() || null; } catch { return null; }
 }
 
+// The newest commit that a and b both have (full sha): where a branch left main, say. null when git can't
+// say (no such ref, nothing shared, an unexpected name), so a caller keeps the base it already had.
+export async function mergeBase(dir, a, b) {
+  if (!REF.test(a) || !REF.test(b)) return null;
+  try { return (await git(dir, ['merge-base', a, b])).trim() || null; } catch { return null; }
+}
+
 // Where git keeps a repository's refs (a worktree shares its main checkout's), or null.
 export async function commonDirOf(dir) {
   try {

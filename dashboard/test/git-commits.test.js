@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { commitsWithFiles } from '../lib/git.js';
+import { commitsWithFiles, mergeBase } from '../lib/git.js';
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 const sh = (cwd, ...args) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, stdio: ['ignore', 'pipe', 'ignore'], env: ENV }).toString();
@@ -101,4 +101,27 @@ test('Task 23 fix round 2: refStamp changes when the branch moves, and is null w
   // No reflog, loose ref or packed-refs for it (as with git's reftable format): no stamp, so nothing is ever kept on it.
   assert.equal(await refStamp(common, 'feature/no-such-branch'), null);
   assert.equal(await refStamp(path.join(root, 'nowhere'), 'feature/x'), null);
+});
+
+test('mergeBase: the commit two branches last shared, or null when git can’t say', async () => {
+  const dir = path.join(root, 'shared');
+  await fs.mkdir(dir);
+  const commit = async (file) => { await fs.writeFile(path.join(dir, file), 'x\n'); sh(dir, 'add', '.'); sh(dir, 'commit', '-q', '-m', file); return sh(dir, 'rev-parse', 'HEAD').trim(); };
+  sh(dir, 'init', '-q', '-b', 'main');
+  const old = await commit('a');
+  const left = await commit('b');
+  sh(dir, 'switch', '-q', '-c', 'feature/y');
+  await commit('c');
+  sh(dir, 'switch', '-q', 'main');
+  const moved = await commit('d');
+  sh(dir, 'update-ref', 'refs/remotes/moxie/main', moved);
+  sh(dir, 'switch', '-q', 'feature/y');
+  assert.equal(await mergeBase(dir, 'HEAD', 'refs/remotes/moxie/main'), left);
+  assert.equal(await mergeBase(dir, old, 'HEAD'), old);
+  sh(dir, 'switch', '-q', '--orphan', 'alone');
+  await commit('e');
+  assert.equal(await mergeBase(dir, 'HEAD', 'main'), null, 'nothing shared');
+  assert.equal(await mergeBase(dir, 'HEAD', 'refs/remotes/nowhere/main'), null, 'no such ref');
+  assert.equal(await mergeBase(dir, '--all', 'main'), null, 'never an option');
+  assert.equal(await mergeBase(path.join(root, 'no-such-folder'), 'HEAD', 'main'), null);
 });
