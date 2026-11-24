@@ -23,6 +23,8 @@ import { guessedWorktree, guessWords } from './locate.js';
 import { PRODUCT } from './brand.js';
 import { autoDbEnvParts, dbHint, leftover, readSettings } from './db-settings.js';
 import { openDoor, sandboxProfile, sandboxed, sandboxWorks } from './db-door.js';
+import { recordingEnv } from './build-lock.js';
+import { inside, realOf } from './auto-lock.js';
 
 const OUTPUT_MAX = 200_000; // characters kept per output box
 const PRESETS = [
@@ -269,6 +271,40 @@ function capture(file, args, { env, cwd, exactEnv = null, timeoutMs = 0 } = {}) 
   });
 }
 
+/** A plain file's text, opened without waiting: a pipe a job left in its place is an error, not a wait. */
+async function plainRead(file) {
+  const fh = await fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  try {
+    if (!(await fh.stat()).isFile()) throw new Error(`${path.basename(file)} isn’t a plain file.`);
+    return await fh.readFile('utf8');
+  } finally { await fh.close(); }
+}
+
+// macOS: no link anywhere in the path is followed (fcntl.h; not in node's own list).
+const O_NOFOLLOW_ANY = 0x20000000;
+/**
+ * Does something with a file in a locked job's worktree, whose own code may change it meanwhile: it is opened by its real
+ * path, really in the worktree, with no link followed, and only a plain file with one name counts. What is looked at is what
+ * was opened. With a text: writes it (nothing is emptied before the look). Without: gives its text, null when there is none.
+ */
+function insideWorktree(root, file, text = null) {
+  const refuse = () => { throw new Error(`${path.basename(file)} in this job’s worktree isn’t a plain file in a plain folder, so it wasn’t used.`); };
+  const dir = realOf(path.dirname(file));
+  if (!inside(dir, realOf(root)) || process.platform !== 'darwin') refuse();
+  const flags = (text === null ? fs.constants.O_RDONLY : fs.constants.O_RDWR | fs.constants.O_CREAT) | fs.constants.O_NONBLOCK | O_NOFOLLOW_ANY;
+  let fd = null;
+  try { fd = fs.openSync(path.join(dir, path.basename(file)), flags, 0o600); } catch (err) { return text === null && err?.code === 'ENOENT' ? null : refuse(); }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) refuse();
+    if (text === null) return fs.readFileSync(fd, 'utf8');
+    fs.fchmodSync(fd, 0o600);
+    fs.ftruncateSync(fd, 0);
+    fs.writeFileSync(fd, text);
+    return text;
+  } finally { fs.closeSync(fd); }
+}
+
 /** Migrations on disk in an app folder: names like 0134_something, in order. */
 async function diskMigrations(appDir) {
   try {
@@ -404,7 +440,7 @@ export class LocalRunner extends EventEmitter {
     const source = w.mainRoot ? path.join(w.mainRoot, rule.from) : null;
     const status = { file: rule.to, exists: exists(file), sourceExists: Boolean(source && exists(source)), ready: false, signInSkipped: null, portOk: null, notes: [] };
     if (!status.exists) return status;
-    const text = await fsp.readFile(file, 'utf8').catch(() => '');
+    const text = await plainRead(file).catch(() => '');
     const { values, notes } = envChanges(text, port, rule);
     const skip = rule.signInSkip ? envValue(text, rule.signInSkip) : null;
     status.notes = notes;
@@ -414,8 +450,12 @@ export class LocalRunner extends EventEmitter {
     return status;
   }
 
-  /** Create or fix the job's settings files (the profile's files to copy). Never sends values to the page. */
-  async setupEnv(f) {
+  /**
+   * Create or fix the job's settings files (the profile's files to copy). Never sends values to the page.
+   * locked: a locked job's recording asks. Its worktree is hostile: each file is opened by its real path
+   * in the worktree, through no link, and only a plain file with one name is read or written.
+   */
+  async setupEnv(f, { locked = false } = {}) {
     const w = await this.where(f);
     if (!w.app) throw new Error(w.reason ?? 'No app folder (a package.json with a "dev" script) in this job’s worktree.');
     if (this.demo) return { changed: [], notes: ['Demo mode: nothing was written.'] };
@@ -427,26 +467,49 @@ export class LocalRunner extends EventEmitter {
       if (!ignored.ok) throw new Error(`${path.basename(rule.to)} isn’t ignored by git in this worktree, so it could be committed by mistake. Not writing it.`);
     }
     let copied = false;
+    const put = []; // the files that were not there
     const changed = [];
     const notes = [];
     for (const rule of w.files) {
       const file = path.join(w.root, rule.to);
       let text;
-      if (exists(file)) text = await fsp.readFile(file, 'utf8');
+      const here = locked ? insideWorktree(w.root, file) : exists(file) ? await fsp.readFile(file, 'utf8') : null;
+      if (here !== null) text = here;
       else {
         const source = w.mainRoot && path.join(w.mainRoot, rule.from);
         if (!source || !exists(source)) throw new Error(`Your main folder has no ${path.basename(rule.from)} to copy (looked in ${source ?? 'the main checkout'}).`);
         text = await fsp.readFile(source, 'utf8');
         copied = true;
+        put.push(file);
       }
       const got = envChanges(text, port, rule);
-      await fsp.mkdir(path.dirname(file), { recursive: true });
-      await fsp.writeFile(file, setEnvKeys(text, got.values), { mode: 0o600 });
+      if (locked) insideWorktree(w.root, file, setEnvKeys(text, got.values));
+      else {
+        await fsp.mkdir(path.dirname(file), { recursive: true });
+        await fsp.writeFile(file, setEnvKeys(text, got.values), { mode: 0o600 });
+      }
       changed.push(...Object.keys(got.values));
       notes.push(...got.notes);
     }
     this.#changed(f.slug);
-    return { copied, changed, notes, port };
+    return { copied, changed, notes, port, ...(locked ? { put } : {}) };
+  }
+
+  /**
+   * Takes back the settings files a locked job's recording put in its worktree (setupEnv's put). The worktree is hostile, so
+   * each is removed by a program that may write nothing but that one path, judged where it lands: a folder on the way
+   * swapped for a link leads to nothing. true when none is left.
+   */
+  async takeBackEnv(f, put) {
+    let gone = true;
+    for (const file of put) {
+      const at = path.join(realOf(f.worktree), path.relative(f.worktree, file));
+      const run = sandboxed('/bin/rm', ['-f', at], `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write-unlink (literal ${JSON.stringify(at)}))`);
+      await sh(run.file, run.args, { env: {}, timeout: 10_000 });
+      if (fs.lstatSync(at, { throwIfNoEntry: false })) gone = false;
+    }
+    if (put.length) this.#changed(f.slug);
+    return gone;
   }
 
   // ----- dev server -----
@@ -461,7 +524,9 @@ export class LocalRunner extends EventEmitter {
    * sandbox all the same, with the profile for port 5432, and nothing else is different (no door,
    * its environment as ever, db: null). The same gate (AutoDbError 'no-database' where this computer
    * has no sandbox) and the same two refusals, in their own words. His own Try it app (neither)
-   * starts as ever: no sandbox, no door.
+   * starts as ever: no sandbox, no door. files: a locked job's places (with databaseUrl or fenced only;
+   * runner/evidence.js): its app's sandbox has the file rules too (lib/db-door.js), and its environment
+   * no tokens and folders of its own (lib/build-lock.js recordingEnv).
    */
   startServer(f, opts = {}) {
     // One start at a time per job: a second start (his Try it while the recorder starts the app) waits
@@ -473,7 +538,7 @@ export class LocalRunner extends EventEmitter {
     return mine;
   }
 
-  async #startServer(f, { databaseUrl = null, fenced = false } = {}) {
+  async #startServer(f, { databaseUrl = null, fenced = false, files = null } = {}) {
     const w = await this.where(f);
     if (!w.app) throw new Error(w.reason ?? 'No app folder (a package.json with a "dev" script) in this job’s worktree.');
     const slot = this.#slot(f.slug);
@@ -483,9 +548,12 @@ export class LocalRunner extends EventEmitter {
       if (!databaseUrl && slot.server.db === 'auto') throw new Error(AUTO_RECORDING_APP);
       // The same two for a fenced app with no database: never his running (unfenced) app, and never his to take over.
       if (fenced && !slot.server.profile) throw new Error(AUTO_TRY_IT_RUNNING_NO_DB);
+      // A locked job's recording never uses an app that was started without its file rules.
+      if (files && !slot.server.locked) throw new Error(databaseUrl ? AUTO_TRY_IT_RUNNING : AUTO_TRY_IT_RUNNING_NO_DB);
       if (!databaseUrl && !fenced && slot.server.profile) throw new Error(AUTO_RECORDING_NO_DB);
       return this.#serverView(slot.server);
     }
+    if (files && !databaseUrl && !fenced) throw new Error('Only an Auto recording’s app has file rules.');
     let autoEnv = null;
     if (databaseUrl && !this.demo) {
       const db = await this.#database(w);
@@ -503,17 +571,17 @@ export class LocalRunner extends EventEmitter {
     // The profile's command, or the app's dev script (only on this computer for a Next.js app: with
     // the sign-in skip on, the app must not be reachable from the network).
     const command = devCommand(w.tryIt, w.app.scripts.dev, port);
-    const base = childEnv({ PORT: String(port), HOSTNAME: '127.0.0.1', HOST: '127.0.0.1' });
+    const base = this.#ownEnv({ PORT: String(port), HOSTNAME: '127.0.0.1', HOST: '127.0.0.1' }, files);
     // On Auto's database: refused (nothing starts) where this computer has no sandbox or a settings file can't be read.
-    let fence = autoEnv ? await this.#autoFence(autoEnv, await this.#autoGate(w, (m) => new Error(m)), base) : null;
+    let fence = autoEnv ? await this.#autoFence(autoEnv, await this.#autoGate(w, (m) => new Error(m)), base, { files }) : null;
     // An Auto recording's app that names no database: the same gate, then the sandbox alone, with port 5432
     // (where a database named in its own code would be). No door, and its environment as ever.
     if (fenced && !autoEnv && !this.demo) {
       await this.#autoGate(w, (m) => new AutoDbError('no-database', m));
-      fence = { profile: sandboxProfile({ port: 5432 }), env: base, close: () => {} };
+      fence = { profile: sandboxProfile({ port: 5432, files }), env: base, close: () => {} };
     }
     // door, hint: the fence's, kept for the recording's note (autoRefusal). profile: the fence's, kept for the recording's browser run (autoProfile).
-    const server = { status: 'starting', port, url: fillPattern(w.tryIt.url, { port }), command, startedAt: new Date().toISOString(), output: '', child: null, exitCode: null, db: databaseUrl ? 'auto' : null, door: fence?.door ?? null, hint: fence?.hint ?? null, profile: fence?.profile ?? null };
+    const server = { status: 'starting', port, url: fillPattern(w.tryIt.url, { port }), command, startedAt: new Date().toISOString(), output: '', child: null, exitCode: null, db: databaseUrl ? 'auto' : null, door: fence?.door ?? null, hint: fence?.hint ?? null, profile: fence?.profile ?? null, locked: Boolean(files) };
     slot.server = server;
     if (this.demo) {
       server.output = `$ ${command}\nDemo mode: nothing real runs.\n`;
@@ -748,19 +816,24 @@ export class LocalRunner extends EventEmitter {
     return settings;
   }
 
+  /** What Auto's own child of a job starts with: Starbase's environment and `extra`; a locked job's (files) without its tokens (lib/build-lock.js recordingEnv). */
+  #ownEnv(extra, files) {
+    return files && !this.demo ? { ...recordingEnv(childEnv(), files), ...extra } : childEnv(extra);
+  }
+
   /**
    * The fence around one app or one migrate loop of Auto's (lib/db-door.js). What keeps the child
    * off his database is these two, and no settings file:
    *   profile  the sandbox profile it is started with: his Postgres server is denied to it and to
-   *            everything it starts (migrate: everything outside this laptop too);
+   *            everything it starts (migrate: everything outside this laptop too; files: a locked job's file rules);
    *   door     Starbase's relay to his server, which passes on only a session that names Auto's copy.
    * env is the child's environment, its database settings naming the door (lib/db-settings.js
    * autoDbEnvParts: function only). hint: a setting that holds his database's name and that Starbase
    * couldn't point at the door ({ file, key }, leftover), or null; it stops nothing. The caller
    * closes the door with close().
    */
-  async #autoFence(db, settings, base, { migrate = false } = {}) {
-    const profile = sandboxProfile({ port: Number(db.env.PGPORT), migrate });
+  async #autoFence(db, settings, base, { migrate = false, files = null } = {}) {
+    const profile = sandboxProfile({ port: Number(db.env.PGPORT), migrate, files });
     const door = await openDoor({ target: hisServer(db), database: db.auto });
     this.#doors.add(door);
     const close = () => { this.#doors.delete(door); return door.close(); };
@@ -1015,9 +1088,10 @@ export class LocalRunner extends EventEmitter {
    * only as a copy's source: Auto never changes them, never connects to them, and never stops a Try
    * it app. The one exception: with no saved original, Auto saves one, and only while nothing is
    * connected to his database and no Try it app runs (createdb never overwrites a database).
+   * files: a locked job's places: its migrate scripts get the file rules (startServer's files).
    * One switch at a time: it waits up to waitMs for another to end. Throws AutoDbError.
    */
-  async autoDatabase(f, { waitMs = AUTO_DB_WAIT_MS, env: ownEnv = process.env } = {}) {
+  async autoDatabase(f, { waitMs = AUTO_DB_WAIT_MS, env: ownEnv = process.env, files = null } = {}) {
     if (this.demo) throw new Error('Demo mode: nothing real runs.');
     const until = Date.now() + waitMs;
     while (this.dbBusy) {
@@ -1091,7 +1165,7 @@ export class LocalRunner extends EventEmitter {
         // The migrate scripts are fenced off from his database (#autoFence): each runs inside the sandbox
         // (his server and everything outside this laptop denied), with the server's own settings (db.env)
         // and its database settings naming one door for the loop, closed however the loop ends.
-        const fence = await this.#autoFence(db, settings, childEnv(db.env), { migrate: true });
+        const fence = await this.#autoFence(db, settings, this.#ownEnv(db.env, files), { migrate: true, files });
         try {
           for (const name of toAdd) {
             const refusedBefore = fence.door.refused.at(-1);

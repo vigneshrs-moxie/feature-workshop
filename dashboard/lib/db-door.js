@@ -8,7 +8,8 @@
 //     message names exactly Auto's copy, <name>__auto. Everything else is refused before a byte
 //     reaches his server.
 //
-//   sandboxProfile({ port, migrate })     the profile's text: fixed lines and his server's port
+//   sandboxProfile({ port, migrate, files })   the profile's text: fixed lines and his server's port, and for a
+//                                         locked job's recording the file rules (build-lock.js recordingRules)
 //   sandboxed(file, args, profile)        { file, args } that start file under that profile
 //   sandboxWorks()                        whether this computer can fence a child off (a self-test)
 //   openDoor({ target, database })        { port, refused, close() }
@@ -18,6 +19,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+
+import { recordingRules } from './build-lock.js';
 
 const wholePort = (p) => typeof p === 'number' && Number.isInteger(p) && p >= 1 && p <= 65535;
 
@@ -30,13 +33,17 @@ const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
  * nothing outside this computer). port: his server's port, a whole number from 1 to 65535; anything
  * else throws, so nothing but that number and the fixed lines is ever in the text. The two file
  * lines keep a .s.PGSQL. socket under its name: no rename, removal or hard link from inside.
+ * files: a locked job's places (build-lock.js recordingRules; it throws when one isn't what it must
+ * be). Its rules come between today's lines, the ones for his server last, so nothing it opens opens his
+ * server again. Without it the text is exactly today's.
  */
-export function sandboxProfile({ port, migrate = false } = {}) {
+export function sandboxProfile({ port, migrate = false, files = null } = {}) {
   if (!wholePort(port)) throw new TypeError('The sandbox profile takes a port: a whole number from 1 to 65535.');
   return [
     '(version 1)',
     '(allow default)',
     ...(migrate ? ['(deny network-outbound (remote ip "*:*"))', '(allow network-outbound (remote ip "localhost:*"))'] : []),
+    ...(files ? recordingRules(files) : []),
     '(deny network-outbound (remote unix-socket (regex #"\\.s\\.PGSQL\\.")))',
     '(deny file-write* (regex #"\\.s\\.PGSQL\\."))',
     '(deny file-link (regex #"\\.s\\.PGSQL\\."))',

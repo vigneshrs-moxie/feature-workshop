@@ -31,6 +31,7 @@
 //     above it; `pin` adds that to a folder whose denials are globs that start higher up.
 //   - A folder that has to be made inside .git (refs/heads/feature): refused by the same rule, so lockFor makes it.
 //   - The worktree's .claude and .mcp.json (hooks, servers); skills and agents.
+//   - The job's evidence folder, but its specs: Starbase removes, makes and copies there, through a link put in its way.
 //   - Shared caches (code left in ~/.npm/_npx or ~/.cache/prisma is run later, outside the lock): not writable. The job's own
 //     are named to its locked commands only (insidePrefix), never in the session's environment: a server or a hook Claude
 //     Code starts outside the lock would run what locked code left there.
@@ -38,7 +39,12 @@
 //     own, of which it may write only the part Claude Code uses for locked commands, and its caches.
 //   - Links: a link is judged where it lands; hard links are refused. Letter case and letters that look the same to the
 //     disk: the sandbox compares as the disk does. /private: a path that is written one way and is another is given twice.
+//   - The worktree's own settings files (.env, .env.local: Starbase puts one there for a recording): not read, nor moved to a
+//     name that is, nor made. A tracked .env.example, .sample or .test is.
 //   - A path that isn't there yet: denied as a name, or by a glob.
+// What stays open, accepted: a locked command can read the arguments and environment of the person's other processes (sysctl
+// kern.procargs2, what `ps eww` reads): neither Claude Code's profile nor an option of it stops that. So nothing Starbase
+// starts for a job should hold a token in its environment. (build-lock.js closes it: its profiles are Starbase's own.)
 
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -53,19 +59,19 @@ import { execGitSync } from './git.js';
 
 const fail = (why) => { throw new Error(`The locked workspace can't be made: ${why}.`); };
 const fold = (x) => (process.platform === 'darwin' ? String(x).toLowerCase() : String(x));
-const inside = (p, dir) => { const rel = path.relative(fold(dir), fold(p)); return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
+export const inside = (p, dir) => { const rel = path.relative(fold(dir), fold(p)); return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
 const unique = (list) => [...new Set(list)];
 
 // ---------- paths ----------
 
 /** An absolute path the sandbox's rules can be written for: no glob signs, no control characters. Its trailing slash is dropped. */
-function usable(p, what) {
+export function usable(p, what) {
   // eslint-disable-next-line no-control-regex
   if (typeof p !== 'string' || !path.isAbsolute(p) || p.length > 1024 || /[\u0000-\u001f\u007f*?[\]]/.test(p) || p.split('/').includes('..')) fail(`${what} is not a path it can be written for`);
   return path.resolve(p);
 }
 /** Where a path really is: the real path of its deepest folder that exists, with the rest added. */
-function realOf(p) {
+export function realOf(p) {
   const rest = [];
   for (let cur = p; ; cur = path.dirname(cur)) {
     try { return path.join(fs.realpathSync.native(cur), ...rest); } catch (err) {
@@ -75,9 +81,9 @@ function realOf(p) {
   }
 }
 /** A path as written and as it really is. */
-const both = (p) => unique([p, realOf(p)]);
+export const both = (p) => unique([p, realOf(p)]);
 /** A folder that is there and is no link: its path. */
-function folder(p, what) {
+export function folder(p, what) {
   const at = usable(p, what);
   let stat = null;
   try { stat = fs.lstatSync(at); } catch { fail(`${what} is not there`); }
@@ -132,6 +138,28 @@ export function allBut(start, names) {
 }
 /** Keeps a folder (and every folder above it) from being moved or removed: a denied name in it that nothing uses. */
 const pin = (dir) => `${dir}/[~]*`;
+
+/**
+ * The settings files with no secret in them that the repository tracks, by what follows `.env.`: of example, sample and test,
+ * those in the commit its own checkout is at (never the job's index or branch, which the job writes).
+ */
+export function trackedSamples(gitCommonDir) {
+  let list = '';
+  try { list = execGitSync([`--git-dir=${gitCommonDir}`, 'ls-tree', '-r', '-z', '--name-only', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, timeout: 30_000 }); } catch { return []; }
+  const names = new Set(list.split('\0').map((f) => path.posix.basename(f)));
+  return ['example', 'sample', 'test'].filter((n) => names.has(`.env.${n}`));
+}
+/**
+ * Globs for every .env and .env.<name> under a folder but .env.<kept>: told apart by their first two letters, to be short
+ * (a name that starts like a kept one, with no dot in it, stays open).
+ */
+function settingsFiles(dir, kept) {
+  const at = `${dir}/**/.env`;
+  if (!kept.length) return [at, `${at}.*`];
+  const not = (letters) => `${notOneOf(letters).slice(0, -1)}${BEYOND_ASCII.slice(1)}`;
+  const firsts = unique(kept.map((n) => n[0]));
+  return [at, `${at}.*.*`, `${at}.${not(firsts)}*`, ...firsts.map((f) => `${at}.${f}${not(unique(kept.filter((n) => n[0] === f).map((n) => n[1])))}*`)];
+}
 
 // ---------- git's pointers ----------
 
@@ -238,7 +266,7 @@ function ownFolder(p, what) {
 /** The part of the temp folder locked commands use: Claude Code names it so, and only when its path is at most 44 bytes. */
 const lockedPart = (temp) => path.join(temp, `claude-${process.getuid?.() ?? 0}`);
 /** The job's scratch folder: its own package caches. macOS clears it with the other temp files; npm fills it again. */
-const scratchOf = (temp) => path.join(temp, 'scratch');
+export const scratchOf = (temp) => path.join(temp, 'scratch');
 /**
  * Makes the job's temp folder and gives its path, always the same one for a job: short (Claude Code goes back to its shared
  * one for a longer path), this person's alone, no link. Locked code writes only the part of it Claude Code gives locked
@@ -280,13 +308,13 @@ export const LOCK_DOMAINS = Object.freeze(['registry.npmjs.org', '*.npmjs.org', 
 
 // Closed for reading beside the home folder: other people's, other disks, temp files (the shared ones, and each person's own
 // temp and cache folders, which are in /private/var/folders), this computer's databases.
-const CLOSED = ['/Users', '/Volumes', '/private/tmp', '/private/var/folders', '/private/var/tmp', '/opt/homebrew/var', '/usr/local/var', '/Library/PostgreSQL'];
+export const CLOSED = ['/Users', '/Volumes', '/private/tmp', '/private/var/folders', '/private/var/tmp', '/opt/homebrew/var', '/usr/local/var', '/Library/PostgreSQL'];
 // What of ~/.claude a command may read: the shell's own start (Claude Code reads it in each command), and the workflow.
 const CLAUDE_READ = ['shell-snapshots', 'skills', 'agents', 'plugins'];
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 
 /** The one temp file of the person's a locked command may read: /usr/bin/git only starts the real git, and keeps where that is in it. None: git says so each time, and works. */
-function whereGitIs() {
+export function whereGitIs() {
   try {
     const dir = execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim();
     return path.isAbsolute(dir) ? [realOf(usable(path.join(dir, 'xcrun_db'), 'a temp file'))] : [];
@@ -314,7 +342,7 @@ function gitSettings(house, git) {
 }
 
 /** The folders under home that hold node, npm and the other programs on the path: each bin, with the lib beside it. */
-function programFolders(house, { execPath, searchPath, closed }) {
+export function programFolders(house, { execPath, searchPath, closed }) {
   const out = [];
   for (const d of unique([path.dirname(execPath), path.dirname(realOf(execPath)), ...String(searchPath ?? '').split(':')])) {
     if (!path.isAbsolute(d) || !inside(d, house)) continue;
@@ -406,6 +434,13 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
     }
   }
 
+  // Starbase makes, removes and copies in <job>/evidence while it records: the job writes its specs there and nothing else.
+  const evidence = path.join(job, 'evidence');
+  fs.mkdirSync(evidence, { recursive: true, mode: 0o700 });
+  folder(evidence, 'the job\'s evidence folder');
+  fs.mkdirSync(path.join(evidence, 'specs'), { recursive: true, mode: 0o700 });
+  folder(path.join(evidence, 'specs'), 'the job\'s specs folder');
+
   const writable = [wt, job, record, ...inTemp];
   const allowWrite = unique([...writable, `${git}/objects`, `${git}/logs/refs/heads/${branch}`, `${git}/refs/heads/${branch}`, `${git}/refs/heads/${branch}.lock`, `${git}/packed-refs.lock`].flatMap(both));
 
@@ -414,6 +449,8 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
   for (const w of both(wt)) denyWrite.push(...['.git', '.claude', '.mcp.json'].map((n) => `${w}/${n}`));
   for (const d of unique([wt, job, ...inTemp].flatMap(both))) denyWrite.push(`${d}/**/.git`);
   for (const j of both(job)) denyWrite.push(`${j}/options.json`, `${j}/auto-log.md`);
+  // By the first letter, to be short: no name Starbase uses there (a commit, evidence.json, playwright.config.mjs) shares it with specs.
+  for (const j of both(job)) denyWrite.push(`${j}/evidence/${notOneOf(['s']).slice(0, -1)}${BEYOND_ASCII.slice(1)}*`); // the folder itself is pinned by it
   for (const r of both(record)) denyWrite.push(`${r}/commondir`);
   for (const g of both(git)) {
     denyWrite.push(`${g}/**/.git`, `${g}/objects/pack`, `${g}/objects/info`);
@@ -442,7 +479,7 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
     ...CLAUDE_READ.map((n) => `${claude}/${n}`), ...skills, `${claude}/projects/${wt.replace(/[^A-Za-z0-9]/g, '-')}`,
     ...landingsOf(skills, house, secret), ...whereGitIs(),
   ]);
-  const denyRead = unique([...both(house), ...CLOSED, `${house}/.config/git/credentials`]);
+  const denyRead = unique([...both(house), ...CLOSED, `${house}/.config/git/credentials`, ...both(wt).flatMap((w) => settingsFiles(w, trackedSamples(git)))]);
   const held = [wt, job, git, tmp].flatMap(both);
   const jobs = otherJobs.map((j) => usable(j, 'another job\'s folder')).filter((j) => !sameReal(j, job));
   if (jobs.flatMap(both).some((j) => held.some((h) => inside(h, j)))) fail('another job\'s folder holds this one\'s');
