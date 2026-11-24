@@ -27,7 +27,7 @@ const budgets = (u) => u.asks.map((t) => t.budgetUsd ?? APPROVER_BUDGET_USD);
 const close = (a, b) => Math.abs(a - b) < 1e-9;
 
 /** A job with a plan gate at brief 1 and a clock: ask(task, n) is the Approver, job() may change what a read gives. */
-function gateUnit({ ask = () => go(), job = () => ({}), record = {}, decide = () => {}, carry = null, resume = null, mark = undefined } = {}) {
+function gateUnit({ ask = () => go(), job = () => ({}), record = {}, decide = () => {}, carry = null, resume = null, mark = undefined, recording = async () => ({ state: 'off' }) } = {}) {
   const s = { rec: { ...autoRecord(null, { on: true, now: ON_AT }), ...record }, t: START, asks: [], sent: [], lines: [], notes: [], audit: [], over: {} };
   const view = () => ({
     dir: DIR, slug: 'recover', title: 'Recover', auto: { ...s.rec }, level: 1, suggestedLevel: null, stage: 'plan', stageState: 'waiting_for_you', ticketKey: null, needsYou: false,
@@ -40,6 +40,7 @@ function gateUnit({ ask = () => go(), job = () => ({}), record = {}, decide = ()
     decide: { gate: async (kind, body, opts) => { s.sent.push(body); return decide(s.sent.length, opts); }, permission: async () => {}, ...(carry ? { carryOn: async (j, text) => { s.tried = (s.tried ?? 0) + 1; carry(s, j); s.carried.push(text); s.audit.push({ action: 'send', by: 'auto', kind: CARRY_ON_KIND, text, at: new Date(s.t).toISOString() }); } } : {}), ...(resume ? { resume: async (j) => { s.tried = (s.tried ?? 0) + 1; resume(s, j); s.resumed.push(j.cutOffId); } } : {}) },
     ...(mark !== undefined ? { mark: async (j) => (typeof mark === 'function' ? mark(s, j) : s.at) } : {}),
     askApprover: async (task) => { s.asks.push(task); return ask(task, s.asks.length, s); },
+    recording,
     state: { audit: async (l) => { s.lines.push(l); }, auditFor: async () => [...s.audit] },
     notify: (n) => s.notes.push(n),
     now: () => new Date(s.t),
@@ -338,22 +339,19 @@ test('a step: he writes while the ask after the wait thinks, about a kept first 
   assert.deepEqual([u.asks.length, u.sent.length, u.rec.stopped?.reason], [4, 0, YOURS]);
 });
 
-test('a job that waits to ask again does not take the test place', async () => {
-  const recs = { a: { ...autoRecord(null, { on: true, now: ON_AT }), failures: 2, retryAt: new Date(START + APPROVER_RETRY_WAIT_MS).toISOString() }, b: { ...autoRecord(null, { on: true, now: ON_AT }) } };
-  let t = START;
-  const asks = [];
-  const view = (k) => ({ dir: `/jobs/${k}`, slug: k, title: k, auto: { ...recs[k] }, level: 1, suggestedLevel: null, stage: 'implement', stageState: 'waiting_for_you', statusCard: false, prOpen: false, gate: { briefNumber: 1, stale: false, questions: [], decided: [], headline: 'P', nextStage: 'test' }, answered: [], artifacts: [], running: false, locked: false, restarting: false, paused: false, worktrees: [], specDirs: [] });
-  const auto = createAuto({
-    read: async (dir) => Object.keys(recs).filter((k) => !dir || dir === `/jobs/${k}`).map(view),
-    update: async (dir, fn) => { const k = dir.slice(6); const next = fn({ ...recs[k] }); if (next) recs[k] = next; return { ...recs[k] }; },
-    decide: { gate: async () => {}, permission: async () => {} }, askApprover: async (task) => { asks.push(task.job.slug); return go(); },
-    state: { audit: async () => {}, auditFor: async () => [] }, now: () => new Date(t),
-  });
-  await auto.pass();
-  assert.deepEqual([asks, auto.testHolder(), auto.waitingToTest('/jobs/a')], [['b'], 'b', false], 'the other job takes it');
-  t += APPROVER_RETRY_WAIT_MS;
-  await auto.pass();
-  assert.deepEqual([asks, auto.waitingToTest('/jobs/a')], [['b'], true], 'then it waits its turn, like any job');
+test('a job that waits to ask again does not use up the wait for its recording, which then holds the go-ahead to PR #1', async () => {
+  const PR1 = { briefNumber: 1, stale: false, questions: [], decided: [], headline: 'Review done', nextStage: 'pr1' };
+  const made = [];
+  let state = 'running';
+  const u = gateUnit({ job: () => ({ stage: 'review', gate: PR1 }), record: { failures: 2, retryAt: new Date(START + APPROVER_RETRY_WAIT_MS).toISOString() }, recording: async () => { made.push(1); return { state, passed: 1, total: 1 }; } });
+  await u.pass();
+  assert.deepEqual([u.asks.length, made.length], [0, 0]);
+  u.t += APPROVER_RETRY_WAIT_MS;
+  await u.pass();
+  assert.deepEqual([u.asks.length, u.auto.waitsForRecording(DIR)], [0, true]);
+  state = 'done';
+  await u.pass();
+  assert.deepEqual([u.asks.length, u.sent.length, u.auto.waitsForRecording(DIR)], [1, 1, false]);
 });
 
 test('a step: a kept first answer is dropped when anybody wrote to the job during the wait, so the step is asked about afresh, once', async () => {

@@ -21,6 +21,8 @@
 //   state               audit() and auditFor()
 //   notify(n)           one notification { level, title, body, slug, key }
 //   stopping(slug, on)  Auto is about to write (on) or has finished writing (off) a stop and its notice: the job is not told "waiting" meanwhile
+//   recording(job)      how the job's recording stands: { state: 'off' | 'none' | 'queued' | 'running' | 'done' | 'failed',
+//                       passed, total, reason } (runner/evidence.js recordingState)
 //   now()               a Date, for tests
 //   wait(ms)            resolves after that long, for tests: a card's wait before the Approver's third ask, and between its tries after an error
 //
@@ -40,6 +42,10 @@
 // then Auto stops. Nothing of these goes to a job the person paused or stopped, or that is running, locked, closed, restarting,
 // set aside or past PR #1.
 //
+// No job waits to go into Test: only a recording takes turns (runner/evidence.js), and it never stops Auto. The go-ahead that
+// opens PR #1 waits while the job's recording is queued or running, at most RECORDING_WAIT_MS, and its note says how it went
+// (readyForPr1, lib/auto-log.js recordingLine).
+//
 // Everything Auto writes is an audit line { action: 'auto', what, stage, asked, chose, why, ... } and
 // nothing reaches the Foreman but through decide.gate, decide.carryOn and decide.resume, each by 'auto'.
 
@@ -48,7 +54,7 @@ import { APPROVER_FAILURE_LIMIT, AUTO_STOP_REASONS, HIDDEN_PROGRAM_REASON, OUTSI
 import { APPROVER_RETRY_BUDGET_USD, APPROVER_RETRY_WAIT_MS, approverBudget, approverCut, approverModelFor, approverModelName, approverPaths, approverRoots, callPreview, checkAnswer } from '../lib/approver.js';
 import { DECIDING_KINDS } from '../lib/gate.js';
 import { ownLevelStands } from '../lib/auto-level.js';
-import { PR1_ONLY_LINE, autoCost, prDecisions } from '../lib/auto-log.js';
+import { PR1_ONLY_LINE, autoCost, prDecisions, recordingLine } from '../lib/auto-log.js';
 import { OPUS } from '../lib/options.js';
 import { STAGE_IDS } from '../lib/stages.js';
 
@@ -118,13 +124,13 @@ function withoutCardFailures(prev) {
   const failures = Math.max(0, (prev.failures ?? 0) - c.count);
   return failures ? { ...prev, failures, retried: c.retried, cardFailures: null } : { ...prev, ...NOTHING_FAILED };
 }
-/** A stage after Test (review, the PRs): the job has left Test. An unknown stage is not. */
-const pastTest = (stage) => STAGE_IDS.indexOf(stage) > STAGE_IDS.indexOf('test');
+/** How long the go-ahead that opens PR #1 waits for the job's recording, once everything else it waits for is ready. */
+export const RECORDING_WAIT_MS = 30 * 60_000;
 
 /** A stage after PR #1: nothing of Auto's own accord goes there. An unknown stage is not. */
 const pastPr1 = (stage) => STAGE_IDS.indexOf(stage) > STAGE_IDS.indexOf('pr1');
 
-export function createAuto({ read, update, decide, askApprover, mark = async () => null, pendingCard = () => null, cardCtx = async () => null, raiseLevel = async () => {}, changed = () => {}, freed = () => {}, left = () => {}, state, notify = () => {}, stopping = () => {}, now = () => new Date(), wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref?.(); }) }) {
+export function createAuto({ read, update, decide, askApprover, mark = async () => null, pendingCard = () => null, cardCtx = async () => null, recording = async () => ({ state: 'off' }), raiseLevel = async () => {}, changed = () => {}, freed = () => {}, left = () => {}, state, notify = () => {}, stopping = () => {}, now = () => new Date(), wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref?.(); }) }) {
   let running = null;
   let again = false;
   // An answer the Approver gave that could not be sent "not now" is kept for that job and brief and sent
@@ -141,10 +147,11 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
   const wakes = new Map(); // id -> ends the wait of a card that has gone (retryWait)
   const cardRuns = new Map(); // the cards Auto is handling: id -> the reply's id
   const cancelled = new Map(); // a card Claude Code took back in the middle of its reply: id -> that reply
-  // The test place (Auto queue, Task 10): Auto jobs share one database copy in Test, so one at a time. The job that holds it,
-  // and the jobs whose go-ahead into Test waits for it this pass (none of them is waiting for the person: nobody is told).
-  let testPlace = null; // { dir, slug } | null
-  let waitingTest = new Set(); // dir
+  // Before PR #1 (readyForPr1): since when a job's go-ahead waits for its recording, the lines its note carries, and the jobs
+  // that waited for theirs on the last pass (none of them is waiting for the person: nobody is told).
+  const recordingFrom = new Map(); // dir -> { since, at }
+  const pr1Notes = new Map(); // dir -> { brief, notes }
+  let waitingRecording = new Set(); // dir
 
   /** One pass at a time; a request during one runs once after it. */
   function pass() {
@@ -161,12 +168,11 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
   async function run() {
     const waiting = [];
     const jobs = await read();
-    placeAtStart(jobs);
     const waitingNow = new Set();
     for (const job of jobs) {
       try { const gate = await triage(job, waitingNow); if (gate) waiting.push([job, gate]); } catch (err) { console.error(`auto (${job.slug}):`, err.message); }
     }
-    waitingTest = waitingNow;
+    waitingRecording = waitingNow;
     for (const [job, gate] of waiting) {
       try { await attend(job, gate); } catch (err) {
         console.error(`auto (${job.slug}):`, err.message);
@@ -177,28 +183,29 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
   }
 
   /**
-   * At the start of each pass: the place is let go when its job is no longer one of Auto's (off, finished, set aside, closed),
-   * is stopped, or has moved past Test (going back to an earlier stage for a fix keeps it). With no holder, the first working
-   * job read that is in Test takes it (after a restart, or a job he un-stopped in Test while another held the place), or whose
-   * go into Test has been sent while its stage still reads the step before (a restart just after Auto's go, or his own go).
+   * Whether the go-ahead that opens PR #1 may go: { ok: true, notes } (notes: what its note reports, one line each) or
+   * { wait }, what it waits for. Any other go-ahead: always, with nothing to report. Its recording is waited for while it is
+   * queued or running, at most RECORDING_WAIT_MS from when this is first asked with everything before it ready; once over,
+   * the next go-ahead to PR #1 does not wait again. A job that has been back through another step, or whose Auto was switched
+   * on again, begins anew. A recorder that can't say holds nothing.
    */
-  function placeAtStart(jobs) {
-    if (testPlace) {
-      const holder = jobs.find((j) => j.dir === testPlace.dir);
-      if (!holder || holder.auto?.on !== true || holder.auto.stopped || pastTest(holder.stage)) testPlace = null;
+  async function readyForPr1(job, gate) {
+    if (gate.nextStage !== 'pr1' && !pr1StepGate({ stage: job.stage, nextStage: gate.nextStage, prOpen: job.prOpen })) {
+      recordingFrom.delete(job.dir);
+      return { ok: true, notes: [] };
     }
-    if (!testPlace) {
-      const sentIntoTest = (j) => j.gate?.nextStage === 'test' && j.gate.briefNumber != null
-        && (j.auto.lastBrief === j.gate.briefNumber || (j.answered ?? []).includes(j.gate.briefNumber));
-      const inTest = jobs.find((j) => j.auto?.on === true && !j.auto.stopped && (j.stage === 'test' || sentIntoTest(j)));
-      if (inTest) testPlace = { dir: inTest.dir, slug: inTest.slug };
+    let made;
+    try { made = await recording(job); } catch { made = { state: 'none', reason: 'Starbase could not read how it went' }; }
+    if (made?.state === 'queued' || made?.state === 'running') {
+      const ms = now().getTime();
+      const from = recordingFrom.get(job.dir);
+      const at = from?.since === job.auto.since ? Math.min(from.at, ms) : ms; // never later than now: a clock set back adds no more than the wait
+      recordingFrom.set(job.dir, { since: job.auto.since, at });
+      if (ms - at < RECORDING_WAIT_MS) return { wait: 'recording' };
+      made = { state: 'none', reason: `it was not finished after ${RECORDING_WAIT_MS / 60_000} minutes` };
     }
-  }
-  /** A go-ahead into Test: the job takes the place when it is free or already its own (true); else it waits its turn (false). */
-  function takePlace(job, waitingNow) {
-    if (testPlace && testPlace.dir !== job.dir) { waitingNow.add(job.dir); return false; }
-    testPlace = { dir: job.dir, slug: job.slug };
-    return true;
+    const line = recordingLine(made);
+    return { ok: true, notes: line ? [line] : [] };
   }
 
   async function failedOnGate(job, err) {
@@ -334,7 +341,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     job.auto = withoutCardFailures(job.auto) ?? job.auto;
   }
 
-  /** Everything about one job that needs no Approver. Returns the gate to ask about, or null. waitingNow: this pass's waits for the test place. */
+  /** Everything about one job that needs no Approver. Returns the gate to ask about, or null. waitingNow: this pass's waits for a recording. */
   async function triage(job, waitingNow) {
     // The ten minutes of a step Auto can't act on count only passes that found it so one after another: any pass that
     // returns before the check below (a reply running, a lock, a pause, a stop, a restart) forgets the time.
@@ -397,12 +404,13 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
       }
     }
     // The Approver failed twice running here: it is asked once more at retryAt, and nobody before it. After the fixed stops and
-    // "you wrote while waiting" (they stop at once), before the test place (a job that waits to ask does not take it).
+    // "you wrote while waiting" (they stop at once), before what PR #1 waits for.
     if (retryWaits(job.auto)) return null;
-    // The go-ahead into Test waits while another Auto job holds the test place: its turn comes on a later pass. Taken here, in
-    // the first round, so two jobs in one pass can't both take it; after "you wrote while waiting", so a job he wrote to stops at
-    // once and never takes the place. No stuck time is counted (the gate is there) and nobody is told.
-    if (gate.nextStage === 'test' && !takePlace(job, waitingNow)) return null;
+    // The go-ahead that opens PR #1 waits for what must be ready first; a later pass looks again. After "you wrote while
+    // waiting", so a job he wrote to stops at once. No stuck time is counted (the gate is there) and nobody is told.
+    const ready = await readyForPr1(job, gate);
+    if (!ready.ok) { waitingNow.add(job.dir); return null; }
+    pr1Notes.set(job.dir, { brief: gate.briefNumber, notes: ready.notes });
     // The first brief suggests a stack (Auto queue, Task 12): the ticket is too big for Auto. After every fixed stop and "you
     // wrote while waiting", straight before the Approver is asked: set aside once, on brief 1 only, and never after he has acted
     // on a set-aside job (asOne).
@@ -799,15 +807,16 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
    * The reply for one go: labelled lines, each of the Approver's strings on one line, then `decisions` (the go-ahead for
    * PR #1's Decisions Auto made block, lib/auto-log.js prDecisions, each line already one line), the mark last.
    * prOnly: a go on a brief at the PR #1 step (pr1StepGate) says what it is for, before the block, so it never reaches the PR.
+   * notes: what Starbase reports with that go-ahead (readyForPr1), one line each, before the block.
    */
-  function noteFor(task, answer, { decisions = [], prOnly = false } = {}) {
+  function noteFor(task, answer, { notes = [], decisions = [], prOnly = false } = {}) {
     const lines = [`Why: ${oneLine(answer.why)}`];
     task.questions.forEach((q, i) => {
       const a = answer.answers.find((x) => x.id === String(q.id));
       if (a && oneLine(a.reason)) lines.push(`Reason for question ${i + 1}: ${oneLine(a.reason)}`);
     });
     if (prOnly) lines.push(PR1_ONLY_LINE);
-    lines.push(...decisions);
+    lines.push(...notes, ...decisions);
     lines.push(AUTO_MARK);
     return lines.join('\n');
   }
@@ -838,8 +847,9 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
       }
     }
     const prOnly = pr1StepGate({ stage: job.stage, nextStage: gate.nextStage, prOpen: job.prOpen });
+    const notes = pr1Notes.get(job.dir)?.brief === n ? pr1Notes.get(job.dir).notes : [];
     try {
-      await decide.gate('approve', { slug: job.slug, briefNumber: n, answers, verdicts, note: noteFor(task, answer, { decisions, prOnly }) }, { by: 'auto' });
+      await decide.gate('approve', { slug: job.slug, briefNumber: n, answers, verdicts, note: noteFor(task, answer, { notes, decisions, prOnly }) }, { by: 'auto' });
     } catch (err) {
       if (MOVED_ON.has(codeOf(err))) { held.delete(job.dir); await settleIfOff(job); return 'dropped'; }
       if (isNotNow(err)) {
@@ -1347,10 +1357,8 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     await paidOff(job, spent);
   }
 
-  /** Whether this job's go-ahead into Test waits for its turn (as of the last pass). */
-  function waitingToTest(dir) { return waitingTest.has(dir); }
-  /** The slug of the job that holds the test place, or null. */
-  function testHolder() { return testPlace?.slug ?? null; }
+  /** Whether this job's go-ahead to PR #1 waits for its recording (as of the last pass). */
+  function waitsForRecording(dir) { return waitingRecording.has(dir); }
 
-  return { pass, onPermission, cardGone, leftCard, handlingCard, waitingToTest, testHolder, stopWith: (job, hit) => stop(job, hit) };
+  return { pass, onPermission, cardGone, leftCard, handlingCard, waitsForRecording, stopWith: (job, hit) => stop(job, hit) };
 }

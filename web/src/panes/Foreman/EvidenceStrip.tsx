@@ -122,8 +122,12 @@ export function EvidenceNotes({ notes }: { notes: unknown }) {
   return <>{lines.map((n, i) => <p key={i} className="muted gate-evidence-note">{`Note: ${n}`}</p>)}</>;
 }
 
+/** An Auto job's recording behind another's: they take turns on Auto's copy of the database. */
+export const RECORDING_WAITS = 'Waiting for its turn to record: one job is recorded at a time.';
+
 /** The folded strip's one line: the counts, recording by line, or not recorded yet. */
-export function foldLine(view: Pick<EvidenceView, 'evidence' | 'recording' | 'progress'>): string {
+export function foldLine(view: Pick<EvidenceView, 'evidence' | 'recording' | 'waitsTurn' | 'progress'>): string {
+  if (view.recording && view.waitsTurn) return 'Evidence: waiting for its turn to record';
   if (view.recording) return view.progress && view.progress.line >= 1 ? `Evidence: recording, line ${view.progress.line} of ${view.progress.of}` : 'Evidence: recording';
   const ev = view.evidence;
   if (!ev) return 'Evidence: not recorded yet';
@@ -248,7 +252,7 @@ export function EvidenceStrip({ slug, tested = null, refresh = null, fold = fals
             <span aria-hidden="true">⚠ </span>From an earlier commit ({short(ev.commit)})
           </p>
         )}
-        {view.recording && <p className="muted gate-evidence-recording" role="status">Recording the evidence now: the app runs on its own port and each acceptance line is played in a browser. This takes a minute or two.</p>}
+        {view.recording && <p className="muted gate-evidence-recording" role="status">{view.waitsTurn ? RECORDING_WAITS : 'Recording the evidence now: the app runs on its own port and each acceptance line is played in a browser. This takes a minute or two.'}</p>}
         {!view.recording && view.problem && (
           <p className="perm-warn gate-evidence-problem" role="status">
             {view.problem.message}

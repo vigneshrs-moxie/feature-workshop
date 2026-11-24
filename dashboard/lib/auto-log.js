@@ -255,6 +255,24 @@ export function prDecisions(lines, { extra = null } = {}) {
   return out;
 }
 
+/** How the line about the job's recording begins, in the go-ahead for PR #1 (recordingLine). */
+export const RECORDING_LINE = 'Recording: ';
+// A reason in it at most this long.
+const RECORDING_WHY = 200;
+/**
+ * The line the go-ahead for PR #1 says about the job's recording (hands-off Auto, ruling 6: a recording that failed is
+ * reported, never a stop). recording: the runner's answer ({ state, passed, total, reason }, runner/evidence.js
+ * recordingState). 'off' or nothing known: null, no line. Always one line, its reason in plain words (never the mark, a
+ * mention, a backtick or a line break), since part of it can come from the job.
+ */
+export function recordingLine(recording) {
+  const r = recording ?? { state: 'off' };
+  if (r.state === 'off') return null;
+  if (r.state === 'done') return `${RECORDING_LINE}${r.passed} of ${r.total} lines recorded.`;
+  const why = prEscape(prText(text(r.reason).replace(/`/g, ''))).replace(/[.\s]+$/, '');
+  return `${RECORDING_LINE}not made (${why.length > RECORDING_WHY ? `${cutAt(why, RECORDING_WHY - 1)}…` : why || 'it was not recorded'}).`;
+}
+
 /**
  * Save <jobDir>/auto-log.md from the job's audit lines. With no Auto line there is nothing to say
  * and nothing is written. Returns the file's path, or null when none was written.

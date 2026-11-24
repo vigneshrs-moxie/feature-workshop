@@ -40,7 +40,7 @@ import { renderMarkdown, indexIds } from '../lib/markdown.js';
 import * as git from '../lib/git.js';
 import { recentRepos, checkRepo, reposDoor, ticketRepo, repoByName, keptAnswer } from '../lib/repos.js';
 import { HttpError } from '../lib/http-guard.js';
-import { RestartFailed, dated, planRestart, restartJob } from '../lib/restart.js';
+import { RestartFailed, START_WRITES, dated, planRestart, restartJob } from '../lib/restart.js';
 import { liveTerminals } from '../lib/live.js';
 import { readHookSessions } from '../lib/hook-events.js';
 import { classify, githubOwner, matchRule, POLICIES } from '../lib/policy.js';
@@ -710,7 +710,7 @@ export async function createRunner(config) {
   };
   const gateOf = (f, runActive) => ({ slug: f.slug, briefNumber: f.currentBrief?.number ?? null, briefAt: f.currentBrief?.at ?? null, waitingSince: waitStart(f), runActive: Boolean(runActive) });
   // A job whose Auto is on and not stopped: its decision is Auto's (Auto answers it, or stops and tells you), so it is never
-  // parked and never reminded, waiting for its turn to test or not. The one rule, on a job or its card: the waiting check
+  // parked and never reminded, waiting for its recording or not. The one rule, on a job or its card: the waiting check
   // (checkWaitingNow) and the board's "you wrote while waiting" (boardCards) use it too.
   const autoDecides = (f) => f?.auto?.on === true && !f.auto.stopped;
   const gateParked = (f, runActive) => isParkable(f) && !closedOff(f) && !autoDecides(f) && parking.isParked(gateOf(f, runActive));
@@ -1087,7 +1087,7 @@ export async function createRunner(config) {
   let roundStateOf = () => null;
   // The evidence recording's words for a job while Playwright runs it (set once the evidence door exists, below).
   let testingOf = () => null;
-  // Whether an Auto job's go-ahead into Test waits for its turn (runner/auto.js; set once Auto's pass exists, below).
+  // Whether an Auto job's recording waits its turn (runner/evidence.js; set once the evidence door exists, below).
   let waitingToTestOf = () => false;
   function boardCard(f, run) {
     const ids = STAGES.map((s) => s.id).filter((id) => !f.skipped.includes(id));
@@ -1154,8 +1154,8 @@ export async function createRunner(config) {
       parked: gateParked(f, active),
       finish,
       // Auto mode (lib/auto.js): on, ran, stopped, deciding, and whether this job's level allows it; its
-      // Auto group (none when closed); whether its go-ahead into Test waits for the test place (runner/auto.js).
-      auto: autoCardView(f.auto, { level: f.level, suggestedLevel: f.suggestedLevel, closed: Boolean(f.closed), waitingToTest: waitingToTestOf(f.dir) }),
+      // Auto group (none when closed); whether its recording waits its turn behind another's (runner/evidence.js).
+      auto: autoCardView(f.auto, { level: f.level, suggestedLevel: f.suggestedLevel, closed: Boolean(f.closed), waitingToTest: f.auto?.on === true && waitingToTestOf(f.slug) }),
       // Its evidence being recorded now, by line ("Recording evidence: line 4 of 19"; runner/evidence.js), else null.
       testing: testingOf(f.slug),
       // The PR hand-offs waiting on someone (lib/nudges.js): the Desk's nudge items.
@@ -1512,7 +1512,11 @@ export async function createRunner(config) {
    */
   async function startSend(f, out, { kind, gateBrief = null, by = 'you', keepLimit = false }) {
     const additionalDirectories = await readDirsFor(f);
-    const go = () => driver.start({ ...out, kind, gateBrief, by, additionalDirectories });
+    const go = () => {
+      // A start that failed may have just been taken back (takeBackStart): no session is started in a folder that is gone.
+      if (!fs.existsSync(f.dir)) throw new HttpError(409, 'This job’s folder is gone. Nothing was sent.');
+      return driver.start({ ...out, kind, gateBrief, by, additionalDirectories });
+    };
     let run;
     if (by === 'auto') {
       await testHooks?.atAutoDoor?.({ kind: 'gate', slug: f.slug }); // tests only: the person's click lands here
@@ -1800,7 +1804,7 @@ export async function createRunner(config) {
     // Never the lane of a branch only guessed (ownLane); a job just starting has no record yet.
     const bySlug = new Map(list.map((f) => [f.slug, f]));
     return cards.map((c) => {
-      const waits = { pending: pending.filter((p) => p.slug === c.slug), handled: (id) => auto.handlingCard(id) };
+      const waits = { pending: pending.filter((p) => p.slug === c.slug), handled: (id) => auto.handlingCard(id), recordingFirst: auto.waitsForRecording(bySlug.get(c.slug)?.dir) };
       // autoHas: what waits here is Auto's to answer, so nothing counts it as waiting for the person (lib/snapshot.js).
       return { ...c, ...(autoHas(c, waits) ? { autoHas: true } : {}), ...laneFor(c, { lane: ownLane(bySlug.get(c.slug) ?? c, flowLanes), ...waits }) };
     });
@@ -2469,6 +2473,7 @@ export async function createRunner(config) {
       return ctx && typeof cwd === 'string' && cwd ? { ...ctx, cwd } : ctx;
     },
     // The Foreman suggests L1, L2 or L3 above the job's level: applied before the gate is answered (raise only).
+    recording: (job) => local_.evidence.recordingState(job.slug), // how its recording stands, for the go-ahead to PR #1
     raiseLevel: async (job, level) => {
       const f = await featureBySlug(job.slug);
       if (f) await setLevelAutomatically(f, level, { how: 'chose', note: `Level set to L${level} automatically (Foreman L${level}; the higher one wins).`, rules: null, foreman: level });
@@ -2480,7 +2485,6 @@ export async function createRunner(config) {
     // Auto is done with a card that still waits: it is the person's now, and the pages are told.
     left: (card) => { invalidate(); showPermission(card); },
   });
-  waitingToTestOf = (dir) => auto.waitingToTest(dir);
 
   // The finish line (lib/finish.js) and the flow map. "Done" is told once, when a job crosses the
   // line you set, whatever crossed it (a PR merged, Mark done); reaching staging or main after that
@@ -3473,21 +3477,23 @@ export async function createRunner(config) {
   }
 
   /**
-   * Takes back what a start made before it failed, for any new job whose reply never started (`replied`): its private folder
-   * moves to where a restart puts an old one (<features>/.restarted/<slug>-<date>; nothing is deleted) and the record is as
-   * it was before. A locked job's worktree and branches stay: the next try takes them up. The last look and the move are one
-   * step, so no reply can start in between. Returns whether it was taken back (nothing made counts).
+   * Takes back what a start made before it failed, for any new job whose folder that start made itself and whose reply never
+   * started (`replied`): its private folder moves to where a restart puts an old one (<features>/.restarted/<slug>-<date>;
+   * nothing is deleted) and the record is as it was before. A locked job's worktree and branches stay: the next try takes
+   * them up. Never a folder another process holds (the driver refused, or a live lock is in it), nor one with anything in it
+   * the start does not write, nor with a message of his waiting for it. The last look and the move are one step, so no reply
+   * of this Starbase can start in between. Returns whether it was taken back.
    */
   async function takeBackStart({ featureDir, slug, recordBefore, replied, err }) {
+    if (err instanceof JobLocked) return false;
     let movedTo = null;
     try {
       const archiveRoot = path.join(FEATURES_DIR, '.restarted');
-      if (fs.existsSync(featureDir)) {
-        await fsp.mkdir(archiveRoot, { recursive: true });
-        movedTo = planRestart({ slug, branch: null, worktree: null, archiveRoot }, { today: dated(), existingArchives: (await fsp.readdir(archiveRoot)).map((n) => path.join(archiveRoot, n)) }).archiveDir;
-      }
-      if (replied()) return false;
-      if (movedTo) fs.renameSync(featureDir, movedTo);
+      await fsp.mkdir(archiveRoot, { recursive: true });
+      movedTo = planRestart({ slug, branch: null, worktree: null, archiveRoot }, { today: dated(), existingArchives: (await fsp.readdir(archiveRoot)).map((n) => path.join(archiveRoot, n)) }).archiveDir;
+      const onlyItsOwn = fs.readdirSync(featureDir, { withFileTypes: true }).every((e) => e.isFile() && START_WRITES.has(e.name));
+      if (replied() || !onlyItsOwn || heldElsewhere(featureDir) || limits.entriesFor(featureDir).length || waitingMessages.get(featureDir)) return false;
+      fs.renameSync(featureDir, movedTo);
     } catch (e) {
       console.warn(`The folder of a start that failed (${slug}) was not moved away: ${e.message}`);
       return false;
@@ -3504,7 +3510,7 @@ export async function createRunner(config) {
       console.warn(`The record of a start that failed (${slug}) was not taken out: ${e.message}`);
       return false;
     } finally {
-      if (movedTo) await state.audit({ action: 'start-taken-back', featureDir, slug, movedTo, error: String(err?.message ?? err).slice(0, 500) }).catch(() => {});
+      await state.audit({ action: 'start-taken-back', featureDir, slug, movedTo, error: String(err?.message ?? err).slice(0, 500) }).catch(() => {});
       invalidate();
     }
     return true;
@@ -3558,6 +3564,7 @@ export async function createRunner(config) {
         throw new HttpError(409, `A job for ${ticket.key} is starting right now. It will show in a few seconds.`, internal.autoStart ? { code: 'starting' } : undefined);
       }
       if (holds) holdTicket(ticket.key);
+      const hadBefore = Boolean(ticket) && hadTickets.has(ticket.key); // a job of its own before this start
       let from = null;
       let sessionId = null;
       let cwd = repo.path;
@@ -3603,8 +3610,19 @@ export async function createRunner(config) {
       const featureDir = path.join(FEATURES_DIR, slug);
       let autoWritten = false;
       let started = false;
+      let madeFolder = false;
+      let takenBack = false;
+      let autoOn = null;
       const runsBefore = new Set(driver.list().map((r) => r.id));
       const recordBefore = structuredClone(await state.sessionFor(featureDir).catch(() => null));
+      // The lines of a job that started.
+      const newJobLines = async () => {
+        if (ticket) hadTickets.add(ticket.key);
+        await state.audit({ action: 'new-job', featureDir, slug, repo: repo.path, model, description, options, fromSession: from ? { id: from.id, mode: from.mode, forkedTo: from.forkedTo } : undefined, ticket: ticket?.key });
+        // Where a ticket's job's name came from: the model, you, the old job (a restart) or the title (today's rule).
+        if (named) await state.audit({ action: 'name', featureDir, slug, name: named.name ?? shortTitle(ticket.title), by: named.by }).catch(() => {});
+        if (autoOn) await auditAuto({ action: 'auto', what: 'on', by: autoOn.by, featureDir, slug, via: 'start', stage: null, asked: '', chose: '', why: '' });
+      };
       try {
         const inAuto = options.auto === true && autoAllowed({ level: options.level }).ok;
         const branch = ticket ? ticketBranch(kind, slug, { profile, ticket, name: named.name }) : ticketBranch(kind, slug);
@@ -3613,11 +3631,20 @@ export async function createRunner(config) {
         // try takes up the worktree that is there.
         const lock = inAuto && !sessionId && await locksNewJobs() ? await makeWorkspace({ repo: repo.path, slug, featureDir, branch }) : null;
         if (lock) cwd = lock.workspace.worktree;
+        // The folder, before anything is written for it, and only if nobody else has made it since its name was picked (a
+        // terminal's /feature, another copy of Starbase): theirs is never written in. A restart's is its own (lib/restart.js).
+        if (!internal.restartOf) {
+          await fsp.mkdir(FEATURES_DIR, { recursive: true });
+          try { await fsp.mkdir(featureDir); } catch (err) {
+            if (err?.code === 'EEXIST') throw new HttpError(409, `Another job made the folder ${slug} at the same moment, so this one did not start. Start it again.`);
+            throw err;
+          }
+          madeFolder = true;
+        }
         // The job's options go in its private folder (read before every stage) and in the first message.
         const { detail: fromDetail, ...fromRecord } = from ?? {};
         // Started in Auto (options.auto): its record first, so the Foreman's very first reply runs in
         // Auto's permission mode, and options.json says so with the record's time. Auto runs at every level.
-        let autoOn = null;
         if (inAuto) {
           autoOn = autoRecord(null, { on: true, ...(internal.autoStart ? { by: 'tag', tag: internal.autoStart.tag } : { by: 'you' }), lock: lock?.workspace ?? null });
           await state.setSession(featureDir, { auto: autoOn });
@@ -3652,11 +3679,7 @@ export async function createRunner(config) {
         const text = `${conductor} ${description}${kind === 'bug' && conductor === '/feature' ? ' (This is a bug fix.)' : ''} Private folder: ${featureDir}\n\nJob options (also in options.json in that folder; read it before every stage):\n${kind === 'bug' ? '- Kind: bug fix.\n' : ''}${describeOptions(optionsOut).map((l) => `- ${l}`).join('\n')}${fromTicket ? `\n\n${fromTicket.brief}` : ''}${lock ? `\n\n${lock.words}` : ''}${tail}`;
         const run = await driver.start({ featureDir, slug, title: description, cwd, sessionId, model, text, kind, newJob: true, additionalDirectories: lock ? lockedDirs(lock.workspace, featureDir) : await readDirs() });
         started = true; // its folder and record stay, whatever fails after
-        if (ticket) hadTickets.add(ticket.key);
-        await state.audit({ action: 'new-job', featureDir, slug, repo: repo.path, model, description, options, fromSession: from ? { id: from.id, mode: from.mode, forkedTo: from.forkedTo } : undefined, ticket: ticket?.key });
-        // Where a ticket's job's name came from: the model, you, the old job (a restart) or the title (today's rule).
-        if (named) await state.audit({ action: 'name', featureDir, slug, name: named.name ?? shortTitle(ticket.title), by: named.by }).catch(() => {});
-        if (autoOn) await auditAuto({ action: 'auto', what: 'on', by: autoOn.by, featureDir, slug, via: 'start', stage: null, asked: '', chose: '', why: '' });
+        await newJobLines();
         invalidate();
         // Start on a ticket's row works as usual and clears "couldn't start by itself".
         if (ticket && !internal.autoStart) await autoStarter.clearFailed(ticket.key).catch(() => {});
@@ -3666,11 +3689,15 @@ export async function createRunner(config) {
         const replied = () => started || driver.list().some((r) => r.featureDir === featureDir && !runsBefore.has(r.id));
         // The start failed and no reply ever started: what it made is taken back, so the same ticket can be started again
         // under the same name, in the same worktree. A restart takes its own start back (lib/restart.js).
-        const back = !internal.restartOf && await takeBackStart({ featureDir, slug, recordBefore, replied, err });
-        if (back && ticket) hadTickets.delete(ticket.key); // no job was left, so the ticket can be tried again
+        takenBack = madeFolder && await takeBackStart({ featureDir, slug, recordBefore, replied, err });
+        // No job was left, so the ticket can be tried again. Last, after the move and invalidate: a pass with the old list
+        // adds no folder that is gone. A job it had before this start still counts.
+        if (takenBack && ticket && !hadBefore) hadTickets.delete(ticket.key);
+        // A reply of his to the new card came first: it is a job, and its lines say so.
+        if (!started && madeFolder && replied()) await newJobLines().catch((e) => console.warn(`The lines of a new job (${slug}) were not written: ${e.message}`));
         // Else, the Auto record it wrote (and options.json's mirror of it) is taken out again, so no job is left in Auto
         // that never started (nor was its `on` line written: that comes after the start).
-        if (autoWritten && !back && !replied()) {
+        if (autoWritten && !takenBack && !replied()) {
           try { await state.setSession(featureDir, { auto: null }); } catch (e) { console.warn(`Auto: the record of a failed start (${slug}) not taken out: ${e.message}`); }
           try { await writeAutoOption(featureDir, { on: false, since: null }); } catch { /* no options.json yet */ }
         }
@@ -3678,6 +3705,7 @@ export async function createRunner(config) {
       } finally {
         startingSlugs.delete(slug);
         if (holds) letGoTicket(ticket.key);
+        if (takenBack && ticket) runAutoStart(); // the ticket is free again: what the last pass saw of it is old
       }
     },
 
@@ -4468,11 +4496,11 @@ export async function createRunner(config) {
     async snapshot(pageMeta) {
       const list = await features();
       const jobs = groupCards(await boardCards(list));
-      // The Auto queue (lib/auto-queue.js): the places and the Inbox's Auto groups. testing: the test place's holder (auto.testHolder).
+      // The Auto queue (lib/auto-queue.js): the places and the Inbox's Auto groups. testing: the job whose recording holds the test place (runner/evidence.js testHolder).
       const autoQueue = autoQueueView({
         setting: autoStartSetting, paused: autoStartView().paused, cards: jobs, items: await withJobs(orbitInbox.view().items ?? [], list),
         failed: autoStarter.failedList(), started: autoStarter.startedList(), hadJobs: autoStarter.hadJobList(), places: autoPlaces(list),
-        testing: auto.testHolder?.() ?? null,
+        testing: local_.evidence.testHolder(),
       });
       return {
         meta: await meta(pageMeta), jobs,
@@ -4723,7 +4751,7 @@ export async function createRunner(config) {
     /** Settings → Repos (site/routes-repos.js): the registry's list, add, remove and check. On a first start the list is seeded from the recent repositories. */
     // A repository added or forgotten is a settings change: the site link offers the website's Start form the new list.
     repos: ((door) => ({ ...door, add: async (x) => afterRepoChange(await door.add(x)), remove: async (p) => afterRepoChange(await door.remove(p)) }))(reposDoor(local.registry, { recent: () => repoList() })),
-    evidence: (await import('./evidence.js')).evidenceRunner({ jobs: features, local, state, events, on, demo: DEMO, env, onAutoDbProblem, stopAuto: stopAutoFor }), // evidence at the test stage: runner/evidence.js, site/routes-evidence.js
+    evidence: (await import('./evidence.js')).evidenceRunner({ jobs: features, local, state, events, on, demo: DEMO, env, onAutoDbProblem }), // evidence at the test stage: runner/evidence.js, site/routes-evidence.js
     /** Pasted pictures for pin notes (Task 17): saved in the job's own folder (lib/pictures.js, site/routes-pictures.js). */
     pictures: {
       save: async (slug, bytes) => savePicture((await jobOf(slug)).dir, bytes),
@@ -4801,11 +4829,14 @@ export async function createRunner(config) {
     changed() { invalidate(); notifyChange(); },
   };
   testingOf = (slug) => local_.evidence.progressWords(slug);
+  waitingToTestOf = (slug) => local_.evidence.waitsTurn(slug);
   // A recording's line moving, or its progress gone, changes that job's card (`testing`, its lane): the pages fetch
   // again. The card reads the progress live, so nothing cached is dropped. Lines that come close together make one
   // change (at most one per job each 150 ms, always one after the last).
   const testingMoved = new Map(); // slug -> its pending change
   on('evidence', (slug, data) => {
+    // A recording ended: the go-ahead to PR #1 may wait for it, so Auto's pass looks now (once the recorder has let go of it).
+    if (data?.outcome === 'recorded' || data?.outcome === 'not-recorded') setTimeout(() => { auto.pass(); }, 300).unref?.();
     if (data?.outcome !== 'progress' || !slug || testingMoved.has(slug)) return;
     testingMoved.set(slug, setTimeout(() => {
       testingMoved.delete(slug);

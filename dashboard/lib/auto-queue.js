@@ -8,7 +8,7 @@
 //   unfinished     open jobs whose Auto is on, stopped or not (against the ceiling)
 //   ceiling        AUTO_CEILING (10)
 //   paused         why Auto start is paused: 'limit' | 'limit-reading' | 'orbit' | 'memory' | null
-//   testing        the slug of the job holding the test place, else null
+//   testing        the slug of the job whose recording holds the test place, else null
 //   tickets        the Inbox's Auto groups, in the Inbox's order:
 //                  { key, title, group: 'next' | 'working' | 'too-big' | 'failed', slug, reason }, and on a
 //                  failed one retryAt while it will be tried again by itself (when, ISO)
@@ -60,7 +60,7 @@ function ticketOf(item, { s, bySlug, failedBy, memory, hadJobs }) {
  *            while the starter has not looked yet: then nothing is next
  *   places   { working, unfinished } as the starter counts them (the runner's autoPlaces); when not
  *            given, counted from the cards
- *   testing  the slug holding the test place, else null
+ *   testing  the slug of the job whose recording holds the test place, else null
  */
 export function autoQueueView({ setting, paused = null, cards = [], items = [], failed = [], started = [], hadJobs = [], places = null, testing = null } = {}) {
   const s = normalizeAutoStart(setting);

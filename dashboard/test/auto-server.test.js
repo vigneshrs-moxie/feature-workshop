@@ -62,7 +62,7 @@ const LAST_TRY = { ...autoRecord(null, { on: true, now: OLD }), failures: 2, pro
  * A job in Auto (unless auto is null) with a plan gate at brief 1. ask(task, n): what the fake Approver
  * says on its nth call (n from 1). Returns the pieces a test needs; stop() cleans up.
  */
-async function world({ ask = (task) => goodAnswer(task), auto = autoRecord(null, { on: true, now: OLD }), options = { level: 1, flow: 'quick', title: 'Visit audit columns' }, jobStatus = status(1), title = 'Visit audit columns', also = null, query = null, layout = null, approverQuery = null, namer = null, autoWait = async () => {}, awake = null } = {}) {
+async function world({ ask = (task) => goodAnswer(task), auto = autoRecord(null, { on: true, now: OLD }), options = { level: 1, flow: 'quick', title: 'Visit audit columns' }, jobStatus = status(1), title = 'Visit audit columns', also = null, query = null, layout = null, approverQuery = null, namer = null, autoWait = async () => {}, awake = null, lockedStarts = null } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sb-auto-srv-')));
   // layout(root): the folders by another plan (a home folder with .claude/feature-work and Projects/<repo> in it).
   const dirs = layout ? layout(root) : Object.fromEntries(['claude', 'features', 'projects', 'agents', 'skills', 'state', 'repo'].map((n) => [n, path.join(root, n)]));
@@ -104,6 +104,7 @@ async function world({ ask = (task) => goodAnswer(task), auto = autoRecord(null,
     ...(approverQuery ? { approverQuery } : { askApprover: async (task, call) => { asks.push({ task, call }); return ask(task, asks.length); } }),
     // namer: the branch namer (Task 20), a fake in place of the model; none: the demo's (no model).
     ...(namer ? { askNamer: namer } : {}),
+    ...(lockedStarts ? { lockedStarts: lockedStarts(dirs) } : {}),
     ...(awake ? { awake } : {}), // a fake in place of caffeinate; none: the demo's (nothing)
   });
   let runner = await boot();
@@ -5899,286 +5900,38 @@ test('a go-ahead into PR #1 is still sent when the lines cannot be read', { time
   assert.equal(u.lines.filter((l) => l.what === 'gate').length, 1);
 });
 
-// ---------- Task 10: one Auto job in Test at a time (the test place) ----------
+// ---------- Hands-off Auto, Task 11: no job waits to go into Test; the go-ahead to PR #1 waits for its recording ----------
+// (Auto queue Task 10's test place, one Auto job in Test at a time, is gone: the spec's "Five in Test". createAuto's own
+// rules are in auto-recording.test.js.)
 
-const TO_TEST = { briefNumber: 1, stale: false, questions: [], decided: [], headline: 'The build is done', nextStage: 'test' };
-/**
- * createAuto on several in-memory jobs, each with its own record. over[slug]: the job's own fields over a job at the build's
- * brief into Test (a test changes them between passes); record(slug) and set(slug, fields): its record. decides: 'slug#brief'.
- */
-function places(over, { now } = {}) {
-  const dirOf = (slug) => `/jobs/${slug}`;
-  const recs = new Map(Object.keys(over).map((s) => [s, { ...autoRecord(null, { on: true, now: OLD }) }]));
-  const lines = [];
-  const notes = [];
-  const decides = [];
-  const view = (slug) => ({
-    dir: dirOf(slug), slug, title: slug, auto: { ...recs.get(slug) }, level: 1, suggestedLevel: null, stage: 'implement', stageState: 'waiting_for_you', ticketKey: null,
-    triggers: [], statusCard: false, prOpen: false, gate: { ...TO_TEST }, answered: [], briefPath: null, artifacts: [], running: false, locked: false, restarting: false,
-    paused: false, worktrees: [], specDirs: [], ...over[slug],
-  });
-  const auto = createAuto({
-    read: async (dir) => Object.keys(over).filter((s) => recs.get(s).on === true && (!dir || dirOf(s) === dir)).map(view),
-    update: async (dir, fn) => { const s = path.basename(dir); const next = fn({ ...recs.get(s) }); if (next) recs.set(s, next); return { ...recs.get(s) }; },
-    decide: { gate: async (_kind, body) => { decides.push(`${body.slug}#${body.briefNumber}`); }, permission: async () => {} },
-    askApprover: async () => ({ ok: true, costUsd: 0, answer: { decision: 'go', answers: [], why: 'Fine.', risk: 'low' } }),
-    state: { audit: async (l) => { lines.push(l); }, auditFor: async () => [] },
-    notify: (n) => notes.push(n),
-    ...(now ? { now } : {}),
-  });
-  return { auto, over, decides, lines, notes, dirOf, record: (s) => recs.get(s), set: (s, fields) => recs.set(s, { ...recs.get(s), ...fields }) };
-}
 const intoTest = (over = {}) => status(1, { stage: 'implement', brief: { number: 1, path: 'briefs/001-plan.md', headline: 'Visit audit · the build is done' }, ...over });
 const inTest = (over = {}) => status(1, { stage: 'test', stage_state: 'working', waiting_for: null, ...over });
-const writeOther = (w, s) => fs.writeFile(path.join(w.otherDir, 'status.json'), JSON.stringify({ slug: path.basename(w.otherDir), ...s }, null, 2));
 const gateSends = async (w) => (await w.sends()).filter((s) => s.gateBrief);
+/** What the recorder says of each job (slug -> recordingState's answer; none: off), in place of the demo's. */
+const withRecordings = (w, states) => { w.runner.local.evidence.recordingState = async (slug) => states[slug] ?? { state: 'off' }; return states; };
 
-test('two Auto jobs at the brief into Test in one pass: one Go is sent, the other waits for its turn', { timeout: 60_000 }, async () => {
+test('two Auto jobs at the brief into Test in one pass: both Gos are sent', { timeout: 60_000 }, async () => {
   const w = await world({ jobStatus: intoTest(), also: { slug: 'zzz-other', status: intoTest({ title: 'Other' }), options: { level: 1, flow: 'quick', title: 'Other' } } });
-  const cardOf = async (slug) => (await w.runner.read.features()).features.find((c) => c.slug === slug);
   try {
     await w.pass();
-    const sent = await gateSends(w);
-    assert.equal(sent.length, 1, 'exactly one Go');
-    const first = sent[0].slug;
-    const second = first === w.slug ? 'zzz-other' : w.slug;
-    await w.idle();
-    await new Promise((r) => setTimeout(r, 1700));
-    const card = await cardOf(second);
-    assert.equal(card.auto.waitingToTest, true);
-    assert.deepEqual({ lane: card.lane, laneReason: card.laneReason }, { lane: 'working', laneReason: 'Waiting for its turn to test' });
-    assert.equal((await cardOf(first)).auto.waitingToTest, false);
-    assert.equal((await w.runner.read.snapshot()).autoQueue.testing, first);
-    // Another pass while the first job has not left Test: the second still waits.
-    await w.pass();
-    assert.equal((await gateSends(w)).length, 1);
-    assert.equal(w.asks.length, 1, 'the Approver is not asked for a job that waits');
-    // The first job moves on to the review: the place is free, and the next pass sends the second's Go.
-    const moved = inTest({ stage: 'review' });
-    if (first === w.slug) await w.writeStatus(moved); else await writeOther(w, { ...moved, title: 'Other' });
-    await new Promise((r) => setTimeout(r, 1700));
-    await w.pass();
-    assert.deepEqual((await gateSends(w)).map((s) => s.slug), [first, second]);
-    assert.equal((await w.runner.read.snapshot()).autoQueue.testing, second);
-    assert.equal((await cardOf(second)).auto.waitingToTest, false);
+    assert.deepEqual((await gateSends(w)).map((s) => s.slug).sort(), [w.slug, 'zzz-other']);
+    assert.equal((await w.runner.read.snapshot()).autoQueue.testing, null, 'neither holds the place: no recording is made');
     assert.equal(w.notes.length, 0, 'nobody is told');
   } finally { await w.stop(); }
 });
 
-test('Auto switched off on the job that holds the place: the next pass gives it to the waiting job; the same for stopped, finished and set aside', { timeout: 30_000 }, async () => {
-  const leaves = {
-    // He switches Auto off on it (closing a job switches it off the same way): it is not among the Auto jobs on the next pass.
-    'switched off': async (u) => { u.set('a', { on: false }); },
-    // The Foreman says it is blocked in Test: Auto stops it on this pass; the place is let go on the next.
-    stopped: async (u) => {
-      u.over.a = { stage: 'test', stageState: 'blocked', gate: null };
-      await u.auto.pass();
-      assert.equal(u.record('a').stopped?.rule, 'blocked');
-      assert.equal(u.auto.waitingToTest(u.dirOf('b')), true, 'the place is still a\'s on the pass that stopped it');
-    },
-    // PR #1 is open: Auto finishes it on this pass; the place is let go on the next.
-    finished: async (u) => {
-      u.over.a = { stage: 'test', prOpen: true, gate: null };
-      await u.auto.pass();
-      assert.equal(typeof u.record('a').finished, 'string');
-      assert.equal(u.auto.waitingToTest(u.dirOf('b')), true);
-    },
-  };
-  for (const [how, leave] of Object.entries(leaves)) {
-    const u = places({ a: {}, b: {} });
-    await u.auto.pass();
-    assert.deepEqual(u.decides, ['a#1'], how);
-    assert.equal(u.auto.testHolder(), 'a', how);
-    assert.equal(u.auto.waitingToTest(u.dirOf('b')), true, how);
-    u.over.a = { stage: 'test', running: true, gate: null }; // a is in Test, its crew at work
-    await u.auto.pass();
-    assert.deepEqual(u.decides, ['a#1'], `${how}: b still waits while a is in Test`);
-    await leave(u);
-    await u.auto.pass();
-    assert.deepEqual(u.decides, ['a#1', 'b#1'], `${how}: the next pass sends b's Go`);
-    assert.equal(u.auto.testHolder(), 'b', how);
-    assert.equal(u.auto.waitingToTest(u.dirOf('b')), false, how);
-  }
-  // Set aside as too big for Auto (Task 12): a job whose first brief goes into Test takes the place, then is set aside in the
-  // same step; the place is let go on the next pass.
-  const u = places({ a: { stackSuggested: 'Three separate screens.' }, b: {} });
-  await u.auto.pass();
-  assert.deepEqual(u.record('a').tooBig?.reason, 'Three separate screens.');
-  assert.equal(u.record('a').on, false);
-  assert.deepEqual(u.decides, []);
-  assert.equal(u.auto.waitingToTest(u.dirOf('b')), true, 'set aside on this pass, so b waits on it');
-  await u.auto.pass();
-  assert.deepEqual(u.decides, ['b#1'], 'set aside: the next pass sends b\'s Go');
-  assert.equal(u.auto.testHolder(), 'b');
-});
-
-test('a job at L0 or in the quick flow never waits for the place (no brief into Test)', { timeout: 60_000 }, async () => {
-  const cases = [
-    // L0: no plan, no Test, no review: its one brief, the diff, goes into PR #1.
-    { name: 'L0', status: status(1, { stage: 'implement', title: 'Tweak', suggested_level: 0, brief: { number: 1, path: 'briefs/001-plan.md', headline: 'Tweak · the diff' } }), options: { level: 0, flow: 'quick', skip: ['plan', 'test', 'review'], title: 'Tweak' } },
-    // The quick flow: its brief is the short plan, into the build.
-    { name: 'quick flow', status: status(1, { title: 'Tweak' }), options: { level: 1, flow: 'quick', title: 'Tweak' } },
-  ];
-  for (const c of cases) {
-    // The other job is in Test and holds the place.
-    const w = await world({ auto: { ...autoRecord(null, { on: true, now: OLD }), lastBrief: 1 }, jobStatus: inTest(), also: { slug: 'zzz-tweak', status: c.status, options: c.options } });
-    try {
-      // Its brief is not into Test: the pass sends its Go at once, though another job holds the place.
-      await w.pass();
-      assert.deepEqual((await gateSends(w)).map((s) => s.slug), ['zzz-tweak'], `${c.name}: its Go is sent`);
-      await w.idle();
-      await new Promise((r) => setTimeout(r, 1700));
-      assert.equal((await w.runner.read.snapshot()).autoQueue.testing, w.slug, `${c.name}: the other job holds the place`);
-      // It never waited, so it never shows the wait for its turn: not on its card, not in its lane.
-      const card = (await w.runner.read.features()).features.find((x) => x.slug === 'zzz-tweak');
-      assert.equal(card.auto.waitingToTest, false, c.name);
-      assert.notEqual(card.laneReason, 'Waiting for its turn to test', c.name);
-    } finally { await w.stop(); }
-  }
-});
-
-test('a hand-switched job takes the place like a tag-started one', { timeout: 60_000 }, async () => {
-  // A tag-started Auto job is in Test; his own job, not in Auto, reaches the brief into Test.
-  const w = await world({ auto: null, jobStatus: intoTest(), also: { slug: 'zzz-tagged', status: inTest({ title: 'Tagged' }), options: { level: 1, flow: 'quick', title: 'Tagged' } } });
+test('the card and the queue show the recording: whose it is, and who waits its turn', { timeout: 60_000 }, async () => {
+  const w = await world({ jobStatus: inTest(), also: { slug: 'zzz-other', status: inTest({ title: 'Other' }), options: { level: 1, flow: 'quick', title: 'Other' } } });
   try {
-    const file = path.join(w.dirs.state, 'sessions.json');
-    const sessions = JSON.parse(await fs.readFile(file, 'utf8'));
-    sessions[w.otherDir].auto = { ...autoRecord(null, { on: true, by: 'tag', tag: 'auto', now: OLD }), lastBrief: 1 };
-    await fs.writeFile(file, JSON.stringify(sessions));
-    await w.restart();
-    await w.pass();
-    assert.equal((await w.runner.read.snapshot()).autoQueue.testing, 'zzz-tagged');
-    // He switches Auto on on his own job: it waits for its turn like any other.
-    await w.runner.handle({ type: 'auto', slug: w.slug, on: true }, { from: 'local' });
-    assert.equal((await w.record()).began, 'you');
-    await w.pass();
-    assert.equal((await gateSends(w)).length, 0);
-    await new Promise((r) => setTimeout(r, 1700));
-    const card = (await w.runner.read.features()).features.find((x) => x.slug === w.slug);
-    assert.deepEqual({ waitingToTest: card.auto.waitingToTest, laneReason: card.laneReason }, { waitingToTest: true, laneReason: 'Waiting for its turn to test' });
-    // The tagged job moves on to the review: his job takes the place and its Go is sent.
-    await writeOther(w, inTest({ stage: 'review', title: 'Tagged' }));
-    await new Promise((r) => setTimeout(r, 1700));
-    await w.pass();
-    assert.deepEqual((await gateSends(w)).map((s) => [s.slug, s.by]), [[w.slug, 'auto']]);
-    assert.equal((await w.runner.read.snapshot()).autoQueue.testing, w.slug);
+    w.runner.local.evidence.waitsTurn = (slug) => slug === 'zzz-other';
+    w.runner.local.evidence.testHolder = () => w.slug;
+    const { autoQueue, jobs } = await w.runner.read.snapshot();
+    assert.equal(autoQueue.testing, w.slug);
+    assert.deepEqual(['zzz-other', w.slug].map((s) => jobs.find((j) => j.slug === s).auto.waitingToTest), [true, false]);
+    // His job again: nothing of Auto's is said of it.
+    await w.runner.handle({ type: 'auto', slug: 'zzz-other', on: false }, { from: 'local' });
+    assert.equal((await w.runner.read.snapshot()).jobs.find((j) => j.slug === 'zzz-other').auto.waitingToTest, false);
   } finally { await w.stop(); }
-});
-
-test('the waiting job is not stopped after ten minutes', { timeout: 30_000 }, async () => {
-  const base = Date.parse('2026-10-02T10:00:00Z');
-  let t = base;
-  const u = places({ a: {}, b: {} }, { now: () => new Date(t) });
-  await u.auto.pass();
-  u.over.a = { stage: 'test', running: true, gate: null };
-  for (const minutes of [1, 9, 11, 30]) { t = base + minutes * 60_000; await u.auto.pass(); }
-  assert.equal(u.record('b').stopped, null);
-  assert.equal(u.auto.waitingToTest(u.dirOf('b')), true);
-  assert.deepEqual(u.decides, ['a#1']);
-  assert.equal(u.notes.length, 0);
-});
-
-test('a job waiting for its turn to test tells him nothing', { timeout: 30_000 }, async () => {
-  // Passes run out to five hours: no notice, no stop, no line saying it is stuck.
-  const base = Date.parse('2026-10-02T10:00:00Z');
-  let t = base;
-  const u = places({ a: {}, b: {} }, { now: () => new Date(t) });
-  await u.auto.pass();
-  u.over.a = { stage: 'test', running: true, gate: null };
-  for (let minutes = 1; minutes <= 300; minutes += 7) { t = base + minutes * 60_000; await u.auto.pass(); }
-  t = base + 300 * 60_000;
-  await u.auto.pass();
-  assert.equal(u.notes.length, 0);
-  assert.equal(u.record('b').stopped, null);
-  assert.equal(u.record('b').failures, 0);
-  assert.deepEqual(u.lines.filter((l) => l.slug === 'b'), [], 'no line for the waiting job');
-  assert.equal(u.auto.waitingToTest(u.dirOf('b')), true);
-});
-
-test('a job waiting for its turn to test tells him nothing: no waiting notice and no four-hour reminder', { timeout: 60_000 }, async () => {
-  // This job is in Test and holds the place; the other is working on its build.
-  const w = await world({ auto: { ...autoRecord(null, { on: true, now: OLD }), lastBrief: 1 }, jobStatus: inTest(), also: { slug: 'zzz-other', status: inTest({ stage: 'implement', title: 'Other' }), options: { level: 1, flow: 'quick', title: 'Other' } } });
-  try {
-    await w.runner.auto.checkWaiting(); // what waits now is never told
-    await w.pass();
-    // The other job's brief into Test, raised long ago (past the four hours).
-    await writeOther(w, intoTest({ title: 'Other' }));
-    await new Promise((r) => setTimeout(r, 1700));
-    await w.pass();
-    assert.equal((await gateSends(w)).length, 0);
-    await w.runner.auto.checkWaiting();
-    await w.hooks.checkParked();
-    await new Promise((r) => setTimeout(r, 300));
-    assert.deepEqual(w.notes, []);
-    const card = (await w.runner.read.features()).features.find((x) => x.slug === 'zzz-other');
-    assert.deepEqual({ waitingToTest: card.auto.waitingToTest, parked: card.parked, lane: card.lane }, { waitingToTest: true, parked: false, lane: 'working' });
-  } finally { await w.stop(); }
-});
-
-test('the job that holds the place keeps it when it goes back to the build for a fix', { timeout: 30_000 }, async () => {
-  const u = places({ a: {}, b: {} });
-  await u.auto.pass();
-  u.over.a = { stage: 'test', running: true, gate: null };
-  await u.auto.pass();
-  // Back to the build for a fix: the stage moves backwards, and the place stays a's.
-  u.over.a = { stage: 'implement', running: true, gate: null };
-  await u.auto.pass();
-  assert.equal(u.auto.testHolder(), 'a');
-  // The fix is built: a's new brief into Test goes, b still waits.
-  u.over.a = { stage: 'implement', gate: { ...TO_TEST, briefNumber: 2 } };
-  await u.auto.pass();
-  assert.deepEqual(u.decides, ['a#1', 'a#2']);
-  assert.equal(u.auto.testHolder(), 'a');
-  assert.equal(u.auto.waitingToTest(u.dirOf('b')), true);
-});
-
-test('after a restart the job already in Test holds the place', { timeout: 30_000 }, async () => {
-  // b is read first; a, working in Test, still holds the place.
-  const u = places({ b: {}, a: { stage: 'test', running: true, gate: null } });
-  await u.auto.pass();
-  assert.equal(u.auto.testHolder(), 'a');
-  assert.deepEqual(u.decides, []);
-  assert.equal(u.auto.waitingToTest(u.dirOf('b')), true);
-});
-
-test('a job he un-stops in Test while another holds the place carries on and takes nothing', { timeout: 30_000 }, async () => {
-  const u = places({ a: {}, b: {} });
-  await u.auto.pass();
-  // a is in Test and Auto stops on it; the place is let go on the next pass, and b takes it and goes into Test.
-  u.over.a = { stage: 'test', stageState: 'blocked', gate: null };
-  await u.auto.pass();
-  assert.equal(u.record('a').stopped?.rule, 'blocked');
-  await u.auto.pass();
-  assert.deepEqual(u.decides, ['a#1', 'b#1']);
-  u.over.b = { stage: 'test', running: true, gate: null };
-  // He clears a's stop. a is still in Test: its brief into the review goes, two jobs are in Test, and the place stays b's.
-  u.set('a', { stopped: null });
-  u.over.a = { stage: 'test', gate: { ...TO_TEST, briefNumber: 2, nextStage: 'review' } };
-  await u.auto.pass();
-  assert.deepEqual(u.decides, ['a#1', 'b#1', 'a#2']);
-  assert.equal(u.auto.testHolder(), 'b');
-  assert.equal(u.auto.waitingToTest(u.dirOf('a')), false);
-  // b moves on to the review while a is still in Test: a, in Test with no holder, takes the place.
-  u.over.a = { stage: 'test', running: true, gate: null };
-  u.over.b = { stage: 'review', running: true, gate: null };
-  await u.auto.pass();
-  assert.equal(u.auto.testHolder(), 'a');
-});
-
-test('a job he un-stops at the brief into Test while another holds the place waits for its turn', { timeout: 30_000 }, async () => {
-  const u = places({ a: {}, b: {} });
-  await u.auto.pass();
-  u.over.a = { stage: 'implement', stageState: 'blocked', gate: null };
-  await u.auto.pass();
-  await u.auto.pass();
-  assert.deepEqual(u.decides, ['a#1', 'b#1']);
-  u.over.b = { stage: 'test', running: true, gate: null };
-  u.set('a', { stopped: null });
-  u.over.a = { stage: 'implement', gate: { ...TO_TEST, briefNumber: 2 } };
-  await u.auto.pass();
-  assert.deepEqual(u.decides, ['a#1', 'b#1']);
-  assert.equal(u.auto.waitingToTest(u.dirOf('a')), true);
-  assert.equal(u.auto.testHolder(), 'b');
 });
 
 // ---------- Task 14, fix round 1: a brief at the PR #1 step, before PR #1 exists, is answered ----------
@@ -6240,68 +5993,94 @@ test('a PR that opens while the Approver thinks: the go is not sent', { timeout:
   } finally { await w.stop(); }
 });
 
-// ---------- Task 10, fix round 1: an Auto job is never parked or reminded; a sent go into Test holds the place ----------
+// ---------- Task 10, fix round 1: an Auto job is never parked or reminded, waiting for its recording or not ----------
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 const REMINDER = /Your decision has waited 4 hours\./;
-/** This job is in Test and holds the place; the other's brief into Test, raised 42 days ago, waits for its turn. */
-const waitingWorld = (more = {}) => world({
-  auto: { ...autoRecord(null, { on: true, now: OLD }), lastBrief: 1 }, jobStatus: inTest(),
-  also: { slug: 'zzz-other', status: intoTest({ title: 'Other' }), options: { level: 1, flow: 'quick', title: 'Other' } }, ...more,
+/** This job's go-ahead to PR #1 waits for its recording; its brief was raised 42 days ago. */
+async function waitingWorld(more = {}) {
+  const w = await world({ jobStatus: atReview(), ...more });
+  return Object.assign(w, { recordings: withRecordings(w, { [w.slug]: { state: 'queued' } }) });
+}
+const cardNow = async (w) => (await w.runner.read.features()).features.find((x) => x.slug === w.slug);
+
+test('a job waiting for its recording tells him nothing, says so in its lane, and goes on with the line once it is made', { timeout: 60_000 }, async () => {
+  const w = await waitingWorld({ options: { level: 1, flow: 'quick', title: 'Visit audit columns', evidence: 'always' } });
+  try {
+    await w.runner.auto.checkWaiting(); // what waits now is never told
+    await w.pass();
+    assert.equal((await gateSends(w)).length, 0, 'it waits');
+    assert.equal(w.asks.length, 0, 'the Approver is not asked');
+    await w.runner.auto.checkWaiting();
+    await w.hooks.checkParked();
+    await sleepMs(300);
+    assert.deepEqual(w.notes, []);
+    const card = await cardNow(w);
+    assert.deepEqual({ parked: card.parked, lane: card.lane, laneReason: card.laneReason }, { parked: false, lane: 'working', laneReason: 'Waiting for its recording' });
+    assert.equal((await w.record()).stopped, null);
+    // The recording ends, badly: Auto's pass looks by itself and the go-ahead says so, on one line before the mark.
+    w.recordings[w.slug] = { state: 'done', passed: 0, total: 10 };
+    await assert.rejects(w.runner.local.evidence.record(w.slug), /Demo mode/); // the recorder's own event, as any recording's end
+    const [send] = await w.until(async () => { const all = await gateSends(w); return all.length ? all : null; }, 'the go-ahead');
+    const rows = send.text.split('\n');
+    assert.deepEqual(rows.slice(-2), ['Recording: 0 of 10 lines recorded.', AUTO_MARK]);
+    await w.until(() => w.texts.length === 1, 'the Foreman to receive it');
+    assert.ok(w.texts[0].includes(`\nRecording: 0 of 10 lines recorded.\n${AUTO_MARK}`));
+    assert.deepEqual([(await w.record()).stopped, w.notes.length], [null, 0], 'no stop, no notice');
+  } finally { await w.stop(); }
 });
 
-test('a waiting job under a usage-limit pause for five hours is not reminded and not parked', { timeout: 60_000 }, async () => {
+test('a job waiting for its recording under a usage-limit pause for five hours is not reminded and not parked', { timeout: 60_000 }, async () => {
   const w = await waitingWorld();
   try {
     await w.pass();
-    assert.equal((await gateSends(w)).length, 0, 'it waits for its turn');
+    assert.equal((await gateSends(w)).length, 0, 'it waits');
     // The limit pauses every job: the pass leaves the waiting job early, and its gate is far past the four hours.
     await limited(w);
     await w.pass();
     await w.hooks.checkParked();
     await sleepMs(300);
     assert.deepEqual(w.notes.filter((n) => REMINDER.test(n.body)), [], 'no four-hour reminder');
-    const card = (await w.runner.read.features()).features.find((x) => x.slug === 'zzz-other');
-    assert.equal(card.parked, false);
+    assert.equal((await cardNow(w)).parked, false);
     assert.equal((await gateSends(w)).length, 0);
   } finally { await w.stop(); }
 });
 
-test('a job whose turn has come and whose Approver is still thinking is not reminded', { timeout: 60_000 }, async () => {
+test('a job whose recording has ended and whose Approver is still thinking is not reminded', { timeout: 60_000 }, async () => {
   let wRef = null;
   let during = null;
   const w = await waitingWorld({
     ask: async (task) => {
-      // The parked check lands while the Approver thinks about the job that has just taken the place.
-      if (wRef && task.job.slug === 'zzz-other') { await wRef.hooks.checkParked(); await sleepMs(300); during = wRef.notes.map((n) => n.body); }
+      // The parked check lands while the Approver thinks.
+      if (wRef) { await wRef.hooks.checkParked(); await sleepMs(300); during = wRef.notes.map((n) => n.body); }
       return goodAnswer(task);
     },
   });
   wRef = w;
   try {
     await w.pass();
-    assert.equal((await gateSends(w)).length, 0, 'it waits for its turn');
-    await w.writeStatus(inTest({ stage: 'review' }));
-    await sleepMs(1700);
+    assert.equal((await gateSends(w)).length, 0, 'it waits');
+    w.recordings[w.slug] = { state: 'failed', reason: 'The app stopped' };
     await w.pass();
     assert.deepEqual(during, [], 'nothing told while the Approver thinks');
-    assert.deepEqual((await gateSends(w)).map((s) => s.slug), ['zzz-other'], 'and its Go is sent');
+    assert.deepEqual((await gateSends(w)).map((s) => s.slug), [w.slug], 'and its Go is sent');
     assert.deepEqual(w.notes, []);
   } finally { await w.stop(); }
 });
 
-test('Auto switched off on a waiting job: it is parked and reminded like any job from then on', { timeout: 60_000 }, async () => {
+test('Auto switched off on a job waiting for its recording: it is parked and reminded like any job from then on', { timeout: 60_000 }, async () => {
   const w = await waitingWorld();
   try {
     await w.pass();
-    assert.equal((await gateSends(w)).length, 0, 'it waits for its turn');
-    await w.runner.handle({ type: 'auto', slug: 'zzz-other', on: false }, { from: 'local' });
+    assert.equal((await gateSends(w)).length, 0, 'it waits');
+    await w.runner.handle({ type: 'auto', slug: w.slug, on: false }, { from: 'local' });
     await w.hooks.checkParked();
     await sleepMs(300);
     const reminders = w.notes.filter((n) => REMINDER.test(n.body));
-    assert.deepEqual(reminders.map((n) => n.slug), ['zzz-other']);
-    const card = (await w.runner.read.features()).features.find((x) => x.slug === 'zzz-other');
+    assert.deepEqual(reminders.map((n) => n.slug), [w.slug]);
+    const card = await cardNow(w);
     assert.equal(card.parked, true);
+    assert.equal(card.lane, 'needs-you');
   } finally { await w.stop(); }
 });
 
@@ -6317,39 +6096,19 @@ test('a stopped Auto job is parked and reminded like any job', { timeout: 60_000
   } finally { await w.stop(); }
 });
 
-test('after a restart, a job whose go into Test was sent but whose stage still reads the step before holds the place', { timeout: 30_000 }, async () => {
-  // a's go into Test went out (lastBrief 1) and its reply runs; its status still says the build. b is read second.
-  const u = places({ a: { running: true }, b: {} });
-  u.set('a', { lastBrief: 1 });
-  await u.auto.pass();
-  assert.equal(u.auto.testHolder(), 'a');
-  assert.deepEqual(u.decides, [], 'b\'s go is not sent');
-  assert.equal(u.auto.waitingToTest(u.dirOf('b')), true);
-  // His own go into Test (an answered brief) holds it the same way.
-  const v = places({ b: {}, a: { running: true, answered: [1] } });
-  await v.auto.pass();
-  assert.equal(v.auto.testHolder(), 'a');
-  assert.deepEqual(v.decides, []);
-});
-
-test('he writes to a job that is waiting for its turn: it stops on the next pass and never takes the place', { timeout: 60_000 }, async () => {
+test('he writes to a job that is waiting for its recording: it stops on the next pass, whatever the recording does', { timeout: 60_000 }, async () => {
   const w = await waitingWorld();
-  const recordOf = async (dir) => JSON.parse(await fs.readFile(path.join(w.dirs.state, 'sessions.json'), 'utf8'))[dir]?.auto ?? null;
   try {
     await w.pass();
-    assert.equal((await gateSends(w)).length, 0, 'it waits for its turn');
-    await w.runner.handle({ type: 'reply', slug: 'zzz-other', text: 'Hold on, I want to look at the build first.' }, { from: 'local' });
+    assert.equal((await gateSends(w)).length, 0, 'it waits');
+    await w.runner.handle({ type: 'reply', slug: w.slug, text: 'Hold on, I want to look at the build first.' }, { from: 'local' });
     await w.idle();
     await w.pass();
-    assert.equal((await recordOf(w.otherDir)).stopped?.reason, YOURS);
+    assert.equal((await w.record()).stopped?.reason, YOURS);
     await w.told(1);
-    assert.deepEqual(w.notes.map((n) => [n.slug, n.title]), [['zzz-other', 'Needs you: Other']]);
-    assert.equal((await w.runner.read.snapshot()).autoQueue.testing, w.slug, 'the place stays with the job in Test');
-    // The job in Test moves on: the place is free, and the stopped job does not take it.
-    await w.writeStatus(inTest({ stage: 'review' }));
-    await sleepMs(1700);
+    assert.deepEqual(w.notes.map((n) => [n.slug, n.title]), [[w.slug, 'Needs you: Visit audit columns']]);
+    w.recordings[w.slug] = { state: 'done', passed: 1, total: 1 };
     await w.pass();
-    assert.equal((await w.runner.read.snapshot()).autoQueue.testing, null);
     assert.deepEqual((await gateSends(w)).filter((s) => s.by === 'auto'), [], 'Auto sent no go over his message');
   } finally { await w.stop(); }
 });
@@ -6456,12 +6215,12 @@ test('a migration that did not land on Auto\'s copy stops Auto on the job throug
 
 // ---------- Auto queue Task 11: a ticket with migrations runs; Starbase applies them on Auto's copy ----------
 
-test('a job with a migration reaches its go into Test like any job, and waits for the test place if another job holds it', { timeout: 60_000 }, async () => {
+test('a job with a migration goes into Test like any job, while another Auto job is recorded', { timeout: 60_000 }, async () => {
   // A guard against the migrations stop coming back: no code at head reads an Auto job's migrations.
-  // Another Auto job is in Test and holds the place.
   const w = await world({ jobStatus: intoTest(), also: { slug: 'zzz-other', status: inTest({ title: 'Other' }), options: { level: 1, flow: 'quick', title: 'Other' } } });
-  const cardOf = async (slug) => (await w.runner.read.features()).features.find((c) => c.slug === slug);
   try {
+    w.runner.local.evidence.testHolder = () => 'zzz-other';
+    withRecordings(w, { 'zzz-other': { state: 'running' } });
     // This job's branch adds a migration, and its Foreman expects to touch it: both readings say migrations.
     const base = w.git('rev-parse', 'HEAD').toString().trim();
     await fs.mkdir(path.join(w.dirs.repo, 'db', 'migrations'), { recursive: true });
@@ -6470,22 +6229,9 @@ test('a job with a migration reaches its go into Test like any job, and waits fo
     await w.writeStatus(intoTest({ worktree: w.dirs.repo, base_sha: base, predicted_paths: ['db/migrations/001_visits.sql'] }));
     await new Promise((r) => setTimeout(r, 1700));
     await w.pass();
-    // The migration is no stop, and no way around the one-at-a-time rule: the job waits for its turn to test.
-    assert.equal((await w.runner.read.snapshot()).autoQueue.testing, 'zzz-other');
-    assert.equal((await gateSends(w)).length, 0, 'no Go while the other job holds the place');
-    assert.equal(w.asks.length, 0, 'the Approver is not asked for a job that waits');
+    assert.deepEqual((await gateSends(w)).map((s) => [s.slug, s.by]), [[w.slug, 'auto']]);
     const rec = await w.record();
     assert.deepEqual([rec.on, rec.stopped], [true, null], 'Auto is still on and not stopped');
-    await new Promise((r) => setTimeout(r, 1700));
-    const card = await cardOf(w.slug);
-    assert.deepEqual({ waitingToTest: card.auto.waitingToTest, lane: card.lane, laneReason: card.laneReason }, { waitingToTest: true, lane: 'working', laneReason: 'Waiting for its turn to test' });
-    // The other job moves on to the review: the place is free, and the next pass sends this job's Go into Test, as for any job.
-    await writeOther(w, inTest({ stage: 'review', title: 'Other' }));
-    await new Promise((r) => setTimeout(r, 1700));
-    await w.pass();
-    assert.deepEqual((await gateSends(w)).map((s) => [s.slug, s.by]), [[w.slug, 'auto']]);
-    assert.equal((await w.runner.read.snapshot()).autoQueue.testing, w.slug);
-    assert.equal((await w.record()).stopped, null);
     await w.idle();
   } finally { await w.stop(); }
 });
@@ -6840,41 +6586,85 @@ l1Run('Nov 23: the same job with its worktree in the folder its slug names, made
 
 // ---------- Hands-off Auto: pickup (a failed start tried again; the Mac kept awake) ----------
 
-test('a start that failed before it made anything is tried again ten minutes later; one that left a folder is not', { timeout: 60_000 }, async () => {
-  const w = await world({ auto: null });
+test('a start that failed, before it made anything or late, is tried again ten minutes later, three tries in all; a late one is taken back and gets the same slug, worktree and branch', { timeout: 90_000, skip: process.platform === 'win32' }, async () => {
+  const gh = [];
+  const w = await world({ auto: null, lockedStarts: (dirs) => ({ platform: 'darwin', gh: async (args) => {
+    gh.push(args);
+    execFileSync('git', ['-C', path.join(path.dirname(dirs.repo), 'org.git'), 'update-ref', args.find((x) => x.startsWith('ref=')).slice(4), args.find((x) => x.startsWith('sha=')).slice(4), ''], { stdio: 'pipe' });
+    return { ok: true, out: '{}', err: null };
+  } }) });
   try {
     await autoCanStart471(w);
+    const org = path.join(w.root, 'org.git');
+    w.git('clone', '-q', '--bare', w.dirs.repo, org);
+    w.git('remote', 'set-url', '--push', 'upstream', 'git@github.com:acme-org/orbit.git'); // what it is called; nothing pushes
+    w.git('remote', 'set-url', 'upstream', org);
     const starter = w.hooks.autoStarter;
     let t = Date.now();
     starter.now = () => new Date(t).toISOString();
-    const on = () => w.runner.handle({ type: 'settings', workflow: { autoStart: { on: true, tag: 'auto' } } }, { from: 'local' });
     const addRow = (n) => w.hooks.orbitInbox.rows.set(n, { row: { id: `id-${n}`, number: n, subject: `Ticket ${n}`, type: 'feature', status: 'open', tags: [{ id: 't0', name: 'auto', color: 'blue', archived: false }] }, audience: 'tech', why: new Set(['assigned']) });
-    // The Foreman can't be started: ORBIT-471's folder is made before that, and left.
+    const worktrees = () => w.git('worktree', 'list', '--porcelain').toString().split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9));
+    const ended = () => w.until(() => starter.current === null, 'the pass to end');
+    // The Foreman can't be started: ORBIT-471's workspace and folder are made before that.
     const start = w.driver.start;
-    w.driver.start = async () => { throw new Error('The Foreman could not be started.'); };
-    await on();
+    const tried = [];
+    w.driver.start = async (o) => { tried.push([o.slug, o.cwd]); throw new Error('The Foreman could not be started.'); };
+    await w.runner.handle({ type: 'settings', workflow: { autoStart: { on: true, tag: 'auto' } } }, { from: 'local' });
     const first = await w.until(async () => { const m = await autoMemory(w); return m?.failed?.length ? m : null; }, 'the failed start');
+    await ended();
     assert.deepEqual(first.failed.map((e) => [e.key, e.tries]), [['ORBIT-471', 1]]);
-    const folders = await folders471(w);
-    assert.equal(folders.length, 1, 'it left its folder');
-    await w.until(() => starter.current === null, 'the pass to end');
-    assert.equal(starter.failedRetryAt('ORBIT-471'), null, 'no next try is promised');
-    // ORBIT-480's start is refused before anything is made (its repository's folder can't be used).
-    w.driver.start = start;
+    assert.deepEqual(await folders471(w), [], 'it was taken back');
+    assert.ok(starter.failedRetryAt('ORBIT-471'), 'and says when it is tried again');
+    assert.equal(starter.hadJobList().includes('ORBIT-471'), false);
+    const [[slug, place]] = tried;
+    assert.deepEqual(worktrees(), [w.dirs.repo, place]);
+    // ORBIT-480's start is refused before anything is made.
     const doStart = starter.start;
     starter.start = async () => { throw new Error('This laptop doesn’t know which repository a ticket’s job goes in.'); };
     addRow(480);
     await starter.run();
-    assert.ok(starter.failedRetryAt('ORBIT-480'));
     starter.start = doStart;
+    assert.ok(starter.failedRetryAt('ORBIT-480'));
+    assert.equal(tried.length, 1, 'not before its ten minutes');
+    // Ten minutes on both are tried again, and both fail late; twenty minutes on it works.
     t += 10 * 60_000;
     await starter.run();
-    await w.until(async () => (await autoMemory(w)).started.some((e) => e.key === 'ORBIT-480' && e.slug), 'the retry');
+    await ended();
+    assert.deepEqual((await autoMemory(w)).failed.map((e) => [e.key, e.tries]).sort(), [['ORBIT-471', 2], ['ORBIT-480', 2]]);
+    t += 10 * 60_000;
+    w.driver.start = async (o) => { tried.push([o.slug, o.cwd]); if (o.slug !== slug) throw new Error('The Foreman could not be started.'); return start.call(w.driver, o); };
+    await starter.run();
+    await ended();
     const mem = await autoMemory(w);
-    assert.deepEqual(mem.started.map((e) => e.key), ['ORBIT-480'], 'ORBIT-471 has a folder, so it is never tried again by itself');
-    assert.deepEqual(mem.failed.map((e) => e.key), ['ORBIT-471']);
-    assert.deepEqual(await folders471(w), folders, 'one folder, as before');
+    assert.deepEqual(mem.started.map((e) => [e.key, e.slug]), [['ORBIT-471', slug]]);
+    assert.deepEqual(mem.failed.map((e) => [e.key, e.tries, e.nextAt]), [['ORBIT-480', 3, null]], 'three in all');
+    assert.deepEqual(tried.filter(([s]) => s === slug), [[slug, place], [slug, place], [slug, place]], 'the same slug and worktree each time');
+    assert.deepEqual(await folders471(w), [slug]);
+    const rec = JSON.parse(await fs.readFile(path.join(w.dirs.state, 'sessions.json'), 'utf8'))[path.join(w.dirs.features, slug)].auto;
+    assert.deepEqual([rec.locked, rec.worktree, rec.branch], [true, place, `feature/${slug}`]);
+    assert.equal(gh.filter((x) => x.includes(`ref=refs/heads/feature/${slug}`)).length, 1, 'one org branch');
+    t += 10 * 60_000;
+    await starter.run();
+    await ended();
+    assert.equal(tried.filter(([s]) => s !== slug).length, 2, 'ORBIT-480 had its three (one before anything was made)');
     await w.runner.handle({ type: 'settings', workflow: { autoStart: { on: false, tag: 'auto' } } }, { from: 'local' });
+  } finally { await w.stop(); }
+});
+
+test('a ticket that had a job keeps that when his second Start of it fails and is taken back', { timeout: 60_000 }, async () => {
+  const w = await world({ auto: null });
+  try {
+    await autoCanStart471(w);
+    const { slug } = await w.hooks.startJob(ticketBody(w));
+    await w.idle();
+    const start = w.driver.start;
+    w.driver.start = async () => { throw new Error('No.'); };
+    await assert.rejects(w.hooks.startJob(ticketBody(w)), /No\./);
+    w.driver.start = start;
+    // The first job's folder is away for a moment (a restart archives it), so only the memory knows it had one.
+    const dir = path.join(w.dirs.features, slug);
+    await fs.rename(dir, path.join(w.dirs.features, `.away-${slug}`));
+    await assert.rejects(w.hooks.startJob(ticketBody(w, { options: { auto: true, level: 1 } }), { autoStart: { tag: 'auto' } }), (err) => err.extra?.code === 'starting');
   } finally { await w.stop(); }
 });
 

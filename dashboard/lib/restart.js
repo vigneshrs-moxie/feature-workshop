@@ -27,7 +27,7 @@ import { runGit } from './git.js';
 export const CARRIED_OPTION_KEYS = ['level', 'flow', 'skip', 'provided', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'models', 'all_fable', 'notes', 'wireframes', 'clarify', 'evidence', 'effort'];
 
 /** What a new job's start writes into its folder before it can fail: nothing else in there is the start's. */
-const START_WRITES = new Set(['options.json', 'status.json', 'ticket.md', 'history.md']);
+export const START_WRITES = new Set(['options.json', 'status.json', 'ticket.md', 'history.md']);
 
 const free = (base, taken) => {
   const used = new Set(taken);

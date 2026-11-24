@@ -24,6 +24,13 @@
 // all the same (startServer's fenced): its own code may name one. No sandbox, no recording. A
 // recording asked for while the job was Auto's, whose turn comes once it no longer is, is not made
 // (recordNow's wasAuto): it would start as any job of his, on his database.
+//
+// The test place (hands-off Auto): any number of Auto jobs may be in Test, and the recording takes turns, not the job. A
+// recording holds the place (testHolder), and with it Auto's copy, from making that copy until it has ended (done, failed
+// or refused), whatever becomes of its job meanwhile: the next one's copy is never made before that. Its job goes on
+// while it waits; by its turn one sent back before Test, closed or gone is not recorded. A recording never stops Auto and
+// tells nobody (ruling 6): the go-ahead to PR #1 waits for it and reports it (recordingState, runner/auto.js readyForPr1).
+// The two exceptions are about the job's migrations, not its recording (onAutoDbProblem): as ever.
 //   returns the door the site's routes use (site/routes-evidence.js, through runner.local.evidence):
 //     view(slug)          { evidence, commit, wanted, why, recording, problem, progress, watch, folder, folderUrl }
 //                         (progress: by line while Playwright runs, else null; each change is an
@@ -32,6 +39,10 @@
 //     progressWords(slug) "Recording evidence: line 4 of 19" while it runs ("…: starting, 19 lines" before
 //                         a line begins), else null (the Jobs card's `testing`)
 //     file(slug, rel)     { abs, type, size } of one picture or video inside evidence/, else 404
+//     recordingState(slug) how the recording for the commit the report names stands, for Auto: { state: 'off' | 'none' |
+//                         'queued' | 'running' | 'done' | 'failed', passed, total, reason }
+//     waitsTurn(slug)     whether an Auto recording of the job is queued behind another now
+//     testHolder()        the slug of the job whose Auto recording holds the test place, else null
 //     live(slug)          { abs, type: 'image/jpeg', size, bytes } of the hidden browser's picture while it
 //                         records and someone watches (each ask marks it watched for 5 s), else 404; laptop only
 //     record(slug)        records for the commit the report names now (409 "Already recorded for …");
@@ -77,12 +88,12 @@ export const AUTO_DB_WAITING = `Waiting for a copy of your database. ${PRODUCT} 
 export const AUTO_DB_HIS_NEW = "Something new connected to your database while Auto's app was starting, so no recording was made. Auto will try again.";
 /** Something already on Auto's fresh copy before its app started (an old app reconnecting): nothing is recorded (implementer's words). */
 export const AUTO_DB_TAKEN = "Something was still connected to Auto's copy of the database, so no recording was made. Auto will try again.";
-/** After this many refusals in a row for a commit (AUTO_DB_HIS_NEW or AUTO_DB_TAKEN), Auto stops on the job instead of trying again. */
+/** After this many refusals in a row for a commit (AUTO_DB_HIS_NEW or AUTO_DB_TAKEN), the recording is not tried again. */
 export const AUTO_DB_TRIES = 3;
-/** Auto's stop after AUTO_DB_TRIES of AUTO_DB_HIS_NEW (lead's words). */
-export const AUTO_DB_HIS_NEW_STOP = "Something new connected to your database each of the 3 times Auto's app started, so no recording was made. If that was your own app or a query of yours, switch Auto on again.";
-/** Auto's stop after AUTO_DB_TRIES of AUTO_DB_TAKEN (lead's words). */
-export const AUTO_DB_TAKEN_STOP = "Something stayed connected to Auto's copy of the database through 3 tries, so no recording was made. Stop whatever is using it, then switch Auto on again.";
+/** What the Test step says after AUTO_DB_TRIES of AUTO_DB_HIS_NEW. */
+export const AUTO_DB_HIS_NEW_LAST = "Something new connected to your database each of the 3 times Auto's app started, so no recording was made. If that was your own app or a query of yours, press Record.";
+/** What the Test step says after AUTO_DB_TRIES of AUTO_DB_TAKEN. */
+export const AUTO_DB_TAKEN_LAST = "Something stayed connected to Auto's copy of the database through 3 tries, so no recording was made. Stop whatever is using it, then press Record.";
 /** A migration that exited well but isn't in Auto's copy: Auto stops on the job with this reason (lead's words). */
 export const AUTO_NOT_LANDED_STOP = 'A migration from this job did not land on Auto\'s copy of the database. It may have run on yours. Check your database before this job goes on.';
 /** A recording asked for while the job was Auto's, whose turn came once it no longer was: nothing is recorded (lead's words). */
@@ -200,17 +211,19 @@ function runShell(command, { cwd, timeoutMs = 15_000 } = {}) {
  * onAutoDbProblem(f, err): Auto's database couldn't be made for an Auto job's recording because of a
  * migration (AutoDbError 'migration': the runner sends the Foreman autoMigrationMessage(err); 'not-landed':
  * the runner stops Auto on the job with AUTO_NOT_LANDED_STOP). Once per commit; a result of
- * { sent: false } lets a later recording of that commit try again. stopAuto(f, reason): Auto's stop on
- * the job (after AUTO_DB_TRIES refusals in a row for AUTO_DB_HIS_NEW or AUTO_DB_TAKEN).
+ * { sent: false } lets a later recording of that commit try again.
  * autoTimes: AUTO_DB_TIMES (tests shorten them). spawnFn: what starts the browser run (tests look
  * at the command it is given).
  */
-export function evidenceRunner({ jobs, local, state, events, on, demo = false, env = process.env, onAutoDbProblem = () => {}, stopAuto = async () => false, autoTimes = AUTO_DB_TIMES, spawnFn = spawn }) {
+export function evidenceRunner({ jobs, local, state, events, on, demo = false, env = process.env, onAutoDbProblem = () => {}, autoTimes = AUTO_DB_TIMES, spawnFn = spawn }) {
   const recording = new Set(); // slugs being recorded now
   const problems = new Map(); // slug -> { commit, message, fix, at }: the last recording that couldn't finish
   const progress = new Map(); // slug -> the recording's progress by line (lib/evidence.js), while Playwright runs
   const tried = new Set(); // `${slug}@${commit}` the change watcher already started once (Record tries again)
   const holding = new Map(); // slug -> the recorder's app (serverFor), from its start() to the recording's end: Try it may not stop it
+  const turns = new Set(); // slugs whose Auto recording waits for its turn in the queue
+  const begun = new Set(); // slugs whose recording's turn has come
+  const telling = new Set(); // slugs whose migration problem is on its way to the Foreman (onAutoDbProblem)
   const told = new Set(); // `${slug}@${commit}` whose failed migration the Foreman was sent
   const lookingAgain = new Set(); // slugs waiting for Auto's database, with a look again set
   const refusals = new Map(); // `${slug}@${commit}` -> refusals in a row for something new on his database or something on Auto's
@@ -426,19 +439,25 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
    * job's and not Auto's now (Auto finished on it when PR #1 opened, or was switched off): nothing is
    * recorded, since it would start as any job of his does, on his database and with no fence. The
    * commit is forgotten (a job of his still in Test is recorded by the next look) and a waiting line
-   * goes. The look's ends as an answer; his own press is told why (AUTO_ENDED) as any refusal is.
+   * goes. The same for one the look queued whose job has been sent back before Test, closed or gone by its turn. The look's ends as an answer; his own press is told why (AUTO_ENDED) as any refusal is.
    * Asked for as his and Auto's now: recorded as Auto's.
    */
   async function recordNow(f, via, wasAuto = false) {
     const pw = playwright();
+    turns.delete(f.slug);
+    begun.add(f.slug);
+    // An Auto job goes on while its recording waits its turn: it is recorded as it is now, or not at all (left, below).
+    const fresh = wasAuto ? (await jobs().catch(() => [])).find((x) => x.slug === f.slug) : f;
+    f = fresh ?? f;
     const { auto, onAutoDb } = await autoFor(f);
+    const left = wasAuto && via !== 'page' && (!fresh || fresh.closed || (fresh.stage !== 'test' && !afterTest(fresh.stage)));
     const sayRecording = () => events.emit('evidence', f.slug, { slug: f.slug, outcome: 'recording', at: new Date().toISOString() });
     // An Auto recording says it records once Auto's copy is ready (with no database: once its fenced app is started), not while it waits for one.
     const server = serverFor(f, { auto, onAutoDb, copied: sayRecording });
     let cwd = f.worktree ?? f.repoPath;
     const at = new Date().toISOString();
     try {
-      if (wasAuto && !auto) {
+      if (wasAuto && (!auto || left)) {
         tried.delete(`${f.slug}@${await reportCommit(f.dir)}`);
         if (problems.get(f.slug)?.waiting) problems.delete(f.slug);
         throw new EvidenceError(409, AUTO_ENDED, { code: via === 'page' ? 'auto-ended' : 'not-wanted' });
@@ -478,16 +497,14 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
       // No copy of his database to make Auto's from yet, or another switch didn't end: not a failure. The
       // Test step says it waits, the next change looks again, and so does a timer.
       // So is something on Auto's copy before its app, or something new on his while it started.
-      // The third such refusal in a row for the commit is not tried again: Auto stops on the job and says why.
+      // The third such refusal in a row for the commit is not tried again: the Test step says why.
       if (err instanceof EvidenceError && err.code === 'auto-db-retry') {
         const key = `${f.slug}@${await reportCommit(f.dir)}`;
         const n = (refusals.get(key) ?? 0) + 1;
         refusals.set(key, n);
         if (n >= AUTO_DB_TRIES) {
           refusals.delete(key);
-          const stopped = new EvidenceError(409, err.message === AUTO_DB_TAKEN ? AUTO_DB_TAKEN_STOP : AUTO_DB_HIS_NEW_STOP, { code: 'auto-db-stopped' });
-          Promise.resolve().then(() => stopAuto(f, stopped.message)).catch((e2) => console.error(`evidence (${f.slug}): Auto wasn’t stopped:`, e2?.message ?? e2));
-          err = stopped;
+          err = new EvidenceError(409, err.message === AUTO_DB_TAKEN ? AUTO_DB_TAKEN_LAST : AUTO_DB_HIS_NEW_LAST, { code: 'auto-db-last' });
         }
       }
       if ((err instanceof AutoDbError && ['no-original', 'busy'].includes(err.code)) || (err instanceof EvidenceError && err.code === 'auto-db-retry')) {
@@ -508,9 +525,11 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
         const key = `${f.slug}@${await reportCommit(f.dir)}`;
         if (!told.has(key)) {
           told.add(key);
+          telling.add(f.slug);
           Promise.resolve().then(() => onAutoDbProblem(f, err))
             .then((r) => { if (r?.sent === false) told.delete(key); })
-            .catch((e2) => { told.delete(key); console.error(`evidence (${f.slug}): Auto's database problem wasn’t passed on:`, e2?.message ?? e2); });
+            .catch((e2) => { told.delete(key); console.error(`evidence (${f.slug}): Auto's database problem wasn’t passed on:`, e2?.message ?? e2); })
+            .finally(() => telling.delete(f.slug));
         }
       }
       // A migration that may have run on his database: the Test step says so in the stop's own words.
@@ -538,7 +557,8 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
   function record(f, via, wasAuto = false) {
     if (recording.has(f.slug)) return Promise.reject(new EvidenceError(409, 'Evidence for this job is being recorded now.', { code: 'busy' }));
     recording.add(f.slug);
-    const job = queue.then(() => recordNow(f, via, wasAuto)).finally(() => { recording.delete(f.slug); });
+    if (wasAuto) turns.add(f.slug);
+    const job = queue.then(() => recordNow(f, via, wasAuto)).finally(() => { recording.delete(f.slug); begun.delete(f.slug); });
     queue = job.catch(() => {});
     return job;
   }
@@ -603,9 +623,42 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
       return {
         evidence, commit: await reportCommit(f.dir), wanted: wanted.on, why: wanted.why,
         recording: recording.has(f.slug) || demoProgress !== null, problem: problems.get(f.slug) ?? null, progress: progress.get(f.slug) ?? demoProgress,
-        watch: progress.has(f.slug) || demoProgress !== null,
+        watch: progress.has(f.slug) || demoProgress !== null, waitsTurn: turns.has(f.slug),
         folder, folderUrl: pathToFileURL(folder).href + (folder.endsWith(path.sep) ? '' : '/'),
       };
+    },
+    /**
+     * How the recording for the commit the test report names now stands, for the go-ahead to PR #1. 'queued' also while it
+     * is put off (Auto's copy can't be made yet), while a look is about to start it, and while a migration problem is on its
+     * way to the Foreman. reason: Starbase's own sentence up to its first colon (what follows can be the job's own output).
+     */
+    async recordingState(slug) {
+      const f = await jobOf(slug);
+      if (!evidenceWanted(f.options).on) return { state: 'off' };
+      if (recording.has(f.slug)) return { state: begun.has(f.slug) ? 'running' : 'queued' };
+      if (telling.has(f.slug)) return { state: 'queued' };
+      const commit = await reportCommit(f.dir);
+      const ev = await readEvidence(f.dir);
+      if (commit && ev?.commit && (ev.commit.startsWith(commit) || commit.startsWith(ev.commit))) {
+        return { state: 'done', passed: ev.criteria.filter((c) => c.status === 'passed').length, total: ev.criteria.length };
+      }
+      const p = problems.get(f.slug);
+      if (p && p.commit === commit) return p.waiting ? { state: 'queued' } : { state: 'failed', reason: p.message.split(': ')[0] };
+      if (!commit) return { state: 'none', reason: 'the test report names no commit' };
+      const ready = f.stage === 'test' ? await readyToRecord(f, { quietMs: 0 }).catch(() => null) : null;
+      if (ready && !tried.has(`${f.slug}@${ready.commit}`)) {
+        lookForReady().catch(() => {});
+        return { state: 'queued' };
+      }
+      return { state: 'none', reason: 'nothing was recorded for the tested commit' };
+    },
+    /** Whether an Auto recording of the job waits its turn behind another now. */
+    waitsTurn(slug) {
+      return turns.has(slug);
+    },
+    /** The job whose Auto recording holds the test place now (Auto's copy, or the fence with no database), else null. */
+    testHolder() {
+      return autoHolding.keys().next().value ?? null;
     },
     /** Whether a recording holds the job's app now (from the recorder's start of it to the recording's end): Try it's Stop is refused. */
     holdsApp(slug) {
