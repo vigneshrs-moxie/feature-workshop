@@ -278,7 +278,7 @@ const closedTool = (toolName, input) => CLOSED_TOOLS[toolName] ?? (/^(Agent|Task
 const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 // Starbase's own files in a job's folder: a courtesy, so the crew does not write one by mistake. Only options.json and auto-log.md
 // are closed to its commands (auto-lock.js); whatever reads the others must not trust them.
-const STARBASE_FILES = new Set(['options.json', 'auto-log.md', 'lock.json', 'pr-feedback.json', 'pr-comments.json', 'review-rounds.json', 'prototype.json']);
+const OWN_FILES = new Set(['options.json', 'auto-log.md', 'lock.json', 'pr-feedback.json', 'pr-comments.json', 'review-rounds.json', 'prototype.json']);
 const CODE_PARTS = new Set(['.git', '.claude', '.mcp.json']);
 const fold = (x) => x.normalize('NFKC').toLowerCase(); // as the disk may compare two names
 const under = (p, dir) => { const rel = path.relative(fold(dir), fold(p)); return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel); };
@@ -319,7 +319,7 @@ export function writeTarget(file, { worktree, featureDir, temp }) {
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(file) || asked !== file) return 'odd';
   const parts = fold(path.relative(fold(root), fold(at))).split(path.sep);
-  if (parts.some((x) => CODE_PARTS.has(x)) || (parts.length === 1 && STARBASE_FILES.has(parts[0]))) return 'odd';
+  if (parts.some((x) => CODE_PARTS.has(x)) || (parts.length === 1 && OWN_FILES.has(parts[0]))) return 'odd';
   let stat = null;
   try { stat = fs.lstatSync(at); } catch (err) { if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return 'odd'; }
   return stat && (!stat.isFile() || stat.nlink !== 1) ? 'odd' : 'inside';
