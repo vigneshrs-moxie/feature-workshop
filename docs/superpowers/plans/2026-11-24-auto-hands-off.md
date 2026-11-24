@@ -32,6 +32,10 @@
 5. **`settingSources: ['user']`** for a locked session, so nothing in the worktree's `.claude/` or `.mcp.json` can add hooks or servers.
 6. **Recordings never stop Auto** (owner, Nov 24). A failed recording is one line in the brief/PR notes; it does not block PR #1.
 7. **Checks run one job at a time**, in a queue, so five jobs don't build at once.
+8. **Nothing ever leaves the lock (Nov 24, after Task 5's review; replaces 1 to 3).** The session gets `allowUnsandboxedCommands: false`. Network git (`fetch`, `push`, `ls-remote`) and `gh` are run by Starbase itself, from the line's own words as an argument list, never by a shell: judged first as today (rules, then the Approver, on the line as written), then run with a fixed environment, from an empty folder Starbase owns, git pinned to the repository with hooks, filters' triggers and helpers off, a push always `<commit>:refs/heads/<the job's branch>` to the fork, `gh` with the org repository and `--head` filled in and a body file copied first without following links. The call is then rewritten to print Starbase's saved output with its exit code, inside the lock. A line may go on inside the lock after it (`git fetch … && git rebase …`).
+9. **Reading is closed by default too.** The whole home folder is unreadable but a short list. Writing is closed by default; the refused-write list holds only what Claude Code opens by itself.
+10. **No `.git` can be made anywhere locked code can write** (a nested repository's settings are programs). Starbase's own reading git calls run with hooks and fsmonitor off and submodules ignored.
+11. **Left open, accepted:** loose git objects are shared, so hostile locked code could spoil one (Starbase fetches keep packs, which are locked); the npm registry can carry data out, and only the job's own folders are readable.
 
 ## Review focus
 
