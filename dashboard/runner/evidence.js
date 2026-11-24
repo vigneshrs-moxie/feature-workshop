@@ -67,7 +67,7 @@ import { AUTO_NO_FENCE, AUTO_RECORDING_APP, AUTO_RECORDING_NO_DB, AUTO_TRY_IT_RU
 import { sandboxed } from '../lib/db-door.js';
 import { lockedNow, workspaceOf } from '../lib/auto.js';
 import { makeLockTemp } from '../lib/auto-lock.js';
-import { recordingEnv } from '../lib/build-lock.js';
+import { busyPorts, recordingEnv } from '../lib/build-lock.js';
 import { STAGE_IDS } from '../lib/stages.js';
 
 const require = createRequire(import.meta.url);
@@ -233,7 +233,7 @@ function runShell(command, { cwd, timeoutMs = 15_000 } = {}) {
  * the job (after AUTO_DB_TRIES refusals in a row for AUTO_DB_HIS_NEW or AUTO_DB_TAKEN).
  * autoTimes: AUTO_DB_TIMES (tests shorten them). spawnFn: what starts the browser run (tests look
  * at the command it is given). home: the person's home folder. ownPorts(): Starbase's own ports, which
- * a locked job's app and specs never reach (4477 always).
+ * a locked job's app and specs never reach (4477 always), as any port that listens before it.
  */
 export function evidenceRunner({ jobs, local, state, events, on, demo = false, env = process.env, onAutoDbProblem = () => {}, stopAuto = async () => false, autoTimes = AUTO_DB_TIMES, spawnFn = spawn, home = os.homedir(), ownPorts = () => [] }) {
   const recording = new Set(); // slugs being recorded now
@@ -317,6 +317,8 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
     let handed = false;
     let profile = null; // an Auto recording: the sandbox profile its app was started under
     const locked = files ? { files } : {};
+    let put = []; // a locked job's settings files Starbase put there for this recording: taken back when it has ended
+    const takeBack = async () => { const mine = put; put = []; if (mine.length && !(await local.takeBackEnv(f, mine).catch(() => false))) console.error(`evidence (${f.slug}): its settings file could not be taken back.`); };
     const tryItRuns = () => { const r = local.jobs.get(f.slug)?.server; return Boolean(r && ['starting', 'running'].includes(r.status)); };
     return {
       handOver() { if (!auto) handed = true; },
@@ -327,7 +329,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
         const envFile = await local.envStatus(w, port);
         // The profile's settings file, with the job's port and the sign-in skip: Try it's Set up.
         if (envFile && !envFile.ready && !demo) {
-          try { await local.setupEnv(f, ...(files ? [{ locked: true }] : [])); } catch (err) { throw new EvidenceError(409, `Try it couldn’t set up this job’s settings file: ${err.message}`); }
+          try { const made = await local.setupEnv(f, ...(files ? [{ locked: true }] : [])); if (files) put = made.put ?? []; } catch (err) { throw new EvidenceError(409, `Try it couldn’t set up this job’s settings file: ${err.message}`); }
           const again = await local.envStatus(w, port);
           if (again && again.signInSkipped === false) throw new EvidenceError(409, `The sign-in skip is off in ${again.file}, so the specs would meet the sign-in page. Turn it on with Set up in Try it, then press Record again.`);
         }
@@ -379,6 +381,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
       // The record's notes: on Auto's database, what its app asked the door for and was refused.
       notes: async () => { if (files) await plainEvidence(f.dir); const refusal = onAutoDb && startedHere ? local.autoRefusal(f.slug) : null; return refusal ? [autoRefusedNote(refusal)] : []; },
       stop: async () => { if (startedHere && !handed) await local.stopServerAndWait(f.slug); },
+      takeBack,
       // A branch only guessed (lib/locate.js): Try it's where() refuses it with these words, so say them before the start.
       cannotStart: () => (f.worktree && guessedWorktree(f) ? guessWords(f) : auto && tryItRuns() ? (onAutoDb ? AUTO_TRY_IT_RUNNING : AUTO_TRY_IT_RUNNING_NO_DB) : null),
     };
@@ -466,7 +469,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
       if (!f.worktree || fs.realpathSync(f.worktree) !== fs.realpathSync(w.worktree)) throw new Error('its worktree is not the one Starbase made');
       const pw = playwright();
       return {
-        worktree: w.worktree, featureDir: f.dir, home, stateDir: state.dir, gitCommonDir: w.gitCommonDir, temp: makeLockTemp({ featureDir: f.dir }), ports: ownPorts(),
+        worktree: w.worktree, featureDir: f.dir, home, stateDir: state.dir, gitCommonDir: w.gitCommonDir, temp: makeLockTemp({ featureDir: f.dir }), ports: [...ownPorts(), ...(await busyPorts())],
         read: [...(pw ? [packagesOf(pw.script)] : []), env.PLAYWRIGHT_BROWSERS_PATH || path.join(home, 'Library', 'Caches', 'ms-playwright')].filter((d) => fs.existsSync(d)),
       };
     } catch (err) { throw new EvidenceError(409, `This job runs in a locked workspace, and its recording's lock can't be made (${String(err?.message ?? err).replace(/\.$/, '')}), so nothing was recorded.`, { code: 'no-lock' }); }
@@ -581,6 +584,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
     } finally {
       holding.delete(f.slug);
       autoHolding.delete(f.slug);
+      await server.takeBack();
       server.releaseHis(); // Starbase's own reads of his database go again
       // However it ended (recorded, refused, Playwright dead part way), the card and the page stop saying a line runs.
       if (progress.delete(f.slug)) events.emit('evidence', f.slug, { slug: f.slug, outcome: 'progress', at: new Date().toISOString(), progress: null });

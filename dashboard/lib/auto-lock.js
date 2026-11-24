@@ -39,6 +39,8 @@
 //     own, of which it may write only the part Claude Code uses for locked commands, and its caches.
 //   - Links: a link is judged where it lands; hard links are refused. Letter case and letters that look the same to the
 //     disk: the sandbox compares as the disk does. /private: a path that is written one way and is another is given twice.
+//   - The worktree's own settings files (.env, .env.local: Starbase puts one there for a recording): not read, nor moved to a
+//     name that is, nor made. A tracked .env.example, .sample or .test is.
 //   - A path that isn't there yet: denied as a name, or by a glob.
 // What stays open, accepted: a locked command can read the arguments and environment of the person's other processes (sysctl
 // kern.procargs2, what `ps eww` reads): neither Claude Code's profile nor an option of it stops that. So nothing Starbase
@@ -136,6 +138,28 @@ export function allBut(start, names) {
 }
 /** Keeps a folder (and every folder above it) from being moved or removed: a denied name in it that nothing uses. */
 const pin = (dir) => `${dir}/[~]*`;
+
+/**
+ * The settings files with no secret in them that the repository tracks, by what follows `.env.`: of example, sample and test,
+ * those in the commit its own checkout is at (never the job's index or branch, which the job writes).
+ */
+export function trackedSamples(gitCommonDir) {
+  let list = '';
+  try { list = execGitSync([`--git-dir=${gitCommonDir}`, 'ls-tree', '-r', '-z', '--name-only', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, timeout: 30_000 }); } catch { return []; }
+  const names = new Set(list.split('\0').map((f) => path.posix.basename(f)));
+  return ['example', 'sample', 'test'].filter((n) => names.has(`.env.${n}`));
+}
+/**
+ * Globs for every .env and .env.<name> under a folder but .env.<kept>: told apart by their first two letters, to be short
+ * (a name that starts like a kept one, with no dot in it, stays open).
+ */
+function settingsFiles(dir, kept) {
+  const at = `${dir}/**/.env`;
+  if (!kept.length) return [at, `${at}.*`];
+  const not = (letters) => `${notOneOf(letters).slice(0, -1)}${BEYOND_ASCII.slice(1)}`;
+  const firsts = unique(kept.map((n) => n[0]));
+  return [at, `${at}.*.*`, `${at}.${not(firsts)}*`, ...firsts.map((f) => `${at}.${f}${not(unique(kept.filter((n) => n[0] === f).map((n) => n[1])))}*`)];
+}
 
 // ---------- git's pointers ----------
 
@@ -455,7 +479,7 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
     ...CLAUDE_READ.map((n) => `${claude}/${n}`), ...skills, `${claude}/projects/${wt.replace(/[^A-Za-z0-9]/g, '-')}`,
     ...landingsOf(skills, house, secret), ...whereGitIs(),
   ]);
-  const denyRead = unique([...both(house), ...CLOSED, `${house}/.config/git/credentials`]);
+  const denyRead = unique([...both(house), ...CLOSED, `${house}/.config/git/credentials`, ...both(wt).flatMap((w) => settingsFiles(w, trackedSamples(git)))]);
   const held = [wt, job, git, tmp].flatMap(both);
   const jobs = otherJobs.map((j) => usable(j, 'another job\'s folder')).filter((j) => !sameReal(j, job));
   if (jobs.flatMap(both).some((j) => held.some((h) => inside(h, j)))) fail('another job\'s folder holds this one\'s');

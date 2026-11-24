@@ -37,8 +37,9 @@
 //     `> file` is written inside Claude Code's lock. .next is moved by a program under the job's own profile, so a link
 //     put on the way can only lead where the job may write anyway.
 //   - sandbox-exec, which starts outside the profile: with a fixed environment; everything else is given inside, by env.
-//   - A recording's profile allows what isn't denied (Chromium needs it): its denials are each of the above, by name. Left: its
-//     network is today's (all but his server, Postgres, Starbase's ports and sockets), as are services not on the list.
+//   - A recording's profile allows what isn't denied (Chromium needs it): its denials are each of the above, by name. Its
+//     network is this computer only, without the ports that listened before it. Left: services not on the list; and what it
+//     read (the settings file) it can write into the worktree, where a build, which has HTTPS, can read it.
 //   - Left, accepted: HTTPS to anywhere, DNS, and the local network's port 443, so what it can read can leave (the job's own
 //     folders); a program that leaves its process group outlives the run, still under its profile.
 
@@ -46,7 +47,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { both, CLOSED, folder, inside, lockedEnv, programFolders, realOf, scratchOf, usable, whereGitIs } from './auto-lock.js';
+import { both, CLOSED, folder, inside, lockedEnv, programFolders, realOf, scratchOf, trackedSamples, usable, whereGitIs } from './auto-lock.js';
 import { commandIn, insideLine, onlyShows, quoted, readCommand } from './auto-outside.js';
 import { SECRET_DIRS, SECRET_FILES, tooWideRoot } from './auto-rules.js';
 
@@ -189,7 +190,7 @@ function jobPlaces({ worktree, home, stateDir, temp, gitCommonDir = null, execPa
   if (git.some((g) => inside(wt, g) || inside(house, g))) fail('the repository\'s git folder is too wide');
   const bin = path.dirname(execPath);
   const programs = unique([...programFolders(house, { execPath, searchPath: '', closed: [state] }), bin, ...(path.basename(bin) === 'bin' && fs.existsSync(path.join(path.dirname(bin), 'lib')) ? [path.join(path.dirname(bin), 'lib')] : [])].flatMap(both));
-  return { wt, house, state, scratch, git, programs };
+  return { wt, house, state, scratch, git, programs, samples: git.length ? trackedSamples(git[0]) : [] };
 }
 
 // ---------- the build's profile ----------
@@ -220,6 +221,8 @@ export function buildProfile({ worktree, home, stateDir, ports = [], temp, gitCo
     ...reads({ home: p.house, stateDir: p.state, open: [...write, ...p.git, ...p.programs, ...whereGitIs()] }),
     ...rule('allow', 'file-write*', [...under(write), '(literal "/dev/null")']),
     ...neverWritten(p.wt, write),
+    // The worktree's settings files: not read, and so not moved to another name or into another folder either.
+    `(deny file-read* file-write-unlink (require-all (subpath ${text(p.wt)}) (regex #"/\\.env(\\.[^/]*)?$")${p.samples.map((n) => ` (require-not (regex #"/\\.env\\.${n}$"))`).join('')}))`,
     '(allow network-inbound (local tcp "localhost:*"))',
     '(allow network-outbound (remote tcp "localhost:*") (remote tcp "*:443") (literal "/private/var/run/mDNSResponder"))',
     ...rule('allow', 'network-bind network-inbound network-outbound', under([p.scratch])), // unix sockets
@@ -252,7 +255,9 @@ const SERVICES = [
   'com\\.apple\\.SecurityServer', 'com\\.apple\\.securityd', 'com\\.apple\\.secd', 'com\\.apple\\.security\\.', 'com\\.apple\\.ctkd', 'com\\.apple\\.tccd', 'com\\.apple\\.authd', 'com\\.apple\\.pasteboard', 'com\\.apple\\.pbs', 'com\\.apple\\.coreservices\\.appleevents', 'com\\.apple\\.coreservices\\.launch',
   'com\\.apple\\.coreservices\\.quarantine', 'com\\.apple\\.lsd', 'com\\.apple\\.launchservices', 'com\\.apple\\.Finder', 'com\\.apple\\.systemevents', 'com\\.apple\\.hiservices', 'com\\.apple\\.ScriptMonitor', 'com\\.apple\\.scripting', 'com\\.apple\\.siri', 'com\\.apple\\.shortcuts', 'com\\.apple\\.backgroundtaskmanagement',
   'com\\.apple\\.smd', 'com\\.apple\\.ServiceManagement', 'com\\.apple\\.xpc\\.smd', 'com\\.apple\\.usernotifications', 'com\\.apple\\.notificationcenter', 'com\\.apple\\.screencapture', 'com\\.apple\\.replayd', 'com\\.apple\\.accessibility', 'com\\.apple\\.universalaccess', 'com\\.apple\\.universalAccess', 'com\\.apple\\.DiskArbitration', 'com\\.apple\\.diskarbitrationd',
-  'com\\.apple\\.installd', 'com\\.apple\\.system_installd', 'com\\.apple\\.remoted', 'com\\.apple\\.CoreSimulator', 'com\\.apple\\.sharingd', 'com\\.apple\\.FileCoordination', 'com\\.apple\\.FileProvider', 'com\\.apple\\.bird', 'com\\.apple\\.containermanagerd', 'com\\.apple\\.Spotlight', 'com\\.apple\\.quicklook', 'com\\.googlecode\\.iterm2', 'com\\.google\\.', 'com\\.docker\\.',
+  'com\\.apple\\.installd', 'com\\.apple\\.system_installd', 'com\\.apple\\.remoted', 'com\\.apple\\.CoreSimulator', 'com\\.apple\\.sharingd', 'com\\.apple\\.FileCoordination', 'com\\.apple\\.FileProvider', 'com\\.apple\\.bird', 'com\\.apple\\.containermanagerd', 'com\\.apple\\.Spotlight', 'com\\.apple\\.quicklook', 'com\\.googlecode\\.iterm2',
+  // and those that use the network for the one who asks
+  'com\\.apple\\.nsurlsessiond', 'com\\.apple\\.nsurlstorage', 'com\\.apple\\.mDNSResponder', 'com\\.apple\\.dnssd', 'com\\.apple\\.trustd', 'com\\.apple\\.networkserviceproxy', 'com\\.apple\\.softwareupdate', 'com\\.apple\\.mobileasset', 'com\\.apple\\.cloudd', 'com\\.apple\\.apsd', 'com\\.apple\\.accountsd', 'com\\.apple\\.identityservices', 'com\\.apple\\.WebKit', 'com\\.google\\.', 'com\\.docker\\.',
 ];
 
 /**
@@ -284,9 +289,11 @@ export function recordingRules({ worktree, featureDir, home, stateDir, gitCommon
     `(deny file-write-create (require-all (subpath ${text(evidence)}) (require-not (vnode-type REGULAR-FILE)) (require-not (vnode-type DIRECTORY))))`,
     ...neverWritten(p.wt, write),
     `(deny mach-lookup ${SERVICES.map((s) => `(global-name-regex #"^${s}")`).join(' ')})`,
+    // This computer only: it reads the settings file, whose secrets must not leave. No name is looked up elsewhere either.
+    '(deny network-outbound (remote ip "*:*"))', '(allow network-outbound (remote ip "localhost:*"))',
     ...unique([...NEVER_PORTS, ...ports]).map((n) => `(deny network-outbound (remote tcp "*:${n}"))`),
     '(deny network-outbound (remote unix-socket))',
-    ...rule('allow', 'network-outbound', [...under([p.scratch]), '(literal "/private/var/run/mDNSResponder")']),
+    ...rule('allow', 'network-outbound', under([p.scratch])),
     ...always(),
   ];
 }

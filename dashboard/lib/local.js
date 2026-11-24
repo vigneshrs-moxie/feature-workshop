@@ -467,6 +467,7 @@ export class LocalRunner extends EventEmitter {
       if (!ignored.ok) throw new Error(`${path.basename(rule.to)} isn’t ignored by git in this worktree, so it could be committed by mistake. Not writing it.`);
     }
     let copied = false;
+    const put = []; // the files that were not there
     const changed = [];
     const notes = [];
     for (const rule of w.files) {
@@ -479,6 +480,7 @@ export class LocalRunner extends EventEmitter {
         if (!source || !exists(source)) throw new Error(`Your main folder has no ${path.basename(rule.from)} to copy (looked in ${source ?? 'the main checkout'}).`);
         text = await fsp.readFile(source, 'utf8');
         copied = true;
+        put.push(file);
       }
       const got = envChanges(text, port, rule);
       if (locked) insideWorktree(w.root, file, setEnvKeys(text, got.values));
@@ -490,7 +492,24 @@ export class LocalRunner extends EventEmitter {
       notes.push(...got.notes);
     }
     this.#changed(f.slug);
-    return { copied, changed, notes, port };
+    return { copied, changed, notes, port, ...(locked ? { put } : {}) };
+  }
+
+  /**
+   * Takes back the settings files a locked job's recording put in its worktree (setupEnv's put). The worktree is hostile, so
+   * each is removed by a program that may write nothing but that one path, judged where it lands: a folder on the way
+   * swapped for a link leads to nothing. true when none is left.
+   */
+  async takeBackEnv(f, put) {
+    let gone = true;
+    for (const file of put) {
+      const at = path.join(realOf(f.worktree), path.relative(f.worktree, file));
+      const run = sandboxed('/bin/rm', ['-f', at], `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write-unlink (literal ${JSON.stringify(at)}))`);
+      await sh(run.file, run.args, { env: {}, timeout: 10_000 });
+      if (fs.lstatSync(at, { throwIfNoEntry: false })) gone = false;
+    }
+    if (put.length) this.#changed(f.slug);
+    return gone;
   }
 
   // ----- dev server -----
