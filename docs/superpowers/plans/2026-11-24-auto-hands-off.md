@@ -15,7 +15,7 @@
 - Jobs with Auto off, stacks' sections, and Auto jobs already started: no behaviour change. Only a job whose Auto record has `locked: true` gets the lock.
 - Every new safety check fails closed: a throw, a missing folder or a failed lookup means "refused" or "asks", never "allowed".
 - Existing safety tests stay and pass. A test may change only where the spec names the new behaviour; say which and why in the commit.
-- UI and notice text: plain words, no long dashes, "Starbase" never "feature-workshop".
+- UI and notice text: plain words, no long dashes, always "Starbase", never its old name.
 - macOS only for real-lock tests: skip on other platforms with `{ skip: process.platform !== 'darwin' }`.
 - Tests never touch the owner's Postgres, `~/.starbase`, `~/.claude/feature-work`, GitHub or Orbit. Temp folders only.
 - Never run `rm`, `git clean`, `git reset --hard`, `git stash`, `git push`, `gh`, or anything on port 4477. Never restart Starbase. Remove a file you made with `git rm` or leave it.
