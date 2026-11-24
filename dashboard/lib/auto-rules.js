@@ -248,8 +248,9 @@ function judgeCardOf(inp, ctx) {
 
 // ---------- secret places (T3a) and files that run code later (T3h) ----------
 
-const SECRET_DIRS = ['.ssh', '.aws', '.gnupg', '.config/gh', '.config/gcloud', '.azure', '.docker', '.kube', '.starbase', 'Library/Keychains'];
-const SECRET_FILES = ['.claude.json', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.zsh_history', '.bash_history'];
+// Under the home folder. A locked job (auto-lock.js) is never given a folder of these to read.
+export const SECRET_DIRS = Object.freeze(['.ssh', '.aws', '.gnupg', '.config/gh', '.config/gcloud', '.azure', '.docker', '.kube', '.starbase', 'Library/Keychains']);
+export const SECRET_FILES = Object.freeze(['.claude.json', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.zsh_history', '.bash_history']);
 const SECRET_NAME = /^(\.env(\..*)?|id_rsa.*|id_ed25519.*|.*\.(pem|key|p12))$/i;
 const MAC = process.platform === 'darwin';
 const fold = (x) => (MAC ? String(x).toLowerCase() : String(x));

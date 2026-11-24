@@ -121,6 +121,25 @@ test('push: git push <remote> <branch> from the worktree, no flags, to a local b
   assert.deepEqual(JSON.parse(JSON.stringify(audit)), [{ action: 'gh-write', what: 'push', featureDir: base.featureDir, slug: base.slug, yes: 'Send back round 1 on PR #2', command: 'git push origin feature/x', ok: true }]);
 });
 
+test('push: with noHooks (a workspace Starbase made) no hook of the worktree is run; without it, as before', async () => {
+  const { clone } = await forkAndClone();
+  const marker = path.join(clone, 'ran');
+  const hooks = path.join(clone, 'app-hooks');
+  await fs.mkdir(hooks);
+  await fs.writeFile(path.join(hooks, 'pre-push'), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+  await git(clone, 'config', 'core.hooksPath', 'app-hooks');
+  const { w, gitCalls, audit } = writer();
+  let res = await w.push({ ...base, yes: Y(), dir: clone, remote: 'origin', branch: 'feature/x', noHooks: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.command, 'git push origin feature/x');
+  assert.deepEqual(gitCalls.filter((a) => a.includes('push')), [['-c', 'core.hooksPath=/dev/null', 'push', 'origin', 'feature/x']]);
+  await assert.rejects(fs.lstat(marker));
+  assert.equal(audit[0].command, 'git push origin feature/x');
+  for (const noHooks of [undefined, false, 'yes', 1]) await w.push({ ...base, yes: Y(), dir: clone, remote: 'origin', branch: 'feature/x', noHooks });
+  assert.equal(gitCalls.filter((a) => a[0] === 'push').length, 4);
+  assert.ok(await fs.lstat(marker), 'the hook is real');
+});
+
 test('push never forces: a branch spelled like a flag, a refspec or a force (+) is refused before git runs', async () => {
   const { clone } = await forkAndClone();
   const gitCalls = [];

@@ -48,7 +48,7 @@ export async function checkWorktree(worktree, repoPath, { fetch = true, jobDir =
   const gitDir = await git(wt, ['rev-parse', '--git-dir']);
   if (!common.ok || !gitDir.ok || real(path.resolve(wt, common.out)) === real(path.resolve(wt, gitDir.out))) return { ok: false, reason: 'That’s a main checkout, not a worktree. Only worktrees are removed.' };
   if (repoPath && real(repoPath) === wt) return { ok: false, reason: 'That’s your main folder. Only the job’s own worktree is removed.' };
-  const status = await git(wt, ['status', '--porcelain', '--untracked-files=normal']);
+  const status = await git(wt, ['status', '--porcelain', '--ignore-submodules=all', '--untracked-files=normal']);
   if (!status.ok) return { ok: false, reason: 'Couldn’t read the worktree’s state.' };
   const changed = status.out ? status.out.split('\n').length : 0;
   if (changed) return { ok: false, reason: `It has changes that aren’t committed (${changed} file${changed === 1 ? '' : 's'}). Commit or discard them first.` };
@@ -91,7 +91,7 @@ export async function removeWorktree(worktree, repoPath, opts = {}) {
   // Did git delete some of it before stopping? Gone files show as deletions; a vanished folder needs a prune.
   let partly = !fs.existsSync(check.path);
   if (!partly) {
-    const st = await git(check.path, ['status', '--porcelain']);
+    const st = await git(check.path, ['status', '--porcelain', '--ignore-submodules=all']);
     partly = !st.ok || /^( D|D )/m.test(st.out);
   }
   const why = rm.killed ? 'it took too long' : rm.err.split('\n')[0] || 'unknown error';

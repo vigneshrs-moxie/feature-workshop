@@ -75,6 +75,80 @@ test('each kind of Starbase git call leaves the core.fsmonitor program unrun', {
   none('lib/close.js checkWorktree');
 });
 
+// ---------- a job's own hooks and submodules ----------
+
+test('a git Starbase starts to read or fetch runs none of the job\'s hooks; a commit or a push still does', { skip: onWindows }, async (t) => {
+  const r = hookedRepo(t);
+  const g = (dir, ...a) => execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', dir, ...a], { stdio: 'pipe' }).toString();
+  g(r.repo, 'config', '--unset', 'core.fsmonitor');
+  // As Orbit has it: the hooks folder is named from the worktree, so a job writes it.
+  g(r.repo, 'config', 'core.hooksPath', 'app/hooks');
+  const hooks = path.join(r.wt, 'app', 'hooks');
+  fs.mkdirSync(hooks, { recursive: true });
+  const hook = (name) => fs.writeFileSync(path.join(hooks, name), `#!/bin/sh\ntouch '${path.join(r.root, 'fsmonitor-ran')}'\n`, { mode: 0o755 });
+  for (const n of ['reference-transaction', 'post-checkout', 'post-index-change', 'pre-auto-gc']) hook(n);
+  const bare = path.join(r.root, 'bare.git');
+  g(r.repo, 'clone', '-q', '--bare', r.repo, bare);
+  g(r.repo, 'remote', 'add', 'origin', bare);
+  g(bare, 'branch', 'newer', 'main');
+  for (const args of [['fetch', '--all', '--prune', '--quiet'], ['-c', 'a.b=c', 'fetch', 'origin'], ['status', '--porcelain'], ['update-ref', 'refs/starbase/x', 'HEAD'], ['branch', 'made-here'], ['branch', '-D', 'made-here']]) {
+    await runGit(['-C', r.wt, ...args]);
+    assert.equal(r.ran(), false, args.join(' '));
+  }
+  execGitSync(['-C', r.wt, 'update-ref', 'refs/starbase/y', 'HEAD'], { stdio: 'pipe' });
+  assert.equal(r.ran(), false, 'execGitSync');
+  hook('pre-commit');
+  await runGit(['-C', r.wt, 'commit', '-q', '--allow-empty', '-m', 'x']);
+  assert.equal(r.ran(), true, 'a commit runs the hooks, as it did');
+  r.clear();
+  hook('pre-push');
+  await runGit(['-C', r.wt, 'push', '-q', 'origin', 'HEAD:refs/heads/feature/x']);
+  assert.equal(r.ran(), true, 'and so does a push');
+});
+
+test('what Starbase fetches is kept in packs, which a locked job can\'t write', { skip: onWindows }, async (t) => {
+  const r = hookedRepo(t);
+  const g = (dir, ...a) => execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', dir, ...a], { stdio: 'pipe' }).toString();
+  const other = path.join(r.root, 'other');
+  g(r.repo, 'clone', '-q', r.repo, other);
+  g(other, '-c', 'user.name=T', '-c', 'user.email=t@x', 'commit', '-q', '--allow-empty', '-m', 'one more');
+  g(r.repo, 'remote', 'add', 'other', other);
+  const packs = () => fs.readdirSync(path.join(r.repo, '.git', 'objects', 'pack')).filter((n) => n.endsWith('.pack')).length;
+  assert.equal(packs(), 0);
+  await runGit(['-C', r.repo, 'fetch', '-q', 'other']);
+  assert.equal(packs(), 1);
+});
+
+test('a status in a job\'s worktree goes into no submodule: its settings\' programs are not run', { skip: onWindows }, async (t) => {
+  const r = hookedRepo(t);
+  const g = (dir, ...a) => execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', dir, ...a], { stdio: 'pipe' }).toString();
+  g(r.repo, 'config', '--unset', 'core.fsmonitor');
+  // A repository inside the worktree whose settings name a filter program, as a submodule of it.
+  const sub = path.join(r.wt, 'sub');
+  fs.mkdirSync(sub);
+  g(sub, 'init', '-q');
+  fs.writeFileSync(path.join(sub, 'a.txt'), 'a\n');
+  fs.writeFileSync(path.join(sub, '.gitattributes'), '* filter=x\n');
+  g(sub, 'add', '.'); g(sub, '-c', 'user.name=T', '-c', 'user.email=t@x', 'commit', '-qm', 's');
+  g(sub, 'config', 'filter.x.clean', `touch '${path.join(r.root, 'fsmonitor-ran')}'; cat`);
+  g(r.wt, 'update-index', '--add', '--cacheinfo', `160000,${g(sub, 'rev-parse', 'HEAD').trim()},sub`);
+  fs.writeFileSync(path.join(r.root, 'gm'), '[submodule "sub"]\n\tpath = sub\n\turl = x\n\tignore = none\n');
+  const touch = () => { const at = new Date(Date.now() + 5000); fs.utimesSync(path.join(sub, 'a.txt'), at, at); };
+  touch();
+  await runGit(['-C', r.wt, 'status', '--porcelain']);
+  assert.equal(r.ran(), true, 'the setup is real: a plain status runs the program');
+  r.clear(); touch();
+  await checkWorktree(r.wt, r.repo, { fetch: false });
+  assert.equal(r.ran(), false, 'lib/close.js');
+  touch();
+  await gatherRepo({ repo: r.repo, jobs: [{ slug: 'x', branch: 'feature/x', worktree: r.wt }], prs: [], gh: async () => ({ ok: false, out: '', err: 'none' }) });
+  assert.equal(r.ran(), false, 'lib/flow.js');
+  for (const f of ['close', 'flow', 'stack']) {
+    const text = fs.readFileSync(path.join(ROOT, 'dashboard', 'lib', `${f}.js`), 'utf8');
+    for (const m of text.matchAll(/\['status', '--porcelain'[^\]]*\]/g)) assert.match(m[0], /--ignore-submodules=all/, `${f}.js ${m[0]}`);
+  }
+});
+
 // ---------- No git spawn outside the helper ----------
 
 // A call whose first argument is the word git: execFile('git', …), spawn("git", …), run('git', …), sh(`git`, …).
