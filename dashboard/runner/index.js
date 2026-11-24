@@ -707,7 +707,7 @@ export async function createRunner(config) {
   };
   const gateOf = (f, runActive) => ({ slug: f.slug, briefNumber: f.currentBrief?.number ?? null, briefAt: f.currentBrief?.at ?? null, waitingSince: waitStart(f), runActive: Boolean(runActive) });
   // A job whose Auto is on and not stopped: its decision is Auto's (Auto answers it, or stops and tells you), so it is never
-  // parked and never reminded, waiting for its turn to test or not. The one rule, on a job or its card: the waiting check
+  // parked and never reminded, waiting for its recording or not. The one rule, on a job or its card: the waiting check
   // (checkWaitingNow) and the board's "you wrote while waiting" (boardCards) use it too.
   const autoDecides = (f) => f?.auto?.on === true && !f.auto.stopped;
   const gateParked = (f, runActive) => isParkable(f) && !closedOff(f) && !autoDecides(f) && parking.isParked(gateOf(f, runActive));
@@ -1084,7 +1084,7 @@ export async function createRunner(config) {
   let roundStateOf = () => null;
   // The evidence recording's words for a job while Playwright runs it (set once the evidence door exists, below).
   let testingOf = () => null;
-  // Whether an Auto job's go-ahead into Test waits for its turn (runner/auto.js; set once Auto's pass exists, below).
+  // Whether an Auto job's recording waits its turn (runner/evidence.js; set once the evidence door exists, below).
   let waitingToTestOf = () => false;
   function boardCard(f, run) {
     const ids = STAGES.map((s) => s.id).filter((id) => !f.skipped.includes(id));
@@ -1151,8 +1151,8 @@ export async function createRunner(config) {
       parked: gateParked(f, active),
       finish,
       // Auto mode (lib/auto.js): on, ran, stopped, deciding, and whether this job's level allows it; its
-      // Auto group (none when closed); whether its go-ahead into Test waits for the test place (runner/auto.js).
-      auto: autoCardView(f.auto, { level: f.level, suggestedLevel: f.suggestedLevel, closed: Boolean(f.closed), waitingToTest: waitingToTestOf(f.dir) }),
+      // Auto group (none when closed); whether its recording waits its turn behind another's (runner/evidence.js).
+      auto: autoCardView(f.auto, { level: f.level, suggestedLevel: f.suggestedLevel, closed: Boolean(f.closed), waitingToTest: f.auto?.on === true && waitingToTestOf(f.slug) }),
       // Its evidence being recorded now, by line ("Recording evidence: line 4 of 19"; runner/evidence.js), else null.
       testing: testingOf(f.slug),
       // The PR hand-offs waiting on someone (lib/nudges.js): the Desk's nudge items.
@@ -1801,7 +1801,7 @@ export async function createRunner(config) {
     // Never the lane of a branch only guessed (ownLane); a job just starting has no record yet.
     const bySlug = new Map(list.map((f) => [f.slug, f]));
     return cards.map((c) => {
-      const waits = { pending: pending.filter((p) => p.slug === c.slug), handled: (id) => auto.handlingCard(id) };
+      const waits = { pending: pending.filter((p) => p.slug === c.slug), handled: (id) => auto.handlingCard(id), recordingFirst: auto.waitsForRecording(bySlug.get(c.slug)?.dir) };
       // autoHas: what waits here is Auto's to answer, so nothing counts it as waiting for the person (lib/snapshot.js).
       return { ...c, ...(autoHas(c, waits) ? { autoHas: true } : {}), ...laneFor(c, { lane: ownLane(bySlug.get(c.slug) ?? c, flowLanes), ...waits }) };
     });
@@ -2439,6 +2439,7 @@ export async function createRunner(config) {
       return ctx && typeof cwd === 'string' && cwd ? { ...ctx, cwd } : ctx;
     },
     // The Foreman suggests L1, L2 or L3 above the job's level: applied before the gate is answered (raise only).
+    recording: (job) => local_.evidence.recordingState(job.slug), // how its recording stands, for the go-ahead to PR #1
     raiseLevel: async (job, level) => {
       const f = await featureBySlug(job.slug);
       if (f) await setLevelAutomatically(f, level, { how: 'chose', note: `Level set to L${level} automatically (Foreman L${level}; the higher one wins).`, rules: null, foreman: level });
@@ -2450,7 +2451,6 @@ export async function createRunner(config) {
     // Auto is done with a card that still waits: it is the person's now, and the pages are told.
     left: (card) => { invalidate(); showPermission(card); },
   });
-  waitingToTestOf = (dir) => auto.waitingToTest(dir);
 
   // The finish line (lib/finish.js) and the flow map. "Done" is told once, when a job crosses the
   // line you set, whatever crossed it (a PR merged, Mark done); reaching staging or main after that
@@ -4454,11 +4454,11 @@ export async function createRunner(config) {
     async snapshot(pageMeta) {
       const list = await features();
       const jobs = groupCards(await boardCards(list));
-      // The Auto queue (lib/auto-queue.js): the places and the Inbox's Auto groups. testing: the test place's holder (auto.testHolder).
+      // The Auto queue (lib/auto-queue.js): the places and the Inbox's Auto groups. testing: the job whose recording holds the test place (runner/evidence.js testHolder).
       const autoQueue = autoQueueView({
         setting: autoStartSetting, paused: autoStartView().paused, cards: jobs, items: await withJobs(orbitInbox.view().items ?? [], list),
         failed: autoStarter.failedList(), started: autoStarter.startedList(), hadJobs: autoStarter.hadJobList(), places: autoPlaces(list),
-        testing: auto.testHolder?.() ?? null,
+        testing: local_.evidence.testHolder(),
       });
       return {
         meta: await meta(pageMeta), jobs,
@@ -4709,7 +4709,7 @@ export async function createRunner(config) {
     /** Settings → Repos (site/routes-repos.js): the registry's list, add, remove and check. On a first start the list is seeded from the recent repositories. */
     // A repository added or forgotten is a settings change: the site link offers the website's Start form the new list.
     repos: ((door) => ({ ...door, add: async (x) => afterRepoChange(await door.add(x)), remove: async (p) => afterRepoChange(await door.remove(p)) }))(reposDoor(local.registry, { recent: () => repoList() })),
-    evidence: (await import('./evidence.js')).evidenceRunner({ jobs: features, local, state, events, on, demo: DEMO, env, onAutoDbProblem, stopAuto: stopAutoFor }), // evidence at the test stage: runner/evidence.js, site/routes-evidence.js
+    evidence: (await import('./evidence.js')).evidenceRunner({ jobs: features, local, state, events, on, demo: DEMO, env, onAutoDbProblem }), // evidence at the test stage: runner/evidence.js, site/routes-evidence.js
     /** Pasted pictures for pin notes (Task 17): saved in the job's own folder (lib/pictures.js, site/routes-pictures.js). */
     pictures: {
       save: async (slug, bytes) => savePicture((await jobOf(slug)).dir, bytes),
@@ -4787,11 +4787,14 @@ export async function createRunner(config) {
     changed() { invalidate(); notifyChange(); },
   };
   testingOf = (slug) => local_.evidence.progressWords(slug);
+  waitingToTestOf = (slug) => local_.evidence.waitsTurn(slug);
   // A recording's line moving, or its progress gone, changes that job's card (`testing`, its lane): the pages fetch
   // again. The card reads the progress live, so nothing cached is dropped. Lines that come close together make one
   // change (at most one per job each 150 ms, always one after the last).
   const testingMoved = new Map(); // slug -> its pending change
   on('evidence', (slug, data) => {
+    // A recording ended: the go-ahead to PR #1 may wait for it, so Auto's pass looks now (once the recorder has let go of it).
+    if (data?.outcome === 'recorded' || data?.outcome === 'not-recorded') setTimeout(() => { auto.pass(); }, 300).unref?.();
     if (data?.outcome !== 'progress' || !slug || testingMoved.has(slug)) return;
     testingMoved.set(slug, setTimeout(() => {
       testingMoved.delete(slug);

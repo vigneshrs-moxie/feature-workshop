@@ -866,11 +866,12 @@ async function autoWorld({ slugs = ['auto-job'], auto = { on: true }, original =
   const audits = [];
   const sends = [];
   const stops = [];
+  const world = { onProblem: () => {} }; // what the runner answers about a migration problem
   const door = evidenceRunner({
     jobs: async () => list, local, state: { audit: async (l) => { audits.push(l); } },
     events: { emit: (_name, _slug, data) => emitted.push(data) }, on: (name, fn) => { handlers[name] = fn; },
     env: { STARBASE_PLAYWRIGHT: pw },
-    onAutoDbProblem: (f, err) => { sends.push({ slug: f.slug, kind: 'auto-migration', err }); },
+    onAutoDbProblem: (f, err) => { sends.push({ slug: f.slug, kind: 'auto-migration', err }); return world.onProblem(f, err); },
     stopAuto: async (f, reason) => { stops.push({ slug: f.slug, reason }); return true; },
     autoTimes: { connectEveryMs: 100, connectForMs: 1500, lookAgainMs: 400, sessionsSettleMs: 0, ...times },
     ...(spawnFn ? { spawnFn } : {}),
@@ -883,7 +884,7 @@ async function autoWorld({ slugs = ['auto-job'], auto = { on: true }, original =
     // On Windows the stop waits only for the top process: what it started may still hold the folder for a moment.
     await fs.rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   };
-  return { top, list, local, door, handlers, emitted, audits, sends, stops, steps, log, pg, runs, done };
+  return Object.assign(world, { top, list, local, door, handlers, emitted, audits, sends, stops, steps, log, pg, runs, done });
 }
 
 /** Every command in the log is on Auto's database, with the original only ever a copy's source (and his, only to save a missing original). */
@@ -1620,20 +1621,21 @@ function holdAutoCopy(w, taken) {
   };
 }
 
-test('R7: the third refusal in a row is not tried again: Auto stops on the job with the reason', { timeout: 90_000, skip: NEEDS_SANDBOX }, async () => {
-  const { AUTO_DB_TAKEN, AUTO_DB_TAKEN_STOP, AUTO_DB_HIS_NEW_STOP } = await import('../runner/evidence.js');
-  assert.equal(AUTO_DB_HIS_NEW_STOP, 'Something new connected to your database each of the 3 times Auto\'s app started, so no recording was made. If that was your own app or a query of yours, switch Auto on again.');
-  assert.equal(AUTO_DB_TAKEN_STOP, 'Something stayed connected to Auto\'s copy of the database through 3 tries, so no recording was made. Stop whatever is using it, then switch Auto on again.');
+test('R7: the third refusal in a row is not tried again; it says why, and Auto is never stopped for it (ruling 6)', { timeout: 90_000, skip: NEEDS_SANDBOX }, async () => {
+  const { AUTO_DB_TAKEN, AUTO_DB_TAKEN_LAST, AUTO_DB_HIS_NEW_LAST } = await import('../runner/evidence.js');
+  assert.equal(AUTO_DB_HIS_NEW_LAST, 'Something new connected to your database each of the 3 times Auto\'s app started, so no recording was made. If that was your own app or a query of yours, press Record.');
+  assert.equal(AUTO_DB_TAKEN_LAST, 'Something stayed connected to Auto\'s copy of the database through 3 tries, so no recording was made. Stop whatever is using it, then press Record.');
   const w = await autoWorld({ times: { lookAgainMs: 600_000 } });
   try {
     holdAutoCopy(w, () => true);
     for (let i = 0; i < 2; i++) await assert.rejects(w.door.record('auto-job', { waitMs: 50_000 }), (err) => err.message === AUTO_DB_TAKEN);
     assert.deepEqual(w.stops, []);
-    await assert.rejects(w.door.record('auto-job', { waitMs: 50_000 }), (err) => err.message === AUTO_DB_TAKEN_STOP);
+    await assert.rejects(w.door.record('auto-job', { waitMs: 50_000 }), (err) => err.message === AUTO_DB_TAKEN_LAST);
     await settle(100);
-    assert.deepEqual(w.stops, [{ slug: 'auto-job', reason: AUTO_DB_TAKEN_STOP }]);
+    assert.deepEqual(w.stops, []);
+    assert.deepEqual(await w.door.recordingState('auto-job'), { state: 'failed', reason: AUTO_DB_TAKEN_LAST });
     const view = await w.door.view('auto-job');
-    assert.equal(view.problem.message, AUTO_DB_TAKEN_STOP);
+    assert.equal(view.problem.message, AUTO_DB_TAKEN_LAST);
     assert.notEqual(view.problem.waiting, true, 'not waiting to try again');
   } finally { await w.done(); }
 });
@@ -1664,6 +1666,131 @@ test('R8: on a job whose Auto already stopped, a migration that did not land sti
     await settle(100);
     assert.equal(w.sends[0]?.err.code, 'not-landed', 'passed on: the runner stops Auto, or tells him when there is nothing to stop');
   } finally { delete process.env.FAKE_PG_SILENT; await w.done(); }
+});
+
+// ---------- Hands-off Auto, Task 11: the test place is for the recording only ----------
+
+test('two Auto recordings: the second waits its turn, and the place and Auto\'s copy are taken only while a recording is made', { timeout: 90_000, skip: NEEDS_SANDBOX }, async () => {
+  const w = await autoWorld({ slugs: ['first-job', 'next-job'], times: { lookAgainMs: 600_000 } });
+  try {
+    assert.equal(w.door.testHolder(), null, 'both jobs are in Test and neither holds the place');
+    assert.deepEqual(await w.door.recordingState('first-job'), { state: 'queued' }, 'ready, and the next look queues it');
+    const hold = holdFirst(w);
+    await bothQueued(w, hold, { quiet: true });
+    assert.equal(w.door.testHolder(), 'first-job');
+    assert.deepEqual([w.door.waitsTurn('first-job'), w.door.waitsTurn('next-job')], [false, true]);
+    assert.deepEqual([(await w.door.view('first-job')).waitsTurn, (await w.door.view('next-job')).waitsTurn], [false, true]);
+    assert.deepEqual([await w.door.recordingState('first-job'), await w.door.recordingState('next-job')], [{ state: 'running' }, { state: 'queued' }]);
+    assert.equal(copiesOf(w, 'next-job'), 0);
+    // The second goes on to the review while its recording waits: it is still made when its turn comes.
+    w.list[1].stage = 'review';
+    hold.release();
+    await recordedNow(w, 'first-job');
+    await recordedNow(w, 'next-job');
+    assert.deepEqual(w.steps, ['copy first-job', 'copied first-job', 'stopped first-job', 'copy next-job', 'copied next-job', 'stopped next-job']);
+    assert.equal(w.door.testHolder(), null, 'let go at the end');
+    assert.equal(w.door.waitsTurn('next-job'), false);
+    assert.deepEqual(await w.door.recordingState('next-job'), { state: 'done', passed: 1, total: 3 }, 'the stand-in records one of three lines');
+    onAutoOnly(await w.log());
+  } finally { await w.done(); }
+});
+
+test('a recording that fails lets go of the place, the next is made, and Auto is not stopped', { timeout: 90_000, skip: NEEDS_SANDBOX }, async () => {
+  const w = await autoWorld({ slugs: ['first-job', 'next-job'], times: { lookAgainMs: 600_000 } });
+  try {
+    const pkg = path.join(w.list[0].worktree, 'app', 'package.json');
+    await fs.writeFile(pkg, (await fs.readFile(pkg, 'utf8')).replace('node dev.mjs', 'node -e 0')); // its app ends at once
+    const hold = holdFirst(w);
+    await bothQueued(w, hold);
+    hold.release();
+    await recordedNow(w, 'next-job');
+    assert.deepEqual(await w.door.recordingState('first-job'), { state: 'failed', reason: 'The app stopped before it was ready. Its output is in Try it.' });
+    assert.equal(w.door.testHolder(), null);
+    assert.deepEqual([w.stops, w.sends], [[], []]);
+  } finally { await w.done(); }
+});
+
+test('Auto stopped on a job while its recording is made: it ends as it began, then lets go of the place', { timeout: 90_000, skip: NEEDS_SANDBOX }, async () => {
+  const w = await autoWorld({ slugs: ['first-job', 'next-job'], times: { lookAgainMs: 600_000 } });
+  try {
+    const hold = holdFirst(w);
+    await bothQueued(w, hold);
+    w.list[0].auto = { ...w.list[0].auto, stopped: { reason: 'it needs you.', rule: 'blocked', at: OLD } };
+    assert.equal(w.door.testHolder(), 'first-job', 'the copy is in use until the recording has ended');
+    hold.release();
+    await recordedNow(w, 'next-job');
+    assert.deepEqual(w.steps, ['copy first-job', 'copied first-job', 'stopped first-job', 'copy next-job', 'copied next-job', 'stopped next-job']);
+    assert.equal(w.door.testHolder(), null);
+    onAutoOnly(await w.log());
+  } finally { await w.done(); }
+});
+
+test('a queued recording is not made for a job sent back to Build, closed or gone by its turn; back in Test it is made', { timeout: 120_000, skip: NEEDS_SANDBOX }, async () => {
+  for (const how of ['sent back', 'closed', 'gone']) {
+    const w = await autoWorld({ slugs: ['first-job', 'next-job'], times: { lookAgainMs: 600_000 } });
+    try {
+      const hold = holdFirst(w);
+      await bothQueued(w, hold, { quiet: true });
+      const next = w.list[1];
+      if (how === 'sent back') next.stage = 'implement';
+      if (how === 'closed') next.closed = true;
+      if (how === 'gone') w.list.splice(1, 1);
+      hold.release();
+      await recordedNow(w, 'first-job');
+      await settle(500);
+      assert.equal(copiesOf(w, 'next-job'), 0, how);
+      assert.deepEqual(hold.asked.filter((a) => a.slug === 'next-job'), [], how);
+      assert.equal(w.door.testHolder(), null, how);
+      if (how !== 'sent back') continue;
+      await nothingOf(w, 'next-job', hold.asked);
+      next.stage = 'test';
+      w.handlers.change();
+      await recordedNow(w, 'next-job');
+    } finally { await w.done(); }
+  }
+});
+
+test('what the recorder says of a job: off, none, waiting for a copy, done at an earlier commit', { timeout: 60_000, skip: NEEDS_PG_TOOLS }, async () => {
+  const w = await autoWorld({ times: { lookAgainMs: 600_000 } });
+  const job = w.list[0];
+  try {
+    job.options.evidence = 'off';
+    assert.deepEqual(await w.door.recordingState('auto-job'), { state: 'off' });
+    delete job.options.evidence;
+    // Past Test with nothing recorded and nothing queued (Starbase was restarted meanwhile): not made, and nothing waits for it.
+    job.stage = 'review';
+    assert.deepEqual(await w.door.recordingState('auto-job'), { state: 'none', reason: 'nothing was recorded for the tested commit' });
+    await fs.writeFile(path.join(job.dir, 'evidence', 'evidence.json'), JSON.stringify({ version: 1, commit: 'fff0000', at: OLD, level: 2, criteria: [] }));
+    assert.equal((await w.door.recordingState('auto-job')).state, 'none');
+    await fs.writeFile(path.join(job.dir, 'test-report.md'), 'No commit here.');
+    assert.deepEqual(await w.door.recordingState('auto-job'), { state: 'none', reason: 'the test report names no commit' });
+    // Put off: it waits.
+    job.stage = 'test';
+    await fs.writeFile(path.join(job.dir, 'test-report.md'), REPORT('abc1234def5'));
+    const free = holdSwitch(w);
+    await w.door.record('auto-job', { waitMs: 20_000 }).catch(() => {});
+    await putOff(w);
+    assert.deepEqual(await w.door.recordingState('auto-job'), { state: 'queued' });
+    assert.equal(w.door.testHolder(), null, 'a recording that waits for a copy holds nothing');
+    free();
+  } finally { await w.done(); }
+});
+
+test('a migration that fails: the go-ahead waits until the Foreman has been told', { timeout: 60_000, skip: NEEDS_SANDBOX }, async () => {
+  const w = await autoWorld({ migrate: 'fake' });
+  let tell;
+  w.onProblem = () => new Promise((r) => { tell = r; });
+  try {
+    process.env.FAKE_PG_FAIL = '0002_b';
+    await assert.rejects(w.door.record('auto-job', { waitMs: 50_000 }), /0002_b/);
+    await untilTrue(() => Boolean(tell), 'never passed on');
+    assert.deepEqual(await w.door.recordingState('auto-job'), { state: 'queued' });
+    tell({ sent: true });
+    await untilTrue(async () => (await w.door.recordingState('auto-job')).state === 'failed', 'still waits');
+    const { reason } = await w.door.recordingState('auto-job');
+    assert.match(reason, /0002_b/);
+    assert.doesNotMatch(reason, /s3cret-pw|postgres:|error line/);
+  } finally { delete process.env.FAKE_PG_FAIL; await w.done(); }
 });
 
 // ---------- Task 9 fix round 3 ----------

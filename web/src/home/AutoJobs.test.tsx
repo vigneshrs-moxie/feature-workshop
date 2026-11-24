@@ -15,7 +15,7 @@ const QUEUE: AutoQueue = { on: true, tag: 'auto', max: 5, working: 2, unfinished
 
 const JOBS: Job[] = [
   job('w1', 'running', { title: 'Gate code', stage: 'test', lane: 'working', laneReason: 'Recording evidence', auto: { on: true, ran: true, group: 'working' } }),
-  job('w2', 'running', { title: 'Cancellation email', stage: 'review', lane: 'working', laneReason: 'Waiting for its turn to test', auto: { on: true, ran: true, group: 'working', waitingToTest: true } }),
+  job('w2', 'running', { title: 'Cancellation email', stage: 'review', lane: 'working', laneReason: 'Waiting for its turn to record', auto: { on: true, ran: true, group: 'working', waitingToTest: true } }),
   job('n1', 'needs-you', { title: 'Customer notes', stage: 'plan', lane: 'needs-you', laneReason: 'Auto stopped: the Foreman says it is blocked', auto: { on: true, ran: true, stopped: { reason: 'the Foreman says it is blocked' }, group: 'needs-you' } }),
   job('t1', 'idle', { title: 'Payroll export', stage: 'spec', lane: 'needs-you', auto: { on: false, ran: true, tooBig: { at: '2026-11-12T09:00:00Z', reason: 'It touches billing, payroll and the portal.' }, group: 'needs-you' } }),
   job('r1', 'shipping', { title: 'Weekly hours email', stage: 'pr1', lane: 'in-review', level: 3, auto: { on: false, ran: true, finished: '2026-11-12T10:00:00Z', risky: 2, group: 'ready' } }),
@@ -65,9 +65,9 @@ for (const hosted of [false, true]) {
     it('a job waiting to test says so', () => {
       setup({ hosted });
       const card = within(group(/^Working/)).getByRole('link', { name: 'Cancellation email' }).closest('li')!;
-      expect(card).toHaveTextContent('Waiting for its turn to test');
+      expect(card).toHaveTextContent('Waiting for its turn to record');
       const other = within(group(/^Working/)).getByRole('link', { name: 'Gate code' }).closest('li')!;
-      expect(other).not.toHaveTextContent('Waiting for its turn to test');
+      expect(other).not.toHaveTextContent('Waiting for its turn to record');
     });
 
     it('Ready rows show the level and the risky calls', () => {
