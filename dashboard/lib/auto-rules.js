@@ -245,9 +245,12 @@ function judgeCardOf(inp, ctx) {
 
 // ---------- secret places (T3a) and files that run code later (T3h) ----------
 
-const SECRET_DIRS = ['.ssh', '.aws', '.gnupg', '.config/gh', '.config/gcloud', '.azure', '.docker', '.kube', '.starbase', 'Library/Keychains'];
-const SECRET_FILES = ['.claude.json', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.zsh_history', '.bash_history'];
+// Under the home folder. The lock's settings (auto-lock.js) refuse reads of the same lists.
+export const SECRET_DIRS = Object.freeze(['.ssh', '.aws', '.gnupg', '.config/gh', '.config/gcloud', '.azure', '.docker', '.kube', '.starbase', 'Library/Keychains']);
+export const SECRET_FILES = Object.freeze(['.claude.json', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.zsh_history', '.bash_history']);
 const SECRET_NAME = /^(\.env(\..*)?|id_rsa.*|id_ed25519.*|.*\.(pem|key|p12))$/i;
+/** Does this file name hold a secret, wherever the file sits? */
+export const isSecretFileName = (name) => SECRET_NAME.test(String(name));
 const MAC = process.platform === 'darwin';
 const fold = (x) => (MAC ? String(x).toLowerCase() : String(x));
 const homes = () => [...new Set([os.homedir(), physicalPath(os.homedir(), null)].filter(Boolean))];
