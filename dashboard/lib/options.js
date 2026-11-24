@@ -47,6 +47,16 @@ const workflowChoice = (v) => (WORKFLOW_CHOICES.includes(v) ? v : null);
  */
 export const EVIDENCE_CHOICES = ['auto', 'always', 'off'];
 const evidenceChoice = (v) => (EVIDENCE_CHOICES.includes(v) ? v : null);
+/**
+ * How hard an Auto job thinks (lib/auto-effort.js): options.json's `effort`, left out for the default
+ * (Settings → Workflow's Auto effort; High at L3). Used only while the job's Auto is on. The Foreman can
+ * write options.json too, so nothing above High counts.
+ */
+export const AUTO_EFFORTS = ['low', 'medium', 'high'];
+export const DEFAULT_AUTO_EFFORT = 'medium';
+const EFFORT_WORDS = { low: 'Low', medium: 'Medium', high: 'High' };
+/** A saved or sent effort as one of the three, else null. */
+export const autoEffortOf = (v) => (AUTO_EFFORTS.includes(v) ? v : null);
 
 /** Whether a job at `level` with the evidence option `choice` gets evidence recorded. No level yet: no. */
 export function evidenceOn(level, choice = 'auto') {
@@ -297,6 +307,10 @@ export function normalize(input = {}, { exists = (p) => fs.existsSync(p), previo
   out.skip = ids(SKIPPABLE).filter((s) => out.skip.includes(s)); // workflow order
   // Evidence at the test stage: the job's own choice, else what it had, else Auto (evidenceOn).
   out.evidence = evidenceChoice(input.evidence) ?? evidenceChoice(previous?.evidence) ?? 'auto';
+  // Effort (lib/auto-effort.js): the job's own choice, else what it had; anything else sent (null is the
+  // page's Default) takes it out, and it is the default again.
+  const effort = autoEffortOf(input.effort === undefined ? previous?.effort : input.effort);
+  if (effort) out.effort = effort;
   // Run as a stack (New job, the Inbox's Start as stack): the Foreman is the stack's coordinator.
   if (input.stack === true || (input.stack === undefined && previous?.stack === true)) out.stack = true;
   // Auto mode (lib/auto.js): only a literal true, at any level up to AUTO_MAX_LEVEL (L3: every level), and its time only with it. What
@@ -312,7 +326,7 @@ export function normalize(input = {}, { exists = (p) => fs.existsSync(p), previo
 /**
  * A job's options moved to another level (the level chip in the header, the LevelCard, the gate
  * card's level chip): the new level's stages, reviewers and Fable points, keeping the documents
- * provided, the notes and the fix rounds. Manual test and each model are kept only when they are
+ * provided, the notes, the fix rounds and the job's own effort. Manual test and each model are kept only when they are
  * the job's own choice, i.e. they differ from the OLD level's default; otherwise they follow the new
  * level (so L0→L1 brings L1's Opus build and your own testing, L1→L0 brings L0's Sonnet build).
  * Throws an Error with a plain message when something is off (as normalize does).
@@ -419,6 +433,8 @@ export function describeOptions(o) {
   else if (o.evidence === 'off') lines.push('Evidence: off. No screenshots or video at the test stage.');
   // The level guard is kept on purpose: never true at AUTO_MAX_LEVEL 3, it follows the constant if that changes.
   if (o.auto === true && !(isLevel(o.level) && o.level > AUTO_MAX_LEVEL)) lines.push(`Auto: ${PRODUCT}'s Auto answers each gate for the person, no hand test is asked for, and the job stops once PR #1 is open. The crew runs no database command: ${PRODUCT} applies the job's migrations to its own copy of the database when the job's turn to test comes.`);
+  // Only while Auto is on (it sets nothing otherwise), and only the job's own choice: the default says nothing.
+  if (o.auto === true && autoEffortOf(o.effort)) lines.push(`Effort: ${EFFORT_WORDS[o.effort]}. ${PRODUCT} sets it for you and the workers; the reviewers, the tester and the Fable check keep their own.`);
   if (o.stack) lines.push('Run as a stack: the human asked for one. You are its coordinator (stack.md): at plan, write stack.md (the sections, the files each owns, what each waits for, the merge order) and stop for approval on the Stack page.');
   if (o.notes) lines.push(`Notes: ${o.notes}`);
   if (o.from_session) lines.push(o.from_session.mode === 'continue'

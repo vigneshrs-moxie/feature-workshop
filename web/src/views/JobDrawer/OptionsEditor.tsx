@@ -1,6 +1,6 @@
 // The job drawer's Options tab: the job's options.json in full, replacing the classic Options page.
 // Level (with what moving there adds or drops), stages to skip, reviewers, fix rounds, testing it
-// yourself, Fable second looks, models, the documents provided (read only here) and process notes.
+// yourself, Fable second looks, models, the effort (used while Auto is on), the documents provided (read only here) and process notes.
 // Save posts the whole options (POST /api/job/:slug/options { options, updated_at }) and shows the
 // dashboard's summary of what it saved; the dashboard's refusals show inline, and a save after the
 // options changed elsewhere is refused (409 options-changed) with a Reload offered. Options choose
@@ -10,7 +10,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ApiError } from '../../api/client';
 import { WORKFLOW_CHOICES, type JobDetail, type LevelNumber, type WorkflowChoice } from '../../api/types';
 import { saveJobOptions } from '../../app/jobActions';
-import { ALL_FABLE_HINT, ALL_FABLE_NOTE, bodyFrom, FABLE, formFrom, levelDefaults, MODEL_ROLES, modelName, optionLists, PROCESS_NOTES_MAX, providedSkips, sameOptions, inOrder, type ModelRole, type OptionsForm } from '../../lib/jobOptions';
+import { ALL_FABLE_HINT, ALL_FABLE_NOTE, bodyFrom, EFFORT_HINT, EFFORT_NOTE, effortChoices, effortSetting, FABLE, formFrom, levelDefaults, MODEL_ROLES, modelName, optionLists, PROCESS_NOTES_MAX, providedSkips, sameOptions, inOrder, type ModelRole, type OptionsForm } from '../../lib/jobOptions';
 import { isLevel, LEVEL_NUMBERS, levelChange, levelLabel, lensNames } from '../../lib/levels';
 import { useWorkshop, useWorkshopState } from '../../state/store';
 import { Choice } from '../../components/Choice';
@@ -143,8 +143,8 @@ export function OptionsEditor({ slug, level: jobLevel, stage = null, kind = null
     ? { ...form, all_fable: true, models: { foreman: FABLE, build: FABLE, checks: FABLE } }
     : { ...form, all_fable: false, models: levelDefaults(form.level, levels, lists, { provided: {}, notes: '', review_rounds: 1 }, kind).models }));
   // Your own testing choice and models (ones that differ from the old level's) stay, as with the level chips.
-  const pickLevel = (n: LevelNumber) => edit(keepForeman(levelDefaults(n, levels, lists, { provided: form.provided, notes: form.notes, review_rounds: form.review_rounds, from: form }, kind)));
-  const resetToLevel = () => edit(keepForeman(levelDefaults(form.level, levels, lists, { provided: form.provided, notes: form.notes, review_rounds: 1 }, kind)));
+  const pickLevel = (n: LevelNumber) => edit(keepForeman(levelDefaults(n, levels, lists, { provided: form.provided, notes: form.notes, review_rounds: form.review_rounds, effort: form.effort, from: form }, kind)));
+  const resetToLevel = () => edit(keepForeman(levelDefaults(form.level, levels, lists, { provided: form.provided, notes: form.notes, review_rounds: 1, effort: form.effort }, kind)));
   const lockedSkips = providedSkips(form.provided, lists);
   // The stages the job's Always settings keep (not at L0, where the dashboard leaves the skip alone).
   const alwaysField = (stage: string): keyof Workflow | null => (form.level !== 0 && ALWAYS_FIELD[stage] && workflow[ALWAYS_FIELD[stage]] === 'always' ? ALWAYS_FIELD[stage] : null);
@@ -305,6 +305,18 @@ export function OptionsEditor({ slug, level: jobLevel, stage = null, kind = null
         </div>
       </fieldset>
 
+      <fieldset className="drawer-section" disabled={busy}>
+        <legend className="drawer-legend" title={EFFORT_HINT}>Effort</legend>
+        <div className="seg">
+          {effortChoices(effortSetting(meta), form.level).map((c) => (
+            <label key={c.value || 'default'} className={`seg-option${(form.effort ?? '') === c.value ? ' is-picked' : ''}`} title={c.value ? EFFORT_HINT : `Settings → Workflow’s Auto effort; High at L3. ${EFFORT_HINT}`}>
+              <Choice type="radio" name={`${id}-effort`} checked={(form.effort ?? '') === c.value} onChange={() => edit({ effort: c.value || null })} /> {c.label}
+            </label>
+          ))}
+        </div>
+        <p className="muted drawer-fine">{EFFORT_NOTE}</p>
+      </fieldset>
+
       <section className="drawer-section" aria-label="Documents you provided">
         <h4 className="drawer-legend" title="Documents you handed over instead of having the crew write them. Each one skips its stage.">Documents you provided</h4>
         {providedList.length ? (
@@ -342,7 +354,7 @@ export function OptionsEditor({ slug, level: jobLevel, stage = null, kind = null
           kind="quiet"
           disabled={busy || form.level === null}
           onClick={resetToLevel}
-          title={form.level === null ? 'Pick a level first.' : `Put stages, reviewers, fix rounds, testing, Fable points and the build and checks models back to ${levelLabel(form.level, levels)}’s defaults. Provided documents, process notes and the Foreman’s model stay. Nothing is saved until you choose Save.`}
+          title={form.level === null ? 'Pick a level first.' : `Put stages, reviewers, fix rounds, testing, Fable points and the build and checks models back to ${levelLabel(form.level, levels)}’s defaults. Provided documents, process notes, the effort and the Foreman’s model stay. Nothing is saved until you choose Save.`}
         >
           Reset to level defaults
         </Button>

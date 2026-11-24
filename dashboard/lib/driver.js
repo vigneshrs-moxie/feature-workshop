@@ -16,6 +16,10 @@
 // an rm -rf inside the job's folders) is allowed without a card and logged like a routine step.
 // settingsFor(run) adds Claude Code settings for the session: the job's auto mode environment
 // (lib/auto-env.js), so the safety model knows the job's repo, fork and org remote.
+// sessionFor(run) adds the SDK's own options for the session, put in last: an Auto job's effort and its
+// crew's definitions (lib/auto-effort.js). It is asked at each reply, so a change applies from the next
+// one. A section keeps its own effort (run.effort). Unlike the settings and the environment, a failure
+// here ends the reply before any session starts: what is added here may not be left out.
 //
 // Steer (a message you send while the Foreman is still replying): the session's input is a queue.
 // The first message starts the reply; anything you steer joins the queue and is handed to Claude
@@ -166,7 +170,7 @@ export class Driver extends EventEmitter {
    * queryFn: the SDK's query() (injectable for tests).
    * state: State instance. projectsDir: where Claude Code keeps session logs.
    */
-  constructor({ queryFn, state, projectsDir, cliPath = null, policy = null, modeFor = null, cover = null, autoCtx = null, apiPort = null, settingsFor = null, envFor = null, locks = jobLock, statusWatch = watchStatusFile, statusRetries = STATUS_RETRIES, ticketKeyFor = ticketKeyOf, feedbackSession = null, ownedFor = sectionOwnership }) {
+  constructor({ queryFn, state, projectsDir, cliPath = null, policy = null, modeFor = null, cover = null, autoCtx = null, apiPort = null, settingsFor = null, envFor = null, sessionFor = null, locks = jobLock, statusWatch = watchStatusFile, statusRetries = STATUS_RETRIES, ticketKeyFor = ticketKeyOf, feedbackSession = null, ownedFor = sectionOwnership }) {
     super();
     this.apiPort = apiPort; // the port Starbase is served on: the starbase-api hard line
     // Stacks: ownedFor(featureDir) -> { section, owns, worktree, jobDir } for a section's job, else null.
@@ -203,6 +207,8 @@ export class Driver extends EventEmitter {
     this.settingsFor = settingsFor;
     // The session's environment: envFor(run) -> the whole env for query() (null: Claude Code's default).
     this.envFor = envFor;
+    // sessionFor(run) -> more query options for this reply ({ effort, agents }), or null: see the top.
+    this.sessionFor = sessionFor;
     this.state = state;
     this.projectsDir = projectsDir;
     this.cliPath = cliPath;
@@ -398,6 +404,11 @@ export class Driver extends EventEmitter {
       // MCP entry's ${ORBIT_FEEDBACK_TOKEN} has a value; the token is never an argument or in the prompt).
       if (this.envFor) {
         try { const env = await this.envFor(run); if (env) options.env = env; } catch { /* the session starts with the default environment */ }
+      }
+      if (this.sessionFor) {
+        const extra = await this.sessionFor(run);
+        if (extra) Object.assign(options, extra, run.effort ? { effort: run.effort } : {});
+        if (run.stopRequested) throw new Error('Stopped before it started.');
       }
       const q = this.queryFn({ prompt: input(), options });
       run.query = q;

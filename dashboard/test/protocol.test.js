@@ -192,6 +192,8 @@ test('a start carries its choices', () => {
   assert.equal(r.ok, true, r.error);
   assert.deepEqual(r.command, { type: 'start', description: 'ORBIT-12: Tidy the export button', kind: 'bug', repo: 'orbit', model: 'claude-fable-5-2', options: { level: 1, stack: true, all_fable: true }, ticket: { key: 'ORBIT-12' } });
   assert.equal(site({ options: { level: 0 } }).command.options.level, 0);
+  for (const effort of ['low', 'medium', 'high']) assert.deepEqual(site({ options: { level: 1, effort } }).command.options, { level: 1, effort });
+  for (const effort of ['max', '', true, null]) assert.equal(site({ options: { effort } }).ok, false, JSON.stringify(effort));
 });
 
 test('a start with an unknown model, level 4, or a repo path is refused', () => {

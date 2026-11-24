@@ -51,7 +51,7 @@ import { PlanUsage } from '../lib/plan-usage.js';
 import { LocalRunner } from '../lib/local.js';
 import { History, historyMarkdown } from '../lib/history.js';
 import { removeWorktree, checkWorktree } from '../lib/close.js';
-import { FLOWS, SKIPPABLE, PROVIDABLE, REVIEWERS, FABLE_POINTS, OPUS, FABLE, currentModel, FOREMAN_MODEL_IDS, MODEL_IDS, MODEL_CHOICES, defaultsFor, normalize as normalizeOptions, readOptions, writeOptions, writeAutoOption, describeOptions, foremanModel, levelsForClient, optionsAtLevel, isLevel, normalizeTicket, ticketSlug, ticketBranch, startFromTicket, shortTitle, slugName, TICKET_KEY_PROBLEM } from '../lib/options.js';
+import { AUTO_EFFORTS, FLOWS, SKIPPABLE, PROVIDABLE, REVIEWERS, FABLE_POINTS, OPUS, FABLE, currentModel, FOREMAN_MODEL_IDS, MODEL_IDS, MODEL_CHOICES, defaultsFor, normalize as normalizeOptions, readOptions, writeOptions, writeAutoOption, describeOptions, foremanModel, levelsForClient, optionsAtLevel, isLevel, normalizeTicket, ticketSlug, ticketBranch, startFromTicket, shortTitle, slugName, TICKET_KEY_PROBLEM } from '../lib/options.js';
 import { autoHas, groupCards, laneFor } from '../lib/snapshot.js';
 import { FINISH_LINES, FINISH_LINE_INFO, finishLineReached } from '../lib/finish.js';
 import { NUDGE_IDS, nudgesFor } from '../lib/nudges.js';
@@ -61,6 +61,7 @@ import { typicalRuns } from '../lib/run-typical.js';
 import { proofStamp } from '../lib/proof.js';
 import { suggestLevel, changedPaths, diffSummary } from '../lib/levels.js';
 import { checkDiff, chooseLevel, ownLevelStands } from '../lib/auto-level.js';
+import { crewAgents, effortOf } from '../lib/auto-effort.js';
 import { AUTO_MARK, autoAllowed, autoCardView, autoOption, autoRecord, wroteWhileWaiting } from '../lib/auto.js';
 import { createAuto } from './auto.js';
 import { askApprover as askApproverLib, approverOptions, setApproverStateDir, approverEnv } from '../lib/approver.js';
@@ -208,6 +209,8 @@ export async function createRunner(config) {
     policy: policyFor, modeFor: (run) => state.policyFor(run.featureDir), cover: goAheadFor, autoCtx: autoCtxFor, apiPort: PORT, settingsFor: sessionSettings,
     // The Orbit token as ORBIT_FEEDBACK_TOKEN, so the Foreman's MCP entry has it (never an argument).
     envFor: async () => ({ ...process.env, ...(orbitStoreReady ? await sessionEnv(orbitStoreReady) : {}) }),
+    // An Auto job's effort and its workers' definitions, asked at each reply (lib/auto-effort.js).
+    sessionFor: sessionOptions,
   });
   // Tests only: they hand in an object and get the driver in it. Nothing the site or the pages reach holds it.
   if (testHooks && typeof testHooks === 'object') testHooks.driver = driver;
@@ -402,6 +405,21 @@ export async function createRunner(config) {
     const { f, repo, worktrees } = await jobContext(run);
     const environment = autoModeEnvironment({ title: f?.title ?? run.title, slug: f?.slug ?? run.slug, repoPath: repo, worktrees, featureDir: run.featureDir }, await cachedRemotes(repo));
     return environment.length ? { autoMode: { environment } } : null;
+  }
+
+  /**
+   * More query options for a job's reply: how hard an Auto job thinks (lib/auto-effort.js). Null for a
+   * job whose Auto is off by Starbase's own record (options.json's `auto` is the Foreman's to write, so it
+   * doesn't count), and for a stack's section, which keeps its own. The job's options are read again at each
+   * reply, so a change applies from the next one.
+   */
+  async function sessionOptions(run) {
+    if (!run.featureDir || (await state.sessionFor(run.featureDir))?.auto?.on !== true) return null;
+    if (run.kind === 'stack-section' || run.owned || await sectionOwnership(run.featureDir).catch(() => null)) return null;
+    const options = await readOptions(run.featureDir);
+    const effort = effortOf({ options, level: options?.level ?? null, setting: (await state.getSettings()).workflow.autoEffort });
+    const agents = await crewAgents({ agentsDir: AGENTS_DIR, effort });
+    return { effort, ...(Object.keys(agents).length ? { agents } : {}) };
   }
 
   // Routine steps are handled without asking (see lib/policy.js); everything else comes to you.
@@ -1556,7 +1574,7 @@ export async function createRunner(config) {
   // The status fields composeReply reads, without the ones the job's records leave empty (null).
   const present = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined));
 
-  const OPTION_KEYS = ['schema_version', 'level', 'flow', 'skip', 'provided', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'models', 'notes', 'all_fable'];
+  const OPTION_KEYS = ['schema_version', 'level', 'flow', 'skip', 'provided', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'models', 'notes', 'all_fable', 'effort'];
   /**
    * The job's options after the gate card's chips (the workflow's job-options.md, "Option lines from
    * the gate card"): skip adds the stage to `skip`, ask Fable adds the point to `fable_checks`, a
@@ -4010,10 +4028,11 @@ export async function createRunner(config) {
         let w = body.workflow;
         if (!w || typeof w !== 'object' || Array.isArray(w)) throw new HttpError(400, 'The workflow settings must be an object.');
         const keys = Object.keys(w);
-        for (const k of keys) if (!['finishLine', 'wireframes', 'clarify', 'autoLevel', 'countClaudeCode', 'inboxSuggest', 'autoStart'].includes(k)) throw new HttpError(400, `Unknown workflow setting: ${String(k).slice(0, 40)}.`);
-        if (!keys.length) throw new HttpError(400, 'Send a workflow setting to change: finishLine, wireframes, clarify, autoLevel, inboxSuggest, autoStart or countClaudeCode.');
+        for (const k of keys) if (!['finishLine', 'wireframes', 'clarify', 'autoLevel', 'countClaudeCode', 'inboxSuggest', 'autoStart', 'autoEffort'].includes(k)) throw new HttpError(400, `Unknown workflow setting: ${String(k).slice(0, 40)}.`);
+        if (!keys.length) throw new HttpError(400, 'Send a workflow setting to change: finishLine, wireframes, clarify, autoLevel, inboxSuggest, autoStart, autoEffort or countClaudeCode.');
         if (w.autoLevel !== undefined && typeof w.autoLevel !== 'boolean') throw new HttpError(400, 'Choose the level for me: on or off.');
         if (w.inboxSuggest !== undefined && typeof w.inboxSuggest !== 'boolean') throw new HttpError(400, 'Suggest what to start next: on or off.');
+        if (w.autoEffort !== undefined && !AUTO_EFFORTS.includes(w.autoEffort)) throw new HttpError(400, 'Auto effort: Low, Medium or High.');
         if (w.autoStart !== undefined) {
           const a = w.autoStart;
           const maxOk = (m) => m === undefined || (Number.isInteger(m) && m >= AUTO_MAX.min && m <= AUTO_MAX.max);

@@ -5,6 +5,7 @@
 // 'settings' event). A job can change its own screens and clarify choice in its Notes and options.
 // Last, how many sections of stacks build at once across every stack (POST /api/stacks/cap; a
 // stack's own number, on its page, can be lower).
+// Auto effort: how hard Auto jobs think (dashboard/lib/auto-effort.js); a job can choose its own.
 // Review rounds (packet Q), next to the finish line: how often GitHub is checked while a job waits
 // on a reviewer or its checks (1, 5, 10 or 30 minutes; POST /api/review/settings), and who reviews
 // and merges each pull request, read from each repository's profile (GET /api/review routes).
@@ -15,7 +16,7 @@
 // level, stacks, Claude Code use and the Orbit token SettingsView passes in) waits in one More that
 // names it. Each change says "Saved" beside its heading.
 import { useEffect, useId, useState, type ReactNode } from 'react';
-import { DEFAULT_FINISH_LINE, DEFAULT_SECTIONS_AT_ONCE, type FinishLine, MAX_SECTIONS_AT_ONCE, type Settings, WORKFLOW_CHOICES, type WorkflowChoice, type WorkflowSettings as Workflow } from '../../api/types';
+import { AUTO_EFFORTS, type AutoEffort, DEFAULT_AUTO_EFFORT, DEFAULT_FINISH_LINE, DEFAULT_SECTIONS_AT_ONCE, type FinishLine, MAX_SECTIONS_AT_ONCE, type Settings, WORKFLOW_CHOICES, type WorkflowChoice, type WorkflowSettings as Workflow } from '../../api/types';
 import { HowThisWorks } from '../../components/HowThisWorks';
 import { useWorkshop, useWorkshopPick } from '../../state/store';
 import { useReviewList } from '../Review/useReview';
@@ -26,6 +27,7 @@ import { Saved, useSaved } from '../../components/Saved';
 import { SettingGroup, SettingsMore } from './SettingsMore';
 import { AutoStartGroup } from './AutoStartGroup';
 import type { InboxAnswer } from '../../api/types';
+import { EFFORT_WORDS } from '../../lib/jobOptions';
 import { BRAND } from '../../app/brand';
 
 /** Only for a rail line before the dashboard has said its words (meta.finishLines is the source). */
@@ -115,7 +117,7 @@ export function WorkflowSettings({ children }: { children?: ReactNode }) {
           <p className="muted" role="note">{BRAND.name} didn’t send the finish line’s choices. Update it and start it again; until then it uses {finishLineLabel(w.finishLine, undefined)}.</p>
         )}
       </SettingGroup>
-      <SettingsMore id="workflow-more" label="More: GitHub, the Inbox and Auto start, what new jobs start with, the level, stacks, Claude Code use and the Orbit token" holds={['github-every', 'pr-route', 'wireframes', 'clarify', 'auto-level', 'inbox-suggest', 'auto-start', 'sections-at-once', 'count-claude-code', 'orbit-token']}>
+      <SettingsMore id="workflow-more" label="More: GitHub, the Inbox and Auto start, what new jobs start with, the level, stacks, Claude Code use and the Orbit token" holds={['github-every', 'pr-route', 'wireframes', 'clarify', 'auto-level', 'inbox-suggest', 'auto-start', 'auto-effort', 'sections-at-once', 'count-claude-code', 'orbit-token']}>
         <GithubEvery />
         <RouteTable />
         {CHOICES.map((c) => (
@@ -151,6 +153,16 @@ export function WorkflowSettings({ children }: { children?: ReactNode }) {
           busy={busy}
           onSave={async (next) => { store.dispatch({ type: 'settings', settings: await api.post<Settings>('/api/settings', { workflow: { autoStart: next } }) }); }}
         />
+        <SettingGroup className="workflow-choice" disabled={busy} setting="auto-effort" title="Auto effort" saved={<Saved tick={saved.tick('auto-effort')} />}>
+          <Segmented<AutoEffort>
+            label="Auto effort"
+            value={w.autoEffort ?? DEFAULT_AUTO_EFFORT}
+            disabled={busy}
+            onChange={(v) => { if (v !== (w.autoEffort ?? DEFAULT_AUTO_EFFORT)) void save({ autoEffort: v }, 'auto-effort'); }}
+            options={AUTO_EFFORTS.map((v) => ({ value: v, label: EFFORT_WORDS[v] }))}
+          />
+          <p className="muted settings-note-under">How hard Auto jobs think. Reviewers keep their own.</p>
+        </SettingGroup>
         <SettingGroup className="workflow-choice" disabled={busy} setting="sections-at-once" title="Stacks" saved={<Saved tick={saved.tick('stacks')} />}>
           <div className="check">
             <NumberInput value={atOnceDraft} min={1} max={MAX_SECTIONS_AT_ONCE} onChange={(v) => void saveAtOnce(v)} aria-label="Sections at once, across every stack" />

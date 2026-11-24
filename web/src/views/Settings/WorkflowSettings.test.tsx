@@ -118,6 +118,20 @@ describe('Settings → Workflow', () => {
     expect(box).not.toBeChecked();
   });
 
+  it('Auto effort: Low, Medium or High, Medium unless set, saved on its own', async () => {
+    const { post, store } = setup({ policy: 'hands-off', workflow: { finishLine: 'pr1-merged' } });
+    const group = screen.getByRole('radiogroup', { name: 'Auto effort' });
+    expect(within(group).getAllByRole('radio').map((r) => r.textContent)).toEqual(['Low', 'Medium', 'High']);
+    expect(within(group).getByRole('radio', { name: 'Medium' })).toBeChecked();
+    expect(screen.getByText('How hard Auto jobs think. Reviewers keep their own.')).toBeInTheDocument();
+    fireEvent.click(within(group).getByRole('radio', { name: 'Medium' }));
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(within(group).getByRole('radio', { name: 'High' }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/api/settings', { workflow: { autoEffort: 'high' } }));
+    await waitFor(() => expect(store.getState().meta?.settings?.workflow?.autoEffort).toBe('high'));
+    expect(within(group).getByRole('radio', { name: 'High' })).toBeChecked();
+  });
+
   it('Auto start: its words, a switch that needs a tag, and a save of the whole setting', async () => {
     const { post, store } = setup({ policy: 'hands-off', workflow: { finishLine: 'pr1-merged' } });
     const group = screen.getByRole('group', { name: 'Auto start' });

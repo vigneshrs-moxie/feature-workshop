@@ -23,13 +23,13 @@
 // named when the job starts (the site can't ask for a name), and Start job hands the choices to
 // `hosted.onStart` instead of POSTing /api/jobs.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import type { HistoryList, HistoryRow, JobNameAnswer, LevelNumber, ModelChoice, Repo } from '../../api/types';
+import type { AutoEffort, HistoryList, HistoryRow, JobNameAnswer, LevelNumber, ModelChoice, Repo } from '../../api/types';
 import { BRAND } from '../../app/brand';
 import { navigate } from '../../app/router';
 import { HowThisWorks } from '../../components/HowThisWorks';
 import { Sheet } from '../../components/Sheet';
 import { plainInline } from '../../lib/inlineMarkdown';
-import { ALL_FABLE_HINT, FABLE } from '../../lib/jobOptions';
+import { ALL_FABLE_HINT, EFFORT_HINT, EFFORT_NOTE, effortChoices, effortSetting, FABLE } from '../../lib/jobOptions';
 import { AutoSwitch } from '../../job/AutoSwitch';
 import { suggestFromDescription } from '../../lib/levels';
 import { readStored, writeStored } from '../../lib/stored';
@@ -54,7 +54,7 @@ export interface TicketRef { key: string; title?: string | null; url?: string | 
 /** What the website's Start sends: the form's choices; the laptop checks them again. */
 export interface StartChoices {
   description: string; kind: 'feature' | 'bug'; laptopId: number; repo?: string; model?: string;
-  options: { level?: LevelNumber; stack?: true; all_fable?: true; auto?: true };
+  options: { level?: LevelNumber; stack?: true; all_fable?: true; auto?: true; effort?: AutoEffort };
 }
 /** The website's side of the form: each laptop with the repository names it offered, and what to do with the choices. */
 export interface HostedStart {
@@ -235,6 +235,8 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
   // The whole job on Fable: the Foreman too, so its model picker is fixed on Fable while this is on.
   const [allFable, setAllFable] = useState(false);
   const [auto, setAuto] = useState(false);
+  // '' is Default: nothing is sent, and the job follows Settings → Workflow's Auto effort.
+  const [effort, setEffort] = useState<AutoEffort | ''>('');
   const [repos, setRepos] = useState<Repos>(hosted ? { state: 'ready', list: [] } : { state: 'loading' });
   const [repo, setRepo] = useState<string>('');
   // The website: which laptop. One laptop, or one that is on, is picked for you.
@@ -481,7 +483,7 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
       try {
         await hosted.onStart({
           description: text, kind, laptopId, ...(repoPath ? { repo: repoPath } : {}), ...((allFable ? FABLE : model) ? { model: allFable ? FABLE : model } : {}),
-          options: { ...(level !== null ? { level } : {}), ...(asStack ? { stack: true as const } : {}), ...(allFable ? { all_fable: true as const } : {}), ...(auto ? { auto: true as const } : {}) },
+          options: { ...(level !== null ? { level } : {}), ...(asStack ? { stack: true as const } : {}), ...(allFable ? { all_fable: true as const } : {}), ...(auto ? { auto: true as const } : {}), ...(effort ? { effort } : {}) },
         });
         onClose();
       } catch (err) { setError(message(err)); setBusy(false); }
@@ -499,7 +501,7 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
     setError(null);
     try {
       const fromSession = from ? { id: from.id, mode: fromMode } : undefined;
-      const options = { ...(level !== null ? { level } : {}), ...(asStack ? { stack: true } : {}), ...(allFable ? { all_fable: true } : {}), ...(auto ? { auto: true } : {}) };
+      const options = { ...(level !== null ? { level } : {}), ...(asStack ? { stack: true } : {}), ...(allFable ? { all_fable: true } : {}), ...(auto ? { auto: true } : {}), ...(effort ? { effort } : {}) };
       const r = await api.post<{ slug: string }>('/api/jobs', { description: text, kind, repoPath, model: (allFable ? FABLE : model) || undefined, options, fromSession, ticket, ...(key && sentName ? { name: sentName } : {}) });
       writeStored(LAST_REPO_KEY, repoPath);
       onClose();
@@ -695,6 +697,19 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
           </OptionRow>
 
           <AutoSwitch checked={auto} onChange={setAuto} disabled={busy} />
+
+          <div className="field">
+            <span className="field-label" aria-hidden="true" title={EFFORT_HINT}>Effort</span>
+            <Segmented<AutoEffort | ''>
+              label="Effort"
+              className="effort-segments"
+              value={effort}
+              onChange={setEffort}
+              disabled={busy}
+              options={effortChoices(effortSetting(meta), level).map((c) => ({ ...c, title: EFFORT_HINT }))}
+            />
+            <p className="field-hint">{EFFORT_NOTE}</p>
+          </div>
 
           {!hosted && <PastConversation picked={from} onPick={pick} mode={fromMode} onMode={setFromMode} canContinue={canContinue} />}
         </fieldset>

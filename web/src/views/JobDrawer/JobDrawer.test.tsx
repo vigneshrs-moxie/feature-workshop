@@ -291,7 +291,7 @@ describe('Job drawer · options', () => {
       options: {
         level: 1, skip: ['spec', 'refine', 'investigate', 'spec-update', 'plan'], provided: {},
         reviewers: ['feature-reviewer', 'feature-review-permissions'], review_rounds: 3, manual_test: true,
-        fable_checks: ['pr'], models: { foreman: OPUS, build: OPUS, checks: HAIKU }, notes: 'Keep it small.', all_fable: false,
+        fable_checks: ['pr'], models: { foreman: OPUS, build: OPUS, checks: HAIKU }, notes: 'Keep it small.', all_fable: false, effort: null,
       },
       updated_at: LOADED, // the options' updated_at as loaded, so a change made elsewhere isn't overwritten
     });
@@ -320,7 +320,7 @@ describe('Job drawer · options', () => {
     expect(post).toHaveBeenCalledWith('/api/job/alpha/options', {
       options: {
         level: 2, skip: ['refine'], provided: {}, reviewers: 'auto', review_rounds: 1, manual_test: true,
-        fable_checks: [], models: { foreman: OPUS, build: OPUS, checks: SONNET }, notes: 'Keep it small.', all_fable: false,
+        fable_checks: [], models: { foreman: OPUS, build: OPUS, checks: SONNET }, notes: 'Keep it small.', all_fable: false, effort: null,
       },
       updated_at: LOADED,
     });
@@ -334,6 +334,36 @@ describe('Job drawer · options', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save options' }));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     expect(post.mock.calls[0][1].options.manual_test).toBe(true);
+  });
+
+  it('Effort: Default first, on every job, with when it is used; a pick is saved, and Default again takes it out', async () => {
+    const { post, store } = await openOptions();
+    act(() => store.dispatch({ type: 'settings', settings: { policy: 'hands-off', workflow: { finishLine: 'pr1-merged' } } }));
+    const group = screen.getByRole('group', { name: 'Effort' });
+    expect(within(group).getAllByRole('radio').map((r) => r.closest('label')!.textContent!.trim())).toEqual(['Default (Medium)', 'Low', 'Medium', 'High']);
+    expect(within(group).getByRole('radio', { name: 'Default (Medium)' })).toBeChecked();
+    expect(group).toHaveTextContent('Used when Auto is on.');
+    fireEvent.click(within(group).getByRole('radio', { name: 'High' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^L2 Standard/ })); // a level change keeps it
+    fireEvent.click(screen.getByRole('button', { name: 'Save options' }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post.mock.calls[0][1].options.effort).toBe('high');
+    await screen.findByText(/The Foreman reads this from its next stage/);
+    expect(within(group).getByRole('radio', { name: 'High' })).toBeChecked();
+    fireEvent.click(within(group).getByRole('radio', { name: 'Default (Medium)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save options' }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post.mock.calls[1][1].options.effort).toBeNull();
+  });
+
+  it('Effort: Default says High while L3 is picked, and follows the setting’s word', async () => {
+    const { store } = await openOptions();
+    const group = screen.getByRole('group', { name: 'Effort' });
+    fireEvent.click(screen.getByRole('radio', { name: /^L3 Large/ }));
+    expect(within(group).getByRole('radio', { name: 'Default (High)' })).toBeChecked();
+    fireEvent.click(screen.getByRole('radio', { name: /^L1 Small/ }));
+    act(() => store.dispatch({ type: 'settings', settings: { policy: 'hands-off', workflow: { finishLine: 'pr1-merged', autoEffort: 'low' } } }));
+    expect(within(group).getByRole('radio', { name: 'Default (Low)' })).toBeChecked();
   });
 
   it('with Auto off the hand-test checkbox is there and the Auto line is not', async () => {

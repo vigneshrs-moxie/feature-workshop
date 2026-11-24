@@ -17,7 +17,7 @@
 // Both lists are closed and frozen: adding a command is a change to this file and its test.
 
 import { scrubDeep } from './orbit.js';
-import { FOREMAN_MODEL_IDS } from './options.js';
+import { AUTO_EFFORTS, FOREMAN_MODEL_IDS } from './options.js';
 
 /**
  * Bumped whenever a command, a field or an event changes shape. 2: the events hello and job-list
@@ -185,8 +185,8 @@ export function parseCommand(raw, { from = 'site' } = {}) {
 
 /**
  * A start that came from the site holds only what this computer's own Start form can set: a
- * repository by name (never a folder), a Foreman model it offers, and the level, stack and
- * whole-job-on-Fable choices. Any other option (`auto` included) is dropped, and a past
+ * repository by name (never a folder), a Foreman model it offers, and the level, stack,
+ * whole-job-on-Fable and effort choices. Any other option (`auto` included) is dropped, and a past
  * conversation is dropped too. A value out of range is refused. Changes `command` in place.
  */
 const TICKET_JSON_MAX = 4000;
@@ -211,6 +211,10 @@ function siteStart(command) {
       if (o?.[key] === undefined) continue;
       if (o[key] !== true) return { ok: false, error: `“${key}” of a start must be true, or left out.` };
       kept[key] = true;
+    }
+    if (o?.effort !== undefined) {
+      if (!AUTO_EFFORTS.includes(o.effort)) return { ok: false, error: 'The effort of a start must be low, medium or high, or left out.' };
+      kept.effort = o.effort;
     }
     command.options = Object.freeze(kept);
   }
