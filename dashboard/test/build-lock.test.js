@@ -222,10 +222,8 @@ test('it writes nowhere else, makes no .git, and can\'t move the folders it has'
   assert.match(r.output, /end\n$/);
   assert.deepEqual(got.filter((l) => l !== 'chmod u+s sub'), [], 'none of them worked');
   for (const d of dirs) assert.equal(fs.existsSync(path.join(d, name)), false, d);
-  // The person's terminals: opened only, never read or written, so that nothing happens to one if a rule is lost.
-  const ttys = fs.readdirSync('/dev').filter((n) => /^ttys\d+$/.test(n)).slice(0, 3).map((n) => `/dev/${n}`);
-  const tty = await nodeIn(s, `const fs=require('fs'),c=fs.constants;for(const f of ${JSON.stringify([...ttys, '/dev/ptmx'])})for(const how of [c.O_RDONLY,c.O_WRONLY]){try{fs.closeSync(fs.openSync(f,how|c.O_NOCTTY|c.O_NONBLOCK));console.log('opened',f)}catch(e){if(!['EPERM','EACCES'].includes(e.code))console.log(f,e.code)}}`);
-  assert.equal(tty.output, '');
+  // The person's terminals are closed: told by the text alone, no test touches one.
+  for (const re of ['^/dev/tty', '^/dev/ptmx']) assert.match(s.profile().split('\n').at(-1), new RegExp(`^\\(deny file-read\\*.*\\(regex #"\\${re}"\\)`), re);
   assert.equal(fs.readFileSync(outside, 'utf8'), 'mine');
   assert.equal(fs.lstatSync(path.join(wt, '.git')).isFile(), true);
   assert.deepEqual(fs.readdirSync(path.join(wt, '.claude')), []);

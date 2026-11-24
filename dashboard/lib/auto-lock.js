@@ -39,6 +39,9 @@
 //   - Links: a link is judged where it lands; hard links are refused. Letter case and letters that look the same to the
 //     disk: the sandbox compares as the disk does. /private: a path that is written one way and is another is given twice.
 //   - A path that isn't there yet: denied as a name, or by a glob.
+// What stays open, accepted: a locked command can read the arguments and environment of the person's other processes (sysctl
+// kern.procargs2, what `ps eww` reads): neither Claude Code's profile nor an option of it stops that. So nothing Starbase
+// starts for a job should hold a token in its environment. (build-lock.js closes it: its profiles are Starbase's own.)
 
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
