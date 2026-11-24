@@ -8,13 +8,14 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { createRunner } from '../runner/index.js';
 import { locateJob } from '../lib/locate.js';
 import { recentRepos } from '../lib/repos.js';
 import { FABLE, OPUS } from '../lib/options.js';
+import { JobLocked } from '../lib/lock.js';
 
 const DASH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const skip = process.platform === 'win32';
@@ -60,9 +61,10 @@ async function world(t, { platform = 'darwin', lockedStarts = undefined, orgRemo
     g(repo, 'remote', 'set-url', '--push', 'moxie', 'git@github.com:acme-org/orbit.git'); // what it is called on GitHub; nothing pushes
   }
   const ghCalls = [];
-  const gh = { answer: null };
+  const gh = { answer: null, before: null };
   const ghRunner = async (args) => {
     ghCalls.push(args);
+    await gh.before?.();
     if (gh.answer) return gh.answer;
     g(org, 'update-ref', args.find((a) => a.startsWith('ref=')).slice(4), args.find((a) => a.startsWith('sha=')).slice(4), '');
     return { ok: true, out: '{}', err: null };
@@ -280,6 +282,75 @@ test('his own start, with Auto off, is taken back the same way; a record that wa
   assert.equal((await w.start({ ...body, options: { level: 1 } })).slug, 'visit-export-button');
 });
 
+/** The folder as text, for "left as it was". */
+const picture = (dir) => fsSync.readdirSync(dir).sort().map((n) => [n, fsSync.readFileSync(path.join(dir, n), 'utf8')]);
+/** A process of its own that lives until the test ends: another copy of Starbase, or a terminal. */
+function someoneElse(t) {
+  const p = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  t.after(() => p.kill('SIGKILL'));
+  return JSON.stringify({ owner: 'terminal', pid: p.pid, branch: null, acquiredAt: new Date().toISOString() });
+}
+
+test('a folder someone else made while the workspace was made is theirs: the start fails in words and touches nothing in it', { skip, timeout: 60_000 }, async (t) => {
+  for (const ghSays of [null, { ok: false, out: '', err: 'gh: Bad credentials (HTTP 401)' }]) {
+    const w = await world(t);
+    const dir = path.join(w.dirs.features, SLUG);
+    const lock = someoneElse(t);
+    w.gh.answer = ghSays;
+    w.gh.before = async () => {
+      await fs.mkdir(dir);
+      await fs.writeFile(path.join(dir, 'lock.json'), lock);
+      await fs.writeFile(path.join(dir, 'options.json'), '{"title":"theirs"}');
+    };
+    await assert.rejects(w.start({}, { autoStart: { tag: 'auto' } }), ghSays ? /Bad credentials/ : (err) => err.status === 409 && err.message === `Another job made the folder ${SLUG} at the same moment, so this one did not start. Start it again.`);
+    assert.deepEqual(picture(dir), [['lock.json', lock], ['options.json', '{"title":"theirs"}']]);
+    assert.equal(w.recordOf(SLUG), null);
+    assert.equal(fsSync.existsSync(path.join(w.dirs.features, '.restarted')), false);
+    assert.equal((await w.lines()).some((l) => l.action === 'start-taken-back'), false);
+  }
+});
+
+test('a folder another process holds, or with anything in it this start did not write, is never moved: today\'s road', { skip, timeout: 60_000 }, async (t) => {
+  for (const [what, words] of [['a lock, and the driver refuses', /open in a terminal/], ['a lock, and something else fails', /No\./], ['a file of someone\'s', /No\./]]) {
+    const w = await world(t);
+    const dir = path.join(w.dirs.features, SLUG);
+    const lock = someoneElse(t);
+    const start = w.driver.start;
+    w.driver.start = async (...a) => {
+      await fs.writeFile(path.join(dir, what.startsWith('a lock') ? 'lock.json' : 'notes.md'), lock);
+      if (what.includes('refuses')) return start.apply(w.driver, a);
+      throw new Error('No.');
+    };
+    await assert.rejects(w.start({}, { autoStart: { tag: 'auto' } }), (err) => words.test(err.message) && (!what.includes('refuses') || err instanceof JobLocked), what);
+    assert.equal(picture(dir).some(([n]) => n === 'options.json'), true, what);
+    assert.deepEqual([w.recordOf(SLUG), 'auto' in w.optionsOf(SLUG)], [null, false], `${what}: Auto is taken out, as today`);
+    assert.equal(fsSync.existsSync(path.join(w.dirs.features, '.restarted', SLUG)), false, what);
+    assert.equal((await w.lines()).some((l) => l.action === 'start-taken-back'), false, what);
+  }
+});
+
+test('a start whose card already holds a reply of his for the usage limit is not taken back', { skip, timeout: 60_000 }, async (t) => {
+  const w = await world(t);
+  const dir = path.join(w.dirs.features, SLUG);
+  w.driver.start = async () => {
+    w.driver.emit('usage-limit', { run: { featureDir: dir, slug: SLUG, title: 'x', cwd: w.repo, sessionId: null, send: { text: 'His.', kind: 'message', gateBrief: null, at: 'x' } }, info: { resetsAt: Math.floor(Date.now() / 1000) + 3600 } });
+    throw new Error('No.');
+  };
+  await assert.rejects(w.start(), /No\./);
+  assert.equal(fsSync.existsSync(dir), true);
+});
+
+test('a send to a job whose folder has just gone is refused, and starts no session there', { skip, timeout: 60_000 }, async (t) => {
+  const w = await world(t);
+  await w.start({ options: { level: 1 } });
+  await w.idle();
+  const dir = path.join(w.dirs.features, SLUG);
+  await w.runner.read.features();
+  await fs.rename(dir, `${dir}.away`); // the job list is a moment old
+  await assert.rejects(w.handle({ type: 'reply', slug: SLUG, text: 'Carry on.' }), (err) => err.status === 409 && /folder is gone/.test(err.message));
+  assert.equal(w.seen.length, 1);
+});
+
 test('once a reply started nothing is taken back, whatever fails after', { skip, timeout: 60_000 }, async (t) => {
   // The start's own lines can't be written.
   const w = await world(t);
@@ -296,6 +367,8 @@ test('once a reply started nothing is taken back, whatever fails after', { skip,
   x.driver.start = start;
   await x.idle();
   assert.deepEqual([x.recordOf(SLUG).on, x.recordOf(SLUG).locked, fsSync.existsSync(path.join(x.dirs.features, SLUG)), x.seen.length], [true, true, true, 1]);
+  const lines = await x.lines();
+  assert.deepEqual([lines.find((l) => l.action === 'new-job')?.repo, lines.filter((l) => l.action === 'auto' && l.what === 'on').length], [x.repo, 1], 'it is a job: its lines are written');
   await x.handle({ type: 'reply', slug: SLUG, text: 'Carry on.' });
   await x.idle();
   assert.equal(x.seen.at(-1).options.cwd, x.place(SLUG));

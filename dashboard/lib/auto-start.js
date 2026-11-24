@@ -314,7 +314,7 @@ export class AutoStarter {
     const lost = memory.started.filter((e) => !e.slug && !ticketsWithJobs.has(e.key));
     if (lost.length) {
       memory.started = memory.started.filter((e) => !lost.includes(e));
-      for (const e of lost) memory.failed.push(this.#failedEntry(e.key, 'Starbase stopped while it was starting this one.', e.tries));
+      for (const e of lost) memory.failed.push(this.#failedEntry(e.key, 'Starbase stopped while it was starting this one.', e.tries, e.at));
       await this.#save();
     }
     const next = pickNext({ items: view.items, setting, memory, ticketsWithJobs, working, unfinished, paused: this.paused(), tagsShown: view.tagsShown, now: Date.parse(this.now()), noRetry: this.noRetry });
@@ -351,9 +351,12 @@ export class AutoStarter {
     return { started: it };
   }
 
-  /** A failed start's entry: due again in START_RETRY_MS while it has tries left (a count it can't read is none left). */
-  #failedEntry(key, reason, tries) {
+  /**
+   * A failed start's entry: due again in START_RETRY_MS from now while it has tries left (a count it can't read is none
+   * left). at: when the try was (a crash's is when it began, not when Starbase noticed: ticketsWithFolders judges by it).
+   */
+  #failedEntry(key, reason, tries, at = this.now()) {
     const n = triesOf({ tries });
-    return { key, at: this.now(), reason, tries: n, nextAt: n < START_TRIES ? new Date(Date.parse(this.now()) + START_RETRY_MS).toISOString() : null };
+    return { key, at, reason, tries: n, nextAt: n < START_TRIES ? new Date(Date.parse(this.now()) + START_RETRY_MS).toISOString() : null };
   }
 }

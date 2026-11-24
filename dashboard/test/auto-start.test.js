@@ -508,6 +508,7 @@ test('a crash mid-start is tried again too, only when no job has the key, and co
   assert.deepEqual(r.attempts, []);
   assert.deepEqual((await savedOf(r)).failed.map((e) => [e.tries, e.nextAt]), [[1, '2026-11-11T10:10:00.000Z']]);
   assert.equal(r.starter.failedReason('ORBIT-1'), 'Starbase stopped while it was starting this one.');
+  assert.equal((await savedOf(r)).failed[0].at, 'x', 'when the try itself began: a folder it may have made is judged by that');
   r.t += 10 * MIN; await r.starter.run();
   assert.deepEqual(r.started, [{ key: 'ORBIT-1', tag: 'auto' }]);
   // A crash in the third try: three were made, so never again.
