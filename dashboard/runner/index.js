@@ -495,14 +495,14 @@ export async function createRunner(config) {
   }
   /**
    * The driver's lockOf: the lock of a job whose record says it is locked now, else null. Anything that can't be told is a throw:
-   * a record not whole, records that could not be read when Starbase started (a job its log says it made a workspace for is then
-   * not taken for one that has none), another system, a place that is not what it was.
+   * a record not whole, a record that was lost, another system, a place that is not what it was.
    */
   async function workspaceLock(run) {
     const dir = run.featureDir;
     const record = (await state.sessionFor(dir))?.auto ?? null;
     if (!lockedNow(record)) {
-      if (state.sessionsUnread && !record && (await state.auditAll()).some((e) => e?.action === 'auto-worktree' && e.featureDir === dir)) throw new Error('The locked workspace can\'t be made: Starbase\'s record of this job could not be read.');
+      // A record that says nothing of a workspace Starbase's own log says it made for this job is a record that was lost.
+      if (!saysLocked(record) && (await state.auditFor(dir, Infinity)).findLast((e) => e.action === 'auto-worktree' || e.action === 'start-taken-back')?.action === 'auto-worktree') throw new Error('The locked workspace can\'t be made: Starbase\'s record of this job was lost.');
       return null;
     }
     const w = workspaceOf(record);

@@ -36,6 +36,7 @@ import path from 'node:path';
 import { classify, commandParts, githubOwner, isInside, prCreateProblem, TEMP_DIRS } from './policy.js';
 import { databaseLine, databaseText, goAheadCovers, handedOnStarts, hardLine, namesStarbaseAddress, namesThisComputer, ORG_REMOTES, ORG_URL, physicalPath, rmInsideJob, withPathMemo, WRAPPERS } from './hard-lines.js';
 import { envCopy, gitReadForm, localPlain, plainWhy, psRead, starbaseDecisions } from './auto-plain.js';
+import { readPlain } from './plain-read.js';
 import { STAGES, STAGE_IDS } from './stages.js';
 
 export const AUTO_STOP_REASONS = Object.freeze({
@@ -1663,9 +1664,7 @@ function scriptFile(word, cwd, st, kind = 'shell', depth = 0) {
   if (!at || !inRoots(at, st.roots)) { st.hits.add('outside'); return; }
   let text;
   try {
-    const info = fs.statSync(at);
-    if (!info.isFile() || info.size > MAX_SCRIPT) { st.hits.add('outside'); return; }
-    text = fs.readFileSync(at, 'utf8');
+    text = readPlain(at, MAX_SCRIPT);
   } catch { st.hits.add('outside'); return; }
   st.runs.push(at);
   // #!/usr/bin/env -S bash (and env's other options) is that shell (m5); a shell given the file reads it as shell.
@@ -1748,9 +1747,7 @@ function packageScripts(cmd, args, cwd, st, depth = 0) {
   let scripts;
   let deps = {};
   try {
-    const info = fs.statSync(file);
-    if (info.size > MAX_SCRIPT) { st.hits.add('outside'); return; }
-    const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const pkg = JSON.parse(readPlain(file, MAX_SCRIPT));
     scripts = pkg?.scripts ?? {};
     deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   } catch { st.hits.add('outside'); return; }

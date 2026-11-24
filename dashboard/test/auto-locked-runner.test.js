@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url';
 
 import { createRunner } from '../runner/index.js';
 import { saysLocked } from '../lib/auto.js';
-import { State } from '../lib/state.js';
 
 const DASH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const only = { skip: process.platform !== 'darwin' && 'the lock is macOS\'s', timeout: 60_000 };
@@ -165,17 +164,17 @@ test('records that could not be read are not taken for "not locked"', only, asyn
   };
   const again = await go(SLUG);
   assert.equal(again.status, 'error');
-  assert.match(again.error, /record of this job could not be read/);
+  assert.match(again.error, /record of this job was lost/);
+  assert.ok(fsSync.readdirSync(w.dirs.state).some((n) => n.startsWith('sessions.json.damaged-')), 'the damaged file is kept');
   assert.equal(w.seen.length, 1, 'no session');
   assert.equal((await go('another-job')).status, 'done', 'a job that never had a workspace: as ever');
   assert.equal('sandbox' in w.seen[1], false);
-  fsSync.writeFileSync(file, '{ half');
-  const s = new State(w.dirs.state);
-  assert.equal(await s.sessionFor(w.dir), null);
-  assert.equal(s.sessionsUnread, true);
-  const none = new State(path.join(w.root, 'nowhere'));
-  await none.sessionFor(w.dir);
-  assert.equal(none.sessionsUnread, false, 'no file yet is no job yet');
+  // After another start the file reads well again, with rows but not this job's workspace; nor does Auto on make it one that never had it.
+  await w.restart();
+  assert.equal((await go(SLUG)).status, 'error');
+  await w.driver.state.setSession(w.dir, { auto: { on: true } });
+  assert.equal((await go(SLUG)).status, 'error');
+  assert.equal(w.seen.length, 2);
 });
 
 test('a record that says anything of a locked workspace counts, whole or not', () => {

@@ -89,6 +89,7 @@ import { randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { readPlain } from './plain-read.js';
 import { describePermission } from './permissions.js';
 import { draftRule } from './rules.js';
 import { describeTool } from './session-log.js';
@@ -498,7 +499,7 @@ export class Driver extends EventEmitter {
     const file = path.join(featureDir, 'status.json');
     try {
       const stat = await fs.stat(file);
-      const text = await fs.readFile(file, 'utf8');
+      const text = readPlain(file); // a locked job can put a pipe there
       return { text, seen: { mtimeMs: stat.mtimeMs, text } };
     } catch { return null; }
   }

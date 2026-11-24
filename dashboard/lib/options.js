@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { readPlain } from './plain-read.js';
 import { GENERAL, fillPattern } from './profile.js';
 import { PRODUCT } from './brand.js';
 import { writeFileAtomic } from './atomic-write.js';
@@ -361,7 +362,7 @@ export function foremanModel(requested, options, allowed = FOREMAN_MODEL_IDS) {
 /** A job's options.json, schema 1 or 2, filled out with the defaults for its level (or flow); null when there's none. */
 export async function readOptions(dir) {
   try {
-    const raw = JSON.parse(await fsp.readFile(path.join(dir, 'options.json'), 'utf8'));
+    const raw = JSON.parse(readPlain(path.join(dir, 'options.json')));
     if (!raw || typeof raw !== 'object') return null;
     const level = isLevel(raw.level) ? raw.level : levelFor(raw.flow);
     const base = isLevel(raw.level) ? defaultsForLevel(raw.level) : defaultsFor(raw.flow);

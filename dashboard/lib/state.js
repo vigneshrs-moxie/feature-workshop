@@ -138,15 +138,17 @@ export class State extends EventEmitter {
     if (!this.sessions) {
       // One read, shared by everyone who asks while it is under way: callers patching at the same
       // moment must patch the same object, or all but the last patch would be lost.
-      this.#loadingSessions ??= fs.readFile(this.sessionsFile, 'utf8').then((text) => JSON.parse(text)).catch((err) => { if (err?.code !== 'ENOENT') this.sessionsUnread = true; return {}; });
+      this.#loadingSessions ??= fs.readFile(this.sessionsFile, 'utf8').then((text) => JSON.parse(text)).catch(async (err) => {
+        // Damaged or not readable: kept aside, or the next write would take its place (a job's locked workspace is in it).
+        if (err?.code !== 'ENOENT') await fs.rename(this.sessionsFile, `${this.sessionsFile}.damaged-${Date.now()}`).catch(() => {});
+        return {};
+      });
       const loaded = await this.#loadingSessions;
       this.sessions ??= loaded;
     }
     return this.sessions;
   }
   #loadingSessions = null;
-  /** The file was there and could not be read, so a job with no record here may have had one. */
-  sessionsUnread = false;
 
   async sessionFor(featureDir) {
     return (await this.allSessions())[featureDir] ?? null;

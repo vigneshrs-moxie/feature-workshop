@@ -3,6 +3,7 @@
 import fs from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import path from 'node:path';
+import { readPlain } from './plain-read.js';
 import { parseWorkflowStatus } from './workflow-status.js';
 import { parseStatusJson } from './status-json.js';
 import { usageByModel, activityState, quietHint, spendSince, newLogState, cloneLogState, feedSessionLog } from './session-log.js';
@@ -26,7 +27,7 @@ const ARTIFACT_FILES = [
 ];
 
 async function readText(file) {
-  try { return await fs.readFile(file, 'utf8'); } catch { return null; }
+  try { return readPlain(file); } catch { return null; }
 }
 async function statOrNull(file) {
   try { return await fs.stat(file); } catch { return null; }

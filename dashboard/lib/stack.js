@@ -23,6 +23,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { readPlain } from './plain-read.js';
 import { conflictedFiles, git, outsideOwned, ownedMatcher } from './integrate.js';
 import { diffStat, fileDiff } from './stack-parts.js';
 import { writeFileAtomic } from './atomic-write.js';
@@ -302,7 +303,7 @@ export function logEvent(stack, event, words, extra = {}) {
 /** Read <dir>/stack.json, or null when there is none (or it can't be read). */
 export async function readStack(dir) {
   try {
-    const s = JSON.parse(await fs.readFile(path.join(dir, STACK_FILE), 'utf8'));
+    const s = JSON.parse(readPlain(path.join(dir, STACK_FILE)));
     return s && typeof s === 'object' && Array.isArray(s.sections) ? s : null;
   } catch { return null; }
 }
@@ -317,7 +318,7 @@ export async function writeStack(dir, stack) {
 /** Read <dir>/stack.md: { text, plan }, or null when there is none. */
 export async function readPlan(dir) {
   let text;
-  try { text = await fs.readFile(path.join(dir, STACK_PLAN_FILE), 'utf8'); } catch { return null; }
+  try { text = readPlain(path.join(dir, STACK_PLAN_FILE)); } catch { return null; }
   return { text, plan: parseStackPlan(text) };
 }
 
@@ -584,7 +585,7 @@ export function ownedPathsHook(owned, onRefuse = () => {}) {
 }
 
 async function readJsonFile(file) {
-  try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch { return null; }
+  try { return JSON.parse(readPlain(file)); } catch { return null; }
 }
 
 /**

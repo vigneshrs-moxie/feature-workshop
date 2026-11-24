@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readPlain } from './plain-read.js';
 import { HttpError } from './http-guard.js';
 import { PRODUCT } from './brand.js';
 
@@ -48,7 +49,7 @@ export function readLock(jobDir) {
 
 function readLockFile(file) {
   let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch (err) {
+  try { text = readPlain(file); } catch (err) {
     if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
     return { broken: true };
   }
@@ -171,7 +172,7 @@ export class JobLocked extends HttpError {
  */
 export function jobBranchOf(featureDir, cwd) {
   let status = null;
-  try { status = featureDir ? JSON.parse(fs.readFileSync(path.join(featureDir, 'status.json'), 'utf8')) : null; } catch { status = null; }
+  try { status = featureDir ? JSON.parse(readPlain(path.join(featureDir, 'status.json'))) : null; } catch { status = null; }
   if (typeof status?.branch === 'string' && status.branch.trim()) return status.branch.trim();
   return (typeof status?.worktree === 'string' && status.worktree ? branchOf(status.worktree) : null) ?? branchOf(cwd);
 }
@@ -189,8 +190,8 @@ export function branchOf(dir) {
       try { st = fs.statSync(dotGit); } catch { /* not here */ }
       if (st) {
         // A worktree's .git is a file naming its real git folder.
-        const gitDir = st.isDirectory() ? dotGit : path.resolve(at, /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'))?.[1]?.trim() ?? '');
-        const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8');
+        const gitDir = st.isDirectory() ? dotGit : path.resolve(at, /^gitdir:\s*(.+)$/m.exec(readPlain(dotGit))?.[1]?.trim() ?? '');
+        const head = readPlain(path.join(gitDir, 'HEAD'));
         return /^ref:\s*refs\/heads\/(.+)$/m.exec(head)?.[1]?.trim() || null;
       }
       if (path.dirname(at) === at) return null;
