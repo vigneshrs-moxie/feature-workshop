@@ -7079,12 +7079,15 @@ test('recover: a reply a crash cut off is resumed by Auto, once for that cut-off
     await w.pass();
     assert.equal((await w.sends()).length, 2, 'once');
     // Starbase dies again, in a later reply: a new cut-off.
+    // The old runner's own service-stop line is written first (its stop is not waited for): a later one would not be this reply's crash.
     await w.restart();
+    await w.until(async () => (await w.lines()).some((l) => l.action === 'service-stop'), 'the old runner\'s stop');
+    await new Promise((r) => setTimeout(r, 50));
     await auditLine(w, { at: new Date().toISOString(), action: 'send', sessionId, runId: 'r-later', kind: 'approve', by: 'auto', text: 'Go.' });
     await w.hooks.replay();
     await w.pass();
     await w.idle();
-    assert.equal((await w.sends()).length, 4);
+    assert.equal((await w.sends()).length, 4, JSON.stringify((await w.lines()).slice(-8).map((l) => [l.at, l.action, l.what, l.runId, l.reason])));
     assert.deepEqual([(await w.record()).resumed, (await w.record()).stopped], ['r-later', null]);
     assert.equal(w.notes.length, 0);
     // The person's own Resume is what it was: there is nothing of his to resume here.
