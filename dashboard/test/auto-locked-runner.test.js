@@ -52,6 +52,7 @@ async function world(t) {
           yield { type: 'system', subtype: 'init', session_id: sid, model: 'm', apiKeySource: 'none', cwd: options.cwd, permissionMode: options.permissionMode };
           const it = prompt[Symbol.asyncIterator]();
           await it.next();
+          await world.during?.(options);
           yield { type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0, session_id: sid, permission_denials: [] };
           yield { type: 'system', subtype: 'session_state_changed', state: 'idle', session_id: sid };
           while (!(await it.next()).done) { /* until closed */ }
@@ -191,4 +192,50 @@ test('records that could not be read are not taken for "not locked"', only, asyn
 test('a record that says anything of a locked workspace counts, whole or not', () => {
   for (const r of [{ locked: true }, { worktree: '/x' }, { locked: 'yes' }, { base: 'x' }]) assert.equal(saysLocked(r), true, JSON.stringify(r));
   for (const r of [null, undefined, {}, { on: true }, { locked: false }]) assert.equal(saysLocked(r), false, JSON.stringify(r));
+});
+
+// ---------- the build (Task 10: lib/build-lock.js, wired here) ----------
+
+test('a locked job\'s build is run by Starbase, under its own profile, and its output printed inside; in a longer line it is refused', only, async (t) => {
+  const w = await world(t);
+  const got = {};
+  const call = async (options, command) => {
+    const id = crypto.randomUUID();
+    let answer = null;
+    for (const h of options.hooks.PreToolUse.filter((m) => new RegExp(m.matcher).test('Bash')).flatMap((m) => m.hooks)) {
+      const out = (await h({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: id, cwd: options.cwd }))?.hookSpecificOutput;
+      if (out?.permissionDecision) answer = out;
+    }
+    if (answer?.permissionDecision !== 'ask') return answer;
+    const r = await options.canUseTool('Bash', { command }, { toolUseID: id, signal: new AbortController().signal });
+    return { permissionDecision: r.behavior, updatedInput: r.updatedInput, permissionDecisionReason: r.message };
+  };
+  world.during = async (options) => {
+    const app = path.join(options.cwd, 'app');
+    fsSync.mkdirSync(path.join(app, '.next'), { recursive: true });
+    fsSync.writeFileSync(path.join(app, '.next', 'old'), 'x');
+    fsSync.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name: 'app', scripts: { build: 'node b.mjs' } }));
+    fsSync.writeFileSync(path.join(app, 'b.mjs'), `import fs from 'node:fs';
+console.log('built in', process.cwd().split('/').pop(), 'old:', fs.existsSync('.next/old'));
+try { fs.writeFileSync(${JSON.stringify(path.join(w.root, 'outside'))}, 'x'); console.log('wrote outside'); } catch (e) { console.log('refused', e.code); }
+process.exit(4);
+`);
+    got.build = await call(options, 'cd app && npm run build');
+    got.long = await call(options, 'cd app && npm run build && npm test');
+    got.test = await call(options, 'cd app && npm test');
+  };
+  t.after(() => { world.during = null; });
+  await w.start();
+  await w.idle();
+  assert.equal(got.build?.permissionDecision, 'allow', JSON.stringify(got.build));
+  const { command } = got.build.updatedInput;
+  assert.match(command, /out-[0-9a-f]+\.txt'; \(exit 4\)$/);
+  const said = fsSync.readFileSync(/'([^']*out-[^']*)'/.exec(command)[1], 'utf8');
+  assert.match(said, /built in app old: false/);
+  assert.match(said, /refused E(PERM|ACCES)/);
+  assert.equal(fsSync.existsSync(path.join(w.root, 'outside')), false);
+  assert.equal(got.long.permissionDecision, 'deny');
+  assert.match(got.long.permissionDecisionReason, /Run the build on its own line: cd app && npm run build\./);
+  assert.match(got.test.updatedInput.command, /cd app && npm test$/);
+  assert.equal(got.test.updatedInput.command.includes('out-'), false);
 });

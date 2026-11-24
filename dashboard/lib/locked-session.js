@@ -404,7 +404,7 @@ const deny = (message) => ({ behavior: 'deny', message });
  *   autoStop(tool, input, hard, cwd)   Auto's rules today: a stop, an ask, or null
  *   refused(input, verdict, where) and ran(input, where, { code, reason })   writing down; they change no answer
  *   alarm(words)    a file may have landed outside: the reply ends and Auto stops
- *   build           { line(command, { cwd, worktree }) -> { … } | { refused } | null, run(line, { run, places, temp, signal })
+ *   build           { line(command, { cwd, worktree, featureDir }) -> { … } | { refused } | null, run(line, { run, places, temp, signal })
  *                   -> { code, output, timedOut } }, or null: a build runs in the lock as it is
  *   outside         runOutside (the tests hand in one)
  */
@@ -485,7 +485,7 @@ export class LockedCalls {
     if (steps) return { kind: 'outside', hard, steps, rest: null, asked: command };
     if (v.verdict === 'ask') return v.network ? { kind: 'refused', line: v.line, why: v.reason } : { kind: 'today', hard, stop: { rule: null, ask: true, why: v.line, reason: v.reason }, steps: null, rest: null };
     if (v.verdict !== 'allow') throw new Error('not judged');
-    const build = this.build ? await this.build.line(command, { cwd, worktree: this.lock.places.worktree }) : null;
+    const build = this.build ? await this.build.line(command, { cwd, worktree: this.lock.places.worktree, featureDir: this.lock.places.featureDir }) : null;
     if (build?.refused) return { kind: 'refused', line: 'locked', why: String(build.refused) };
     return build ? { kind: 'build', build } : { kind: 'inside' };
   }
@@ -583,7 +583,7 @@ export class LockedCalls {
     try { done = await this.build.run(build, { run: this.run, places: this.lock.places, temp: this.lock.temp, signal: opts.signal ?? null }); } catch { return deny('The build could not be run. Go on without it and say so in the next brief.'); }
     const code = Number.isInteger(done?.code) ? done.code : 1;
     await this.#ran(input, where, code, 'Auto: Starbase runs the job\'s build.');
-    const out = build.outFile ? ` > ${quoted(path.resolve(build.cwd ?? this.lock.places.worktree, build.outFile))}` : '';
+    const out = build.outFile ? ` ${build.show ? '| /usr/bin/tee' : '>'} ${quoted(path.resolve(build.cwd ?? this.lock.places.worktree, build.outFile))}` : '';
     return this.#show(input, { code, output: `${done?.output ?? ''}${done?.timedOut ? '\nStopped: it took too long.\n' : ''}` }, (outputFile) => (out ? `/bin/cat ${quoted(outputFile)}${out}; (exit ${code > 0 && code < 256 ? code : code === 0 ? 0 : 1})` : insideLine({ outputFile, code })));
   }
 

@@ -418,7 +418,7 @@ test('rule 3d: a build is run by Starbase with no card; one it can\'t run is ref
   assert.deepEqual([got('b').how, got('b').message], ['denied', 'Run the build on its own.']);
   assert.equal(got('c').input.command, `${PREFIX}npm test`);
   assert.match(got('d').input.command, new RegExp(`out-[0-9a-f]+\\.txt' > '${w.job.worktree}/log\\.txt'; \\(exit 3\\)$`));
-  assert.deepEqual(asked[0], ['npm run build', { cwd: w.job.worktree, worktree: w.job.worktree }]);
+  assert.deepEqual(asked[0], ['npm run build', { cwd: w.job.worktree, worktree: w.job.worktree, featureDir: w.job.featureDir }]);
   assert.ok(asked.some((x) => x[0] === 'run' && x[2].join() === 'places,run,signal,temp'));
   assert.deepEqual((await w.audit()).filter((l) => l.outside).map((l) => l.code), [3, 3, 3, 3]);
   const none = world({ calls: [{ id: 'a', input: { command: 'npm run build' } }] });

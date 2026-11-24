@@ -120,6 +120,7 @@ import { commentKey, itemSummary, lookAt, noteFeedback, readFeedback } from '../
 import { ReviewRefused, createReviewRounds, gitRead, readRounds } from '../lib/review-round.js';
 import { ACTION_NUDGE, prLines, readDue, tellMerges as tellMergesFor, unpushedOf } from '../lib/pr-lines.js';
 import { makeLock } from '../lib/locked-session.js';
+import { BuildQueue, buildLine, buildProfile, busyPorts, runBuild } from '../lib/build-lock.js';
 import { WriteRefused, createGhWrite, yes as ghYes } from '../lib/gh-write.js';
 import { askMessage, checkMessage, createPrComments, fixMessage, markCheck, markPosted, markRows, readKept } from '../lib/pr-comments.js';
 import { createSiteLink, siteTokenStore } from './site-link.js';
@@ -208,6 +209,9 @@ export async function createRunner(config) {
   const approverQuery = config.approverQuery ?? (DEMO
     ? (await import('../demo/fake-approver.js')).makeFakeApprover()
     : (await import('@anthropic-ai/claude-agent-sdk')).query);
+  // Every build of a locked job's, its own and the checks' before PR #1, takes its turn here.
+  const buildQueue = new BuildQueue();
+  const buildProfileFor = async ({ worktree, gitCommonDir, temp }) => buildProfile({ worktree, gitCommonDir, temp, home: os.homedir(), stateDir: state.dir, ports: [PORT, ...await busyPorts()].filter((p) => Number.isInteger(p) && p > 0) });
   const driver = new Driver({
     queryFn, state, projectsDir: PROJECTS_DIR, cliPath: claudePath,
     policy: policyFor, modeFor: (run) => state.policyFor(run.featureDir), cover: goAheadFor, autoCtx: autoCtxFor, apiPort: PORT, settingsFor: sessionSettings,
@@ -219,6 +223,11 @@ export async function createRunner(config) {
     sessionFor: sessionOptions,
     // A locked job's lock, made at each reply's start (lib/locked-session.js); null for every other job.
     lockOf: workspaceLock,
+    // A locked job's build: Starbase runs it under the job's own build profile (lib/build-lock.js), through the one queue.
+    build: {
+      line: buildLine,
+      run: ({ cwd, argv, env: more }, { places, temp }) => runBuild({ cwd, argv, env: more, places: { worktree: places.worktree, temp }, queue: buildQueue, profile: () => buildProfileFor({ worktree: places.worktree, gitCommonDir: places.gitCommonDir, temp }) }),
+    },
   });
   // Tests only: they hand in an object and get the driver in it. Nothing the site or the pages reach holds it.
   if (testHooks && typeof testHooks === 'object') testHooks.driver = driver;
