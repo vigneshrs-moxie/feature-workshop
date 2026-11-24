@@ -3639,7 +3639,7 @@ export async function createRunner(config) {
         // adds no folder that is gone. A job it had before this start still counts.
         if (takenBack && ticket && !hadBefore) hadTickets.delete(ticket.key);
         // A reply of his to the new card came first: it is a job, and its lines say so.
-        if (!started && replied()) await newJobLines().catch((e) => console.warn(`The lines of a new job (${slug}) were not written: ${e.message}`));
+        if (!started && madeFolder && replied()) await newJobLines().catch((e) => console.warn(`The lines of a new job (${slug}) were not written: ${e.message}`));
         // Else, the Auto record it wrote (and options.json's mirror of it) is taken out again, so no job is left in Auto
         // that never started (nor was its `on` line written: that comes after the start).
         if (autoWritten && !takenBack && !replied()) {
