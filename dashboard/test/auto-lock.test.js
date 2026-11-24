@@ -121,7 +121,7 @@ test('the lists stay short: in the prompt of every session, however many checkou
     return text.split(p.home).join('/Users/someone').split(p.home.replace(/[^A-Za-z0-9]/g, '-')).join('-Users-someone').length; // as long as a real home folder's name
   };
   const alone = size({});
-  assert.ok(alone < 7000, String(alone));
+  assert.ok(alone < 7800, String(alone)); // the evidence and settings-file rules (Nov 24)
   const others = Array.from({ length: 60 }, (_, i) => path.join(p.home, 'Projects', `orbit-${i}-some-other-work`));
   assert.equal(size({ otherCheckouts: others, otherJobs: Array.from({ length: 60 }, (_, i) => p.make('home', '.claude', 'feature-work', `other-${i}`)), secretPaths: [path.join(p.home, 'keys')] }), alone);
 });

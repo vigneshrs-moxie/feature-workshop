@@ -114,6 +114,24 @@ for (const additions of [true, false]) {
   });
 }
 
+test('in the evidence folder a job writes its specs and nothing else', only, () => {
+  const p = places();
+  const j = p.jobs[0];
+  const s = shellOf(p, j);
+  const e = path.join(j.featureDir, 'evidence');
+  const theirs = p.make('home', 'theirs');
+  fs.mkdirSync(path.join(e, 'abc1234', 'run'), { recursive: true });
+  s.good(`echo one > '${e}/specs/AC-1.spec.mjs' && mkdir '${e}/specs/sub' && rm '${e}/specs/AC-1.spec.mjs' && echo two > '${e}/specs/AC-1.spec.mjs'`);
+  const before = pictureOf(e);
+  for (const c of [`ln -s '${theirs}' '${e}/abd'`, `ln -s '${theirs}' '${e}/1234567'`, `mkdir '${e}/ABE'`, `mv '${e}/abc1234' '${e}/specs/x'`, `mv '${e}/abc1234/run' '${e}/specs/run'`, `ln -s '${theirs}' '${e}/abc1234/AC-1'`, `echo x > '${e}/evidence.json'`, `echo x > '${e}/playwright.config.mjs'`, `mkdir '${e}/specs/y' && mv '${e}/specs/y' '${e}/abf'`, `mv '${e}' '${j.featureDir}/e2'`, `mv '${e}' '${j.worktree}/e2'`, `rm -r '${e}/abc1234'`]) assert.notEqual(s.run(c).code, 0, c);
+  fs.rmdirSync(path.join(e, 'specs', 'y'));
+  assert.deepEqual(pictureOf(e), before);
+  // A link where it goes: no lock.
+  const k = p.jobs[1];
+  fs.symlinkSync(theirs, path.join(k.featureDir, 'evidence'));
+  assert.throws(() => lockFor(p.lockPlaces(k)), /evidence folder is not a folder/);
+});
+
 test('a branch only packed, or with no folder in refs yet, can be committed to', only, () => {
   const p = places({ a: 'fix/deep/orbit-1', b: 'orbit-2' });
   git(p.main, 'pack-refs', '--all');

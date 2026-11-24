@@ -31,6 +31,7 @@
 //     above it; `pin` adds that to a folder whose denials are globs that start higher up.
 //   - A folder that has to be made inside .git (refs/heads/feature): refused by the same rule, so lockFor makes it.
 //   - The worktree's .claude and .mcp.json (hooks, servers); skills and agents.
+//   - The job's evidence folder, but its specs: Starbase removes, makes and copies there, through a link put in its way.
 //   - Shared caches (code left in ~/.npm/_npx or ~/.cache/prisma is run later, outside the lock): not writable. The job's own
 //     are named to its locked commands only (insidePrefix), never in the session's environment: a server or a hook Claude
 //     Code starts outside the lock would run what locked code left there.
@@ -409,6 +410,13 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
     }
   }
 
+  // Starbase makes, removes and copies in <job>/evidence while it records: the job writes its specs there and nothing else.
+  const evidence = path.join(job, 'evidence');
+  fs.mkdirSync(evidence, { recursive: true, mode: 0o700 });
+  folder(evidence, 'the job\'s evidence folder');
+  fs.mkdirSync(path.join(evidence, 'specs'), { recursive: true, mode: 0o700 });
+  folder(path.join(evidence, 'specs'), 'the job\'s specs folder');
+
   const writable = [wt, job, record, ...inTemp];
   const allowWrite = unique([...writable, `${git}/objects`, `${git}/logs/refs/heads/${branch}`, `${git}/refs/heads/${branch}`, `${git}/refs/heads/${branch}.lock`, `${git}/packed-refs.lock`].flatMap(both));
 
@@ -417,6 +425,8 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
   for (const w of both(wt)) denyWrite.push(...['.git', '.claude', '.mcp.json'].map((n) => `${w}/${n}`));
   for (const d of unique([wt, job, ...inTemp].flatMap(both))) denyWrite.push(`${d}/**/.git`);
   for (const j of both(job)) denyWrite.push(`${j}/options.json`, `${j}/auto-log.md`);
+  // By the first letter, to be short: no name Starbase uses there (a commit, evidence.json, playwright.config.mjs) shares it with specs.
+  for (const j of both(job)) denyWrite.push(`${j}/evidence/${notOneOf(['s']).slice(0, -1)}${BEYOND_ASCII.slice(1)}*`); // the folder itself is pinned by it
   for (const r of both(record)) denyWrite.push(`${r}/commondir`);
   for (const g of both(git)) {
     denyWrite.push(`${g}/**/.git`, `${g}/objects/pack`, `${g}/objects/info`);
