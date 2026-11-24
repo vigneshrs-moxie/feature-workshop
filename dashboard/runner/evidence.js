@@ -18,6 +18,8 @@
 // stopped for it (AUTO_TRY_IT_RUNNING). No saved original yet: the Test step says it waits
 // (AUTO_DB_WAITING) and it looks again. A recording put off like that is still made after the job
 // has moved on past Test (stillOwed). A migration that fails goes to the Foreman (onAutoDbProblem).
+// A locked job's (lib/auto.js workspaceOf, while its Auto is on) has the file rules in that sandbox too, for its
+// app, its migrate scripts and its specs (lib/build-lock.js recordingRules): lockedFiles below.
 // Its Playwright run starts inside the sandbox its app runs in (lib/db-door.js): a spec is the job's
 // own code, and could open a database connection. An Auto job whose app names no database where
 // Starbase looks has no copy and no door, but its app and its Playwright run start inside the sandbox
@@ -52,6 +54,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { HttpError } from '../lib/http-guard.js';
@@ -62,6 +65,9 @@ import { killTree, shellFor } from '../lib/platform.js';
 import { PRODUCT } from '../lib/brand.js';
 import { AUTO_NO_FENCE, AUTO_RECORDING_APP, AUTO_RECORDING_NO_DB, AUTO_TRY_IT_RUNNING, AUTO_TRY_IT_RUNNING_NO_DB, AutoDbError } from '../lib/local.js';
 import { sandboxed } from '../lib/db-door.js';
+import { lockedNow, workspaceOf } from '../lib/auto.js';
+import { makeLockTemp } from '../lib/auto-lock.js';
+import { recordingEnv } from '../lib/build-lock.js';
 import { STAGE_IDS } from '../lib/stages.js';
 
 const require = createRequire(import.meta.url);
@@ -181,6 +187,29 @@ async function readDemoFrame(jobDir) {
   return bytes ? { abs: file, type: 'image/jpeg', size: bytes.length, bytes } : null;
 }
 
+/** The folder of packages a script is in (the outermost node_modules), or its own folder: what a run of it may read. */
+function packagesOf(script) {
+  const parts = fs.realpathSync(script).split(path.sep);
+  const k = parts.indexOf('node_modules');
+  return k > 0 ? parts.slice(0, k + 1).join(path.sep) : path.dirname(parts.join(path.sep));
+}
+
+/**
+ * A locked job's evidence folder as Starbase is about to write in it: no link where one of its own folders goes (the job may
+ * write there, and Starbase's writes would follow it).
+ */
+async function plainEvidence(jobDir) {
+  const root = path.join(jobDir, EVIDENCE_DIR);
+  const look = async (dir, depth) => {
+    const st = await fsp.lstat(dir).catch((err) => { if (err?.code === 'ENOENT') return null; throw err; });
+    if (!st) return;
+    if (st.isSymbolicLink()) throw new EvidenceError(409, 'This job’s evidence folder holds a link, so nothing was recorded.', { code: 'no-lock' });
+    if (!st.isDirectory() || depth === 2) return;
+    for (const name of await fsp.readdir(dir)) await look(path.join(dir, name), depth + 1);
+  };
+  await look(root, 0);
+}
+
 /** Run one command line through the shell: resolves { code, output } (code null when it couldn't start). */
 function runShell(command, { cwd, timeoutMs = 15_000 } = {}) {
   return new Promise((resolve) => {
@@ -203,9 +232,10 @@ function runShell(command, { cwd, timeoutMs = 15_000 } = {}) {
  * { sent: false } lets a later recording of that commit try again. stopAuto(f, reason): Auto's stop on
  * the job (after AUTO_DB_TRIES refusals in a row for AUTO_DB_HIS_NEW or AUTO_DB_TAKEN).
  * autoTimes: AUTO_DB_TIMES (tests shorten them). spawnFn: what starts the browser run (tests look
- * at the command it is given).
+ * at the command it is given). home: the person's home folder. ownPorts(): Starbase's own ports, which
+ * a locked job's app and specs never reach (4477 always).
  */
-export function evidenceRunner({ jobs, local, state, events, on, demo = false, env = process.env, onAutoDbProblem = () => {}, stopAuto = async () => false, autoTimes = AUTO_DB_TIMES, spawnFn = spawn }) {
+export function evidenceRunner({ jobs, local, state, events, on, demo = false, env = process.env, onAutoDbProblem = () => {}, stopAuto = async () => false, autoTimes = AUTO_DB_TIMES, spawnFn = spawn, home = os.homedir(), ownPorts = () => [] }) {
   const recording = new Set(); // slugs being recorded now
   const problems = new Map(); // slug -> { commit, message, fix, at }: the last recording that couldn't finish
   const progress = new Map(); // slug -> the recording's progress by line (lib/evidence.js), while Playwright runs
@@ -236,16 +266,16 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
    * profile: an Auto recording's sandbox profile (its app's, lib/db-door.js; an app that names no
    * database has one too): the same command is started inside the sandbox, since a spec is the job's
    * own code and could open a database connection. Its environment is as ever: the browser talks to
-   * the app, not to a database.
+   * the app, not to a database. files: a locked job's (lockedFiles): its environment has no tokens.
    */
-  function runPlaywright(script, { configFile, cwd, specs, onLine = null, profile = null }) {
+  function runPlaywright(script, { configFile, cwd, specs, onLine = null, profile = null, files = null }) {
     return new Promise((resolve) => {
       let output = '';
       let partial = '';
       const usual = { file: process.execPath, args: [script, 'test', '--config', configFile] };
       const run = profile ? sandboxed(usual.file, usual.args, profile) : usual;
       const child = spawnFn(run.file, run.args, {
-        cwd, env: { ...process.env, FORCE_COLOR: '0', PLAYWRIGHT_HTML_OPEN: 'never' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+        cwd, env: { ...(files ? recordingEnv(process.env, files) : process.env), FORCE_COLOR: '0', PLAYWRIGHT_HTML_OPEN: 'never' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
       });
       const limit = setTimeout(() => { if (child.pid) killTree(child.pid); }, 60_000 * (specs.length + 2));
       const keep = (d) => { output = (output + d).slice(-200_000); };
@@ -279,12 +309,14 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
    * fenced), since its own code may name a database: so it too is refused while his Try it server
    * runs, its app is never handed over, and copied() is called once its app is started (a
    * computer with no sandbox refuses the start, so nothing says it records).
+   * files: a locked job's places (lockedFiles): what it starts has the file rules.
    */
-  function serverFor(f, { auto = false, onAutoDb = false, copied = () => {} } = {}) {
+  function serverFor(f, { auto = false, onAutoDb = false, files = null, copied = () => {} } = {}) {
     let startedHere = false;
     let releaseHis = () => {};
     let handed = false;
     let profile = null; // an Auto recording: the sandbox profile its app was started under
+    const locked = files ? { files } : {};
     const tryItRuns = () => { const r = local.jobs.get(f.slug)?.server; return Boolean(r && ['starting', 'running'].includes(r.status)); };
     return {
       handOver() { if (!auto) handed = true; },
@@ -295,7 +327,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
         const envFile = await local.envStatus(w, port);
         // The profile's settings file, with the job's port and the sign-in skip: Try it's Set up.
         if (envFile && !envFile.ready && !demo) {
-          try { await local.setupEnv(f); } catch (err) { throw new EvidenceError(409, `Try it couldn’t set up this job’s settings file: ${err.message}`); }
+          try { await local.setupEnv(f, ...(files ? [{ locked: true }] : [])); } catch (err) { throw new EvidenceError(409, `Try it couldn’t set up this job’s settings file: ${err.message}`); }
           const again = await local.envStatus(w, port);
           if (again && again.signInSkipped === false) throw new EvidenceError(409, `The sign-in skip is off in ${again.file}, so the specs would meet the sign-in page. Turn it on with Set up in Try it, then press Record again.`);
         }
@@ -305,7 +337,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
         let his = null;
         if (onAutoDb) {
           if (runs) throw new EvidenceError(409, AUTO_TRY_IT_RUNNING);
-          databaseUrl = (await local.autoDatabase(f, { env })).url; // before the app starts
+          databaseUrl = (await local.autoDatabase(f, { env, ...(files ? { files } : {}) })).url; // before the app starts
           // A fresh copy has nobody on it: anything there now (an old app reconnecting) would pass the check below.
           if ((await local.autoConnections(f)) > 0) throw new EvidenceError(409, AUTO_DB_TAKEN, { code: 'auto-db-retry' });
           // Held until the recording's finally (releaseHis); Postgres counts sessions up to a second late.
@@ -317,7 +349,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
         if (auto || !runs) {
           // An Auto job's app with no database: fenced, and refused while his own (unfenced) app runs. No sandbox here
           // is refused as autoDatabase refuses it (AutoDbError).
-          try { await local.startServer(f, ...(onAutoDb ? [{ databaseUrl }] : auto ? [{ fenced: true }] : [])); } catch (err) { throw err instanceof AutoDbError ? err : new EvidenceError(409, err.message); }
+          try { await local.startServer(f, ...(onAutoDb ? [{ databaseUrl, ...locked }] : auto ? [{ fenced: true, ...locked }] : [])); } catch (err) { throw err instanceof AutoDbError ? err : new EvidenceError(409, err.message); }
           startedHere = true;
           if (auto) profile = local.autoProfile(f.slug);
           if (auto && !onAutoDb) copied();
@@ -333,6 +365,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
           }
           const baseURL = fillPattern(w.tryIt.url, { port });
           if (onAutoDb) await usesAutoDb(f, baseURL, his);
+          if (files) await plainEvidence(f.dir); // Starbase writes there next
           return { baseURL, startedHere, cwd: w.root };
         } catch (err) {
           // An Auto recording's app goes with the refusal (the recording's finally never runs for a start that failed).
@@ -344,7 +377,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
       // An Auto recording: the fence its app runs in, for the browser run (null: none, or not Auto's).
       profile: () => profile,
       // The record's notes: on Auto's database, what its app asked the door for and was refused.
-      notes: () => { const refusal = onAutoDb && startedHere ? local.autoRefusal(f.slug) : null; return refusal ? [autoRefusedNote(refusal)] : []; },
+      notes: async () => { if (files) await plainEvidence(f.dir); const refusal = onAutoDb && startedHere ? local.autoRefusal(f.slug) : null; return refusal ? [autoRefusedNote(refusal)] : []; },
       stop: async () => { if (startedHere && !handed) await local.stopServerAndWait(f.slug); },
       // A branch only guessed (lib/locate.js): Try it's where() refuses it with these words, so say them before the start.
       cannotStart: () => (f.worktree && guessedWorktree(f) ? guessWords(f) : auto && tryItRuns() ? (onAutoDb ? AUTO_TRY_IT_RUNNING : AUTO_TRY_IT_RUNNING_NO_DB) : null),
@@ -417,7 +450,26 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
   async function autoFor(f) {
     if (!(await isAuto(f))) return { auto: false, onAutoDb: false };
     // Decided by the address, not the profile: an app that names any database records on Auto's or not at all.
-    return { auto: true, onAutoDb: await local.namesADatabase(f, env) }; // Starbase's own environment (the runner's)
+    return { auto: true, onAutoDb: await local.namesADatabase(f, env), ...(await lockedFiles(f).then((files) => ({ files }), (refused) => ({ refused }))) }; // Starbase's own environment (the runner's)
+  }
+
+  /**
+   * A locked job's places for the sandbox its recording runs in (lib/build-lock.js recordingRules), from Starbase's own
+   * record of the job; null for a job that is not locked. A record that is not whole, or a worktree that isn't the one
+   * recorded, is no recording: never one without the rules.
+   */
+  async function lockedFiles(f) {
+    const record = ((await jobs().catch(() => [])).find((x) => x.slug === f.slug) ?? f).auto ?? null;
+    if (!lockedNow(record)) return null;
+    try {
+      const w = workspaceOf(record);
+      if (!f.worktree || fs.realpathSync(f.worktree) !== fs.realpathSync(w.worktree)) throw new Error('its worktree is not the one Starbase made');
+      const pw = playwright();
+      return {
+        worktree: w.worktree, featureDir: f.dir, home, stateDir: state.dir, gitCommonDir: w.gitCommonDir, temp: makeLockTemp({ featureDir: f.dir }), ports: ownPorts(),
+        read: [...(pw ? [packagesOf(pw.script)] : []), env.PLAYWRIGHT_BROWSERS_PATH || path.join(home, 'Library', 'Caches', 'ms-playwright')].filter((d) => fs.existsSync(d)),
+      };
+    } catch (err) { throw new EvidenceError(409, `This job runs in a locked workspace, and its recording's lock can't be made (${String(err?.message ?? err).replace(/\.$/, '')}), so nothing was recorded.`, { code: 'no-lock' }); }
   }
 
   /**
@@ -431,13 +483,14 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
    */
   async function recordNow(f, via, wasAuto = false) {
     const pw = playwright();
-    const { auto, onAutoDb } = await autoFor(f);
+    const { auto, onAutoDb, files = null, refused = null } = await autoFor(f);
     const sayRecording = () => events.emit('evidence', f.slug, { slug: f.slug, outcome: 'recording', at: new Date().toISOString() });
     // An Auto recording says it records once Auto's copy is ready (with no database: once its fenced app is started), not while it waits for one.
-    const server = serverFor(f, { auto, onAutoDb, copied: sayRecording });
+    const server = serverFor(f, { auto, onAutoDb, files, copied: sayRecording });
     let cwd = f.worktree ?? f.repoPath;
     const at = new Date().toISOString();
     try {
+      if (refused) throw refused; // a locked job whose recording's lock can't be made
       if (wasAuto && !auto) {
         tried.delete(`${f.slug}@${await reportCommit(f.dir)}`);
         if (problems.get(f.slug)?.waiting) problems.delete(f.slug);
@@ -462,7 +515,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
           if (!auto) return runPlaywright(pw.script, { ...opts, cwd });
           const profile = server.profile();
           if (!profile) throw new EvidenceError(409, AUTO_NO_FENCE);
-          return runPlaywright(pw.script, { ...opts, cwd, profile });
+          return runPlaywright(pw.script, { ...opts, cwd, profile, files });
         },
         notes: server.notes,
       });

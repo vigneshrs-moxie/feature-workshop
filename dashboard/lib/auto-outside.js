@@ -33,11 +33,15 @@ const HEREDOC = /"\$\(cat <<(['"])(\w+)\1\n([\s\S]*?)\n\2\n\s*\)"/y;
 /**
  * The simple command at `from`: { words, end, sep }, sep the separator after it ('' at the end of the line) and end where
  * the next one starts; or null when it holds anything but plain words, quotes, and output kept together or thrown away.
+ * toFile: it may also send its output to one file (> file, &> file): file, else null (build-lock.js).
  */
-function readCommand(line, from) {
+export function readCommand(line, from, { toFile = false } = {}) {
   const words = [];
   let word = null;
-  const done = (sep, end) => { if (word !== null) words.push(word); return { words, end, sep }; };
+  let file = null;
+  let opened = false; // a > was read, and its file's name was not yet
+  const keep = () => { if (word === null) return; if (opened) { file = word; opened = false; } else words.push(word); word = null; };
+  const done = (sep, end) => { keep(); return opened ? null : { words, end, sep, file }; };
   for (let i = from; i < line.length; i++) {
     const c = line[i];
     const ahead = line.slice(i);
@@ -65,9 +69,10 @@ function readCommand(line, from) {
         word += line[i];
       }
     } else if (c === ' ' || c === '\t') {
-      if (word !== null) { words.push(word); word = null; }
+      keep();
     } else if (c === '\\' && line[i + 1] === '\n') i += 1;
     else if (word === null && /^(2>&1|[12&]?>\/dev\/null)(?=[\s;&|]|$)/.test(ahead)) i += /^(2>&1|[12&]?>\/dev\/null)/.exec(ahead)[0].length - 1;
+    else if (toFile && word === null && file === null && !opened && /^&?>(?![>&|(])/.test(ahead)) { opened = true; if (c === '&') i += 1; }
     else if (ahead.startsWith('&&') || ahead.startsWith('||')) return done(ahead.slice(0, 2), i + 2);
     else if (c === '|' || c === '&' || c === ';' || c === '\n') return done(c, i + 1);
     else if (/[A-Za-z0-9_./:@%+,=-]/.test(c) && !(c === '=' && word === null)) word = (word ?? '') + c;
@@ -116,7 +121,8 @@ function unquoted(text) {
 // bracket, past a wrapper. Text in quotes and a here-document's body are not commands.
 const WRAPPER = /^(?:then|do|else|elif|if|while|until|time|env|command|sudo|nohup|exec|-exec|xargs|timeout|!)$/;
 const GIVES = /^(?:\w+=.*|\d+[smh]?)$/; // a variable's value, a wrapper's number
-function mentionsOutside(text) {
+/** Is there a command in this text that `is` says yes to? is(name, words): the command's name without its folder, and the words after it. */
+export function commandIn(text, is) {
   for (const part of unquoted(text).split(/[\n;&|(){`]/)) {
     const words = part.split(/\s+/).filter(Boolean);
     let starts = true;
@@ -124,18 +130,20 @@ function mentionsOutside(text) {
       if (WRAPPER.test(words[k])) { starts = true; continue; }
       if (!starts || GIVES.test(words[k])) continue;
       starts = false;
-      const name = words[k].slice(words[k].lastIndexOf('/') + 1);
-      if (name === 'gh') return true;
-      if (name !== 'git') continue;
-      for (k += 1; k < words.length && words[k].startsWith('-'); k++) if (/^-[Cc]$/.test(words[k])) k += 1;
-      if (NETWORK_GIT.has(words[k]) || ALSO_NETWORK.has(words[k])) return true;
+      if (is(words[k].slice(words[k].lastIndexOf('/') + 1), words.slice(k + 1))) return true;
     }
   }
   return false;
 }
+const mentionsOutside = (text) => commandIn(text, (name, words) => {
+  if (name !== 'git') return name === 'gh';
+  let k = 0;
+  for (; k < words.length && words[k].startsWith('-'); k++) if (/^-[Cc]$/.test(words[k])) k += 1;
+  return NETWORK_GIT.has(words[k]) || ALSO_NETWORK.has(words[k]);
+});
 
 /** The whole output is shown, so a pipe that only shows part of it, or all, is dropped: cat, head and tail with a count of lines. */
-function onlyShows(words) {
+export function onlyShows(words) {
   const [name, ...rest] = words;
   if (name === 'cat') return rest.length === 0;
   if (name !== 'head' && name !== 'tail') return false;
@@ -209,7 +217,7 @@ export function parseOutside(command, { cwd } = {}) {
   return steps.length ? { steps, rest: null } : null;
 }
 
-const quoted = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+export const quoted = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
 /**
  * The command the call is rewritten to: shows the saved output, then runs the line's rest (only after the steps succeeded),

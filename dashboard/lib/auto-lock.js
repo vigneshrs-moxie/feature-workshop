@@ -53,19 +53,19 @@ import { execGitSync } from './git.js';
 
 const fail = (why) => { throw new Error(`The locked workspace can't be made: ${why}.`); };
 const fold = (x) => (process.platform === 'darwin' ? String(x).toLowerCase() : String(x));
-const inside = (p, dir) => { const rel = path.relative(fold(dir), fold(p)); return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
+export const inside = (p, dir) => { const rel = path.relative(fold(dir), fold(p)); return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
 const unique = (list) => [...new Set(list)];
 
 // ---------- paths ----------
 
 /** An absolute path the sandbox's rules can be written for: no glob signs, no control characters. Its trailing slash is dropped. */
-function usable(p, what) {
+export function usable(p, what) {
   // eslint-disable-next-line no-control-regex
   if (typeof p !== 'string' || !path.isAbsolute(p) || p.length > 1024 || /[\u0000-\u001f\u007f*?[\]]/.test(p) || p.split('/').includes('..')) fail(`${what} is not a path it can be written for`);
   return path.resolve(p);
 }
 /** Where a path really is: the real path of its deepest folder that exists, with the rest added. */
-function realOf(p) {
+export function realOf(p) {
   const rest = [];
   for (let cur = p; ; cur = path.dirname(cur)) {
     try { return path.join(fs.realpathSync.native(cur), ...rest); } catch (err) {
@@ -75,9 +75,9 @@ function realOf(p) {
   }
 }
 /** A path as written and as it really is. */
-const both = (p) => unique([p, realOf(p)]);
+export const both = (p) => unique([p, realOf(p)]);
 /** A folder that is there and is no link: its path. */
-function folder(p, what) {
+export function folder(p, what) {
   const at = usable(p, what);
   let stat = null;
   try { stat = fs.lstatSync(at); } catch { fail(`${what} is not there`); }
@@ -238,7 +238,7 @@ function ownFolder(p, what) {
 /** The part of the temp folder locked commands use: Claude Code names it so, and only when its path is at most 44 bytes. */
 const lockedPart = (temp) => path.join(temp, `claude-${process.getuid?.() ?? 0}`);
 /** The job's scratch folder: its own package caches. macOS clears it with the other temp files; npm fills it again. */
-const scratchOf = (temp) => path.join(temp, 'scratch');
+export const scratchOf = (temp) => path.join(temp, 'scratch');
 /**
  * Makes the job's temp folder and gives its path, always the same one for a job: short (Claude Code goes back to its shared
  * one for a longer path), this person's alone, no link. Locked code writes only the part of it Claude Code gives locked
@@ -280,13 +280,13 @@ export const LOCK_DOMAINS = Object.freeze(['registry.npmjs.org', '*.npmjs.org', 
 
 // Closed for reading beside the home folder: other people's, other disks, temp files (the shared ones, and each person's own
 // temp and cache folders, which are in /private/var/folders), this computer's databases.
-const CLOSED = ['/Users', '/Volumes', '/private/tmp', '/private/var/folders', '/private/var/tmp', '/opt/homebrew/var', '/usr/local/var', '/Library/PostgreSQL'];
+export const CLOSED = ['/Users', '/Volumes', '/private/tmp', '/private/var/folders', '/private/var/tmp', '/opt/homebrew/var', '/usr/local/var', '/Library/PostgreSQL'];
 // What of ~/.claude a command may read: the shell's own start (Claude Code reads it in each command), and the workflow.
 const CLAUDE_READ = ['shell-snapshots', 'skills', 'agents', 'plugins'];
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 
 /** The one temp file of the person's a locked command may read: /usr/bin/git only starts the real git, and keeps where that is in it. None: git says so each time, and works. */
-function whereGitIs() {
+export function whereGitIs() {
   try {
     const dir = execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim();
     return path.isAbsolute(dir) ? [realOf(usable(path.join(dir, 'xcrun_db'), 'a temp file'))] : [];
@@ -314,7 +314,7 @@ function gitSettings(house, git) {
 }
 
 /** The folders under home that hold node, npm and the other programs on the path: each bin, with the lib beside it. */
-function programFolders(house, { execPath, searchPath, closed }) {
+export function programFolders(house, { execPath, searchPath, closed }) {
   const out = [];
   for (const d of unique([path.dirname(execPath), path.dirname(realOf(execPath)), ...String(searchPath ?? '').split(':')])) {
     if (!path.isAbsolute(d) || !inside(d, house)) continue;
