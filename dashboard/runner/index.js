@@ -3205,7 +3205,7 @@ export async function createRunner(config) {
       const list = await features();
       for (const f of list) {
         const key = (f.dir ? await statusTicketKey(f.dir) : null) ?? slugTicketKey(f.slug);
-        if (key) hadTickets.add(key);
+        if (key && fs.existsSync(f.dir)) hadTickets.add(key); // a start taken back while the list was read (takeBackStart) has no job
       }
       // The failed starts (and those a crash cut off) that must not be tried again: a folder here is, or may be, the
       // ticket's. Read from the disk, not from the job list (it may be a moment old). Few: those still to be tried again.
@@ -3612,6 +3612,7 @@ export async function createRunner(config) {
         // The start failed and no reply ever started: what it made is taken back, so the same ticket can be started again
         // under the same name, in the same worktree. A restart takes its own start back (lib/restart.js).
         const back = !internal.restartOf && await takeBackStart({ featureDir, slug, recordBefore, replied, err });
+        if (back && ticket) hadTickets.delete(ticket.key); // no job was left, so the ticket can be tried again
         // Else, the Auto record it wrote (and options.json's mirror of it) is taken out again, so no job is left in Auto
         // that never started (nor was its `on` line written: that comes after the start).
         if (autoWritten && !back && !replied()) {
