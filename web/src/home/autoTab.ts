@@ -58,6 +58,26 @@ export const workingHeading = (working: number, max: number | null): string => (
 /** The design's words while Auto starts nothing near the usage limit. */
 export const AUTO_PAUSED_LINE = 'Auto is paused: the usage limit is near';
 
+/**
+ * Why nothing more starts though Auto start is on and not paused: every place is taken, or the most unfinished
+ * Auto jobs are there. Null while a place is free, Auto start is off, or the queue is not known.
+ */
+export function autoFullLine(queue: AutoQueue | null | undefined): string | null {
+  if (!queue?.on) return null;
+  if (queue.working >= queue.max) return `Auto start is full: ${queue.working} of ${queue.max} working. The next ticket starts when one finishes or stops.`;
+  if (queue.unfinished >= queue.ceiling) return `Auto start is full: ${queue.unfinished} Auto jobs are unfinished, the most there can be. The next ticket starts when one is finished.`;
+  return null;
+}
+
+/** When a start that failed is tried again by itself: "Trying again at 2:40 PM."; null when it isn't. */
+export function retryWords(retryAt: string | null | undefined, now: Date): string | null {
+  const at = retryAt ? new Date(retryAt) : null;
+  if (!at || Number.isNaN(at.getTime())) return null;
+  // Due already: it waits for a free place, or for what pauses Auto start.
+  if (at.getTime() <= now.getTime()) return 'Trying again as soon as it can.';
+  return `Trying again at ${at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(/\s/g, ' ')}.`;
+}
+
 /** Why Auto is paused, for the top of the tab: the limit in the design's words, Orbit and memory in the Inbox's; null when it isn't. */
 export function autoPausedLine(paused: AutoQueue['paused'] | undefined): string | null {
   if (paused === 'limit' || paused === 'limit-reading') return AUTO_PAUSED_LINE;

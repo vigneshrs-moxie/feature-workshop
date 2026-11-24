@@ -1,13 +1,13 @@
 // Auto start by tag (lib/auto-start.js): which ticket starts by itself, and the starter that keeps it
 // to N jobs at a time (the setting, 5 when missing) and starts nothing at the ceiling of unfinished Auto
-// jobs, one try per ticket. No model, no Orbit, no real job: fakes stand in.
+// jobs, at most one job per ticket; a start that failed and made nothing is tried twice more. No model, no Orbit, no real job: fakes stand in.
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AUTO_CEILING, AUTO_MAX, AutoStarter, countAuto, normalizeAutoStart, pausedFor, pickNext, tagMatches } from '../lib/auto-start.js';
+import { AUTO_CEILING, AUTO_MAX, AutoStarter, START_RETRY_MS, START_TRIES, countAuto, normalizeAutoStart, pausedFor, pickNext, tagMatches, ticketsWithFolders } from '../lib/auto-start.js';
 
 const dirs = [];
 async function tmp() { const d = await fs.mkdtemp(path.join(os.tmpdir(), 'sb-autostart-')); dirs.push(d); return d; }
@@ -79,22 +79,27 @@ async function rig(over = {}) {
   const file = path.join(dir, 'auto-start.json');
   const r = {
     dir, file, items: [item(1)], setting: { ...SETTING }, tickets: new Set(), working: null, unfinished: null, freed: new Set(), paused: null, tagsShown: true, afterStart: null,
-    started: [], failWith: null, seenFile: [],
+    started: [], failWith: null, seenFile: [], t: Date.parse('2026-11-11T10:00:00.000Z'), timers: [], folders: new Set(), attempts: [],
   };
   Object.assign(r, over);
+  // now is 10:00 until a test moves r.t; timers run only when a test calls them.
   r.starter = new AutoStarter({
-    file, now: () => '2026-11-11T10:00:00.000Z', ...(r.write ? { write: (...a) => r.write(...a) } : {}),
+    file, now: () => new Date(r.t).toISOString(),
+    setTimer: (fn, ms) => { const h = { fn, ms }; r.timers.push(h); return h; }, clearTimer: (h) => { r.timers = r.timers.filter((x) => x !== h); }, ...(r.write ? { write: (...a) => r.write(...a) } : {}),
     setting: async () => r.setting,
     inbox: () => ({ items: r.items, tagsShown: r.tagsShown }),
     jobs: async () => ({
       ticketsWithJobs: new Set([...r.tickets, ...r.started.map((x) => x.key)]),
       working: r.working ?? r.started.filter((x) => !r.freed.has(x.key)).length,
       unfinished: r.unfinished ?? r.started.filter((x) => !r.freed.has(x.key)).length,
+      noRetry: r.folders,
     }),
     paused: () => r.paused,
     start: async (it, tag) => {
       r.seenFile.push(JSON.parse(await fs.readFile(file, 'utf8')));
-      if (r.failWith) throw new Error(r.failWith);
+      r.attempts.push(it.key);
+      const why = typeof r.failWith === 'function' ? r.failWith(it) : r.failWith;
+      if (why) throw new Error(why);
       r.started.push({ key: it.key, tag });
       r.afterStart?.(it);
       return { slug: `orbit-${it.number}-t` };
@@ -113,6 +118,7 @@ test('a tagged assigned ticket starts once', async () => {
   await r.starter.run();
   await r.starter.run();
   assert.deepEqual(r.started, [{ key: 'ORBIT-1', tag: 'auto' }]);
+  assert.equal(r.seenFile[0].started[0].tries, 1, 'the try is counted before it begins');
   const saved = JSON.parse(await fs.readFile(r.file, 'utf8'));
   assert.deepEqual(saved.started, [{ key: 'ORBIT-1', at: '2026-11-11T10:00:00.000Z', slug: 'orbit-1-t', tag: 'auto' }]);
   // written before the start, and no temp file left behind
@@ -156,11 +162,19 @@ test('each ticket is started once only, however many passes', async () => {
   await r.starter.run(); await r.starter.run(); await r.starter.run();
   assert.deepEqual(r.started.map((s) => s.key), ['ORBIT-1', 'ORBIT-2', 'ORBIT-3']);
 });
-test('a failed start does not start the next ticket in the same run', async () => {
-  const r = await rig({ items: six(), failWith: 'No repository.' });
+test('five tagged tickets in one Inbox read start five jobs in one go', async () => {
+  const r = await rig({ items: six().slice(0, 5) });
   await r.starter.run();
-  assert.deepEqual(r.started, []);
-  assert.equal(r.seenFile.length, 1, 'only one try');
+  assert.deepEqual(r.started.map((s) => s.key), ['ORBIT-1', 'ORBIT-2', 'ORBIT-3', 'ORBIT-4', 'ORBIT-5']);
+});
+test('a failed start does not hold the next ticket up, and never spins: one try each', async () => {
+  const r = await rig({ items: six(), failWith: (it) => (it.key === 'ORBIT-2' ? 'No repository.' : null) });
+  await r.starter.run();
+  assert.deepEqual(r.attempts, ['ORBIT-1', 'ORBIT-2', 'ORBIT-3', 'ORBIT-4', 'ORBIT-5', 'ORBIT-6']);
+  assert.deepEqual(r.started.map((s) => s.key), ['ORBIT-1', 'ORBIT-3', 'ORBIT-4', 'ORBIT-5', 'ORBIT-6']);
+  const all = await rig({ items: six(), failWith: 'No repository.' });
+  await all.starter.run();
+  assert.deepEqual(all.attempts, six().map((i) => i.key), 'all fail: one try each in the pass');
 });
 test('m4: a failed start tells nothing; its reason is kept for the Inbox', async () => {
   const r = await rig({ failWith: '  This laptop has no repository\nfor it. ' });
@@ -169,14 +183,14 @@ test('m4: a failed start tells nothing; its reason is kept for the Inbox', async
   assert.equal(r.seenFile.length, 1, 'tried once');
   tellsNothing(r);
   assert.equal(r.starter.failedReason('ORBIT-1'), 'This laptop has no repository for it.');
-  assert.deepEqual(r.starter.failedList(), [{ key: 'ORBIT-1', reason: 'This laptop has no repository for it.' }]);
+  assert.deepEqual(r.starter.failedList(), [{ key: 'ORBIT-1', reason: 'This laptop has no repository for it.', nextAt: '2026-11-11T10:10:00.000Z' }]);
   // A start refused for the limit is not a failed start: nothing is told.
   const lim = await rig({ failWith: null });
   lim.starter.start = async () => { throw Object.assign(new Error('Claude’s limit is reached.'), { code: 'limited' }); };
   await lim.starter.run();
   tellsNothing(lim);
 });
-test('a start that fails is remembered and not tried again', async () => {
+test('a start that fails is remembered and not tried again before its time', async () => {
   const r = await rig({ failWith: 'This laptop has no repository for it.' });
   await r.starter.run();
   r.failWith = null;
@@ -184,7 +198,7 @@ test('a start that fails is remembered and not tried again', async () => {
   assert.deepEqual(r.started, []);
   tellsNothing(r);
   const saved = JSON.parse(await fs.readFile(r.file, 'utf8'));
-  assert.deepEqual(saved, { started: [], failed: [{ key: 'ORBIT-1', at: '2026-11-11T10:00:00.000Z', reason: 'This laptop has no repository for it.' }] });
+  assert.deepEqual(saved, { started: [], failed: [{ key: 'ORBIT-1', at: '2026-11-11T10:00:00.000Z', reason: 'This laptop has no repository for it.', tries: 1, nextAt: '2026-11-11T10:10:00.000Z' }] });
   assert.equal(r.starter.failedReason('ORBIT-1'), 'This laptop has no repository for it.');
   // Start on its row clears it
   await r.starter.clearFailed('ORBIT-1');
@@ -246,7 +260,7 @@ test('A2: a save that fails after a good start is not a failed start, and is ret
   void out;
 });
 
-test('A3: a started entry with no slug and no job is shown as a failed start, never restarted', async () => {
+test('A3: a started entry with no slug and no job is shown as a failed start, not restarted before its time', async () => {
   const r = await rig();
   await fs.writeFile(r.file, JSON.stringify({ started: [{ key: 'ORBIT-1', at: 'x', slug: null, tag: 'auto' }], failed: [] }));
   await r.starter.run();
@@ -348,7 +362,7 @@ test('failedList: empty until the memory is read, then each failed ticket with i
   const r = await rig({ items: [item(1)], failWith: 'Orbit said no.' });
   assert.deepEqual(r.starter.failedList(), []);
   await r.starter.run();
-  assert.deepEqual(r.starter.failedList(), [{ key: 'ORBIT-1', reason: 'Orbit said no.' }]);
+  assert.deepEqual(r.starter.failedList(), [{ key: 'ORBIT-1', reason: 'Orbit said no.', nextAt: '2026-11-11T10:10:00.000Z' }]);
   const bad = await rig();
   await fs.writeFile(bad.file, 'not json');
   await bad.starter.run();
@@ -380,4 +394,222 @@ test('the memory is read once, however many ask at once', async (t) => {
   await Promise.all([r.starter.load(), r.starter.load(), r.starter.run()]);
   assert.equal(reads.mock.calls.filter((c) => c.arguments[0] === r.file).length, 1);
   assert.deepEqual(r.starter.failedList(), [{ key: 'ORBIT-4', reason: 'No.' }]);
+});
+
+// ---------- Hands-off Auto: a failed start is tried again, twice, ten minutes apart ----------
+
+const MIN = 60_000;
+const savedOf = async (r) => JSON.parse(await fs.readFile(r.file, 'utf8'));
+
+test('a failed start is tried again 10 minutes later, twice, then stays in Couldn\'t start', async () => {
+  assert.equal(START_RETRY_MS, 10 * MIN);
+  assert.equal(START_TRIES, 3);
+  const r = await rig({ failWith: 'No repository.' });
+  await r.starter.run();
+  assert.deepEqual((await savedOf(r)).failed.map((e) => [e.tries, e.nextAt]), [[1, '2026-11-11T10:10:00.000Z']]);
+  r.t += 10 * MIN - 1; await r.starter.run();
+  assert.equal(r.attempts.length, 1, 'not a moment early');
+  r.t += 1; await r.starter.run();
+  assert.equal(r.attempts.length, 2);
+  assert.deepEqual((await savedOf(r)).failed.map((e) => [e.tries, e.nextAt]), [[2, '2026-11-11T10:20:00.000Z']]);
+  r.failWith = 'Still none.';
+  r.t += 10 * MIN; await r.starter.run();
+  assert.equal(r.attempts.length, 3);
+  assert.deepEqual((await savedOf(r)).failed.map((e) => [e.key, e.reason, e.tries, e.nextAt]), [['ORBIT-1', 'Still none.', 3, null]]);
+  assert.deepEqual(r.starter.failedList(), [{ key: 'ORBIT-1', reason: 'Still none.' }], 'no next try');
+  r.failWith = null;
+  for (let i = 0; i < 5; i++) { r.t += 60 * MIN; await r.starter.run(); }
+  assert.equal(r.attempts.length, 3, 'never again by itself');
+  assert.deepEqual(r.timers, []);
+});
+
+test('a retry that works is kept as started, once, and leaves Couldn\'t start; written before the start, as ever', async () => {
+  const r = await rig({ failWith: 'No repository.' });
+  await r.starter.run();
+  r.failWith = null;
+  r.t += 10 * MIN; await r.starter.run(); await r.starter.run();
+  assert.deepEqual(r.started, [{ key: 'ORBIT-1', tag: 'auto' }]);
+  assert.deepEqual(r.seenFile[1].started.map((e) => [e.key, e.slug, e.tries]), [['ORBIT-1', null, 2]], 'on disk before the second try');
+  assert.deepEqual(r.seenFile[1].failed, []);
+  const saved = await savedOf(r);
+  assert.deepEqual(saved.started.map((e) => [e.key, e.slug]), [['ORBIT-1', 'orbit-1-t']]);
+  assert.deepEqual(saved.failed, []);
+});
+
+test('a retry that is due takes its turn in Inbox order, and holds nobody up', async () => {
+  const r = await rig({ items: [item(1)], failWith: 'No repository.' });
+  await r.starter.run();
+  r.items = [item(9), item(1), item(2)];
+  r.t += 10 * MIN; r.attempts.length = 0;
+  r.failWith = (it) => (it.key === 'ORBIT-1' ? 'No repository.' : null);
+  await r.starter.run();
+  assert.deepEqual(r.attempts, ['ORBIT-9', 'ORBIT-1', 'ORBIT-2']);
+});
+
+test('never started twice: a ticket that has or had a job, or may have a folder, is not tried again', async () => {
+  const job = await rig({ failWith: 'No repository.' });
+  await job.starter.run();
+  job.failWith = null; job.tickets.add('ORBIT-1');
+  job.t += 10 * MIN; await job.starter.run();
+  assert.equal(job.attempts.length, 1, 'it has (or had) a job');
+  assert.equal(job.starter.failedRetryAt('ORBIT-1'), null, 'so no next try is promised');
+  const folder = await rig({ failWith: 'The Foreman could not be started.' });
+  folder.starter.start = async (it) => { folder.attempts.push(it.key); folder.folders.add(it.key); throw new Error('The Foreman could not be started.'); };
+  await folder.starter.run();
+  assert.deepEqual(folder.starter.failedList(), [{ key: 'ORBIT-1', reason: 'The Foreman could not be started.' }], 'no next try is promised');
+  assert.equal(folder.starter.failedRetryAt('ORBIT-1'), null);
+  folder.t += 10 * MIN; await folder.starter.run();
+  assert.equal(folder.attempts.length, 1, 'its first try made a folder');
+  // In memory as started too (a file someone edited): not tried.
+  const both = await rig();
+  await fs.writeFile(both.file, JSON.stringify({ started: [{ key: 'ORBIT-1', at: 'x', slug: 's', tag: 'auto' }], failed: [{ key: 'ORBIT-1', at: 'x', reason: 'No.', tries: 1, nextAt: '2026-11-11T09:00:00.000Z' }] }));
+  await both.starter.run();
+  assert.deepEqual(both.attempts, []);
+});
+
+test('a retry only while the ticket is still his, open and tagged, Auto start is on, and nothing is paused or full', async () => {
+  const r = await rig({ failWith: 'No repository.' });
+  await r.starter.run();
+  r.failWith = null; r.t += 10 * MIN;
+  const none = async (what, change) => { const was = { items: r.items, setting: r.setting, paused: r.paused, working: r.working }; Object.assign(r, change); await r.starter.run(); assert.equal(r.attempts.length, 1, what); Object.assign(r, was); };
+  await none('untagged', { items: [item(1, { tags: [] })] });
+  await none('not his', { items: [item(1, { why: [] })] });
+  await none('closed', { items: [item(1, { status: 'closed' })] });
+  await none('has a job', { items: [item(1, { job: { slug: 'x' } })] });
+  await none('gone', { items: [] });
+  await none('off', { setting: { on: false, tag: 'auto' } });
+  await none('paused', { paused: 'limit' });
+  await none('full', { working: 5 });
+  await r.starter.run();
+  assert.equal(r.attempts.length, 2, 'the positive control');
+});
+
+test('a retry refused for the limit, or because his own Start of it is going, uses up no try and keeps its place', async () => {
+  for (const code of ['limited', 'starting']) {
+    const r = await rig({ items: [item(1), item(2)], failWith: (it) => (it.key === 'ORBIT-1' ? 'No repository.' : null) });
+    await r.starter.run();
+    const was = (await savedOf(r)).failed;
+    const start = r.starter.start;
+    r.starter.start = async () => { throw Object.assign(new Error('Not now.'), { code }); };
+    r.t += 10 * MIN; await r.starter.run();
+    assert.deepEqual((await savedOf(r)).failed, was, code);
+    assert.deepEqual((await savedOf(r)).started.map((e) => e.key), ['ORBIT-2']);
+    r.starter.start = start; r.failWith = null;
+    await r.starter.run();
+    assert.deepEqual(r.started.map((s) => s.key), ['ORBIT-2', 'ORBIT-1'], `${code}: tried when it can be`);
+  }
+});
+
+test('a crash mid-start is tried again too, only when no job has the key, and counts as a try', async () => {
+  const lost = { started: [{ key: 'ORBIT-1', at: 'x', slug: null, tag: 'auto', tries: 1 }], failed: [] };
+  const r = await rig();
+  await fs.writeFile(r.file, JSON.stringify(lost));
+  await r.starter.run();
+  assert.deepEqual(r.attempts, []);
+  assert.deepEqual((await savedOf(r)).failed.map((e) => [e.tries, e.nextAt]), [[1, '2026-11-11T10:10:00.000Z']]);
+  assert.equal(r.starter.failedReason('ORBIT-1'), 'Starbase stopped while it was starting this one.');
+  r.t += 10 * MIN; await r.starter.run();
+  assert.deepEqual(r.started, [{ key: 'ORBIT-1', tag: 'auto' }]);
+  // A crash in the third try: three were made, so never again.
+  const third = await rig();
+  await fs.writeFile(third.file, JSON.stringify({ started: [{ ...lost.started[0], tries: 3 }], failed: [] }));
+  await third.starter.run(); third.t += 60 * MIN; await third.starter.run();
+  assert.deepEqual(third.attempts, []);
+  assert.deepEqual((await savedOf(third)).failed.map((e) => [e.tries, e.nextAt]), [[3, null]]);
+  // From before the tries were counted: its job may have been made (a save that failed), so never again by itself.
+  const old = await rig();
+  await fs.writeFile(old.file, JSON.stringify({ started: [{ key: 'ORBIT-1', at: 'x', slug: null, tag: 'auto' }], failed: [] }));
+  await old.starter.run(); old.t += 60 * MIN; await old.starter.run();
+  assert.deepEqual(old.attempts, []);
+  assert.deepEqual((await savedOf(old)).failed.map((e) => [e.tries, e.nextAt]), [[3, null]]);
+  // Something on this laptop may be its job: shown, never tried again by itself.
+  const maybe = await rig({ folders: new Set(['ORBIT-1']) });
+  await fs.writeFile(maybe.file, JSON.stringify(lost));
+  await maybe.starter.run(); maybe.t += 60 * MIN; await maybe.starter.run();
+  assert.deepEqual(maybe.attempts, []);
+  assert.deepEqual(maybe.starter.failedList(), [{ key: 'ORBIT-1', reason: 'Starbase stopped while it was starting this one.' }]);
+});
+
+test('an old memory file (no tries), or one with odd values, is never retried', async () => {
+  const past = '2026-11-11T09:00:00.000Z';
+  for (const extra of [{}, { nextAt: past }, { tries: 3, nextAt: past }, { tries: 0, nextAt: past }, { tries: '1', nextAt: past }, { tries: 1.5, nextAt: past }, { tries: 1 }, { tries: 1, nextAt: 'soon' }, { tries: 1, nextAt: 5 }]) {
+    const r = await rig();
+    await fs.writeFile(r.file, JSON.stringify({ started: [], failed: [{ key: 'ORBIT-1', at: 'x', reason: 'No.', ...extra }] }));
+    await r.starter.run(); r.t += 60 * MIN; await r.starter.run();
+    assert.deepEqual(r.attempts, [], JSON.stringify(extra));
+    assert.deepEqual(r.starter.failedList(), [{ key: 'ORBIT-1', reason: 'No.' }], JSON.stringify(extra));
+    assert.deepEqual(r.timers, [], JSON.stringify(extra));
+  }
+});
+
+test('a timer wakes the starter at nextAt, one at a time, after a restart of Starbase too', async () => {
+  const r = await rig({ failWith: 'No repository.' });
+  let woke = 0;
+  r.starter.wake = () => { woke++; };
+  await r.starter.run();
+  assert.deepEqual(r.timers.map((h) => h.ms), [10 * MIN]);
+  r.t += 4 * MIN; await r.starter.run();
+  assert.deepEqual(r.timers.map((h) => h.ms), [6 * MIN], 'one timer, the rest of the wait');
+  // A new starter on the same file.
+  const next = await rig({ t: r.t });
+  next.starter.file = r.file;
+  await next.starter.load();
+  assert.deepEqual(next.timers.map((h) => h.ms), [6 * MIN]);
+  r.t += 6 * MIN;
+  const [h] = r.timers.splice(0);
+  h.fn();
+  assert.equal(woke, 1);
+  // Due, and held back (paused): no timer, so nothing spins; the next Inbox read looks again.
+  r.paused = 'limit';
+  await r.starter.run();
+  assert.deepEqual(r.timers, []);
+  // With no wake given, the timer runs the starter itself.
+  const self = await rig({ failWith: 'No repository.' });
+  await self.starter.run();
+  self.failWith = null; self.t += 10 * MIN;
+  self.timers.splice(0)[0].fn();
+  await self.starter.current;
+  assert.deepEqual(self.started, [{ key: 'ORBIT-1', tag: 'auto' }]);
+});
+
+test('Start on the row clears a failed ticket, its retry with it', async () => {
+  const r = await rig({ failWith: 'No repository.' });
+  await r.starter.run();
+  await r.starter.clearFailed('ORBIT-1');
+  r.tickets.add('ORBIT-1'); // his job
+  r.t += 10 * MIN; await r.starter.run();
+  assert.equal(r.attempts.length, 1);
+});
+
+test('ticketsWithFolders: a folder that is, or may be, the ticket\'s; anything it cannot read counts, unless it is older than the try', async () => {
+  const dir = await tmp();
+  const has = async (key = 'ORBIT-471', at = new Date().toISOString(), featuresDir = dir) => (await ticketsWithFolders({ featuresDir, entries: [{ key, at }] })).has(key);
+  const put = async (name, files = {}) => { await fs.mkdir(path.join(dir, name), { recursive: true }); for (const [f, v] of Object.entries(files)) await fs.writeFile(path.join(dir, name, f), typeof v === 'string' ? v : JSON.stringify(v)); };
+  assert.equal(await has(), false);
+  await put('orbit-47-a', { 'options.json': { ticket: { key: 'ORBIT-47' } } });
+  await put('by-hand', { 'options.json': { level: 1 }, 'status.json': { slug: 'by-hand' } });
+  await put('.restarted');
+  await put('empty-one');
+  await fs.writeFile(path.join(dir, 'orbit-471-notes.txt'), 'a file, not a folder');
+  assert.equal(await has(), false, 'none of these is ORBIT-471\'s');
+  await put('orbit-471-x');
+  assert.equal(await has(), true, 'its name');
+  await put('w480-title');
+  assert.equal(await has('ORBIT-480'), true, 'a repository\'s own naming, the options not written yet');
+  assert.equal(await has('ORBIT-48'), false);
+  await put('plain-title', { 'options.json': { ticket: { key: 'orbit-490' } } });
+  assert.equal(await has('ORBIT-490'), true, 'its options');
+  await put('from-terminal', { 'status.json': { ticket: { key: 'ORBIT-491' } } });
+  assert.equal(await has('ORBIT-491'), true, 'its status');
+  assert.deepEqual([...await ticketsWithFolders({ featuresDir: dir, entries: ['ORBIT-471', 'ORBIT-600', 'ORBIT-491'].map((key) => ({ key, at: new Date().toISOString() })) })].sort(), ['ORBIT-471', 'ORBIT-491'], 'several at once');
+  assert.equal(await has('ORBIT-600'), false);
+  await put('broken', { 'options.json': '{half' });
+  assert.equal(await has('ORBIT-600'), true, 'a folder that can\'t be read may be it');
+  assert.equal(await has('ORBIT-600', 'not a time'), true, 'a try whose time is not known');
+  assert.equal(await has('ORBIT-600', new Date(Date.now() + 5 * MIN).toISOString()), true, 'made within ten minutes before the failure: may be that try\'s');
+  assert.equal(await has('ORBIT-600', new Date(Date.now() + 11 * MIN).toISOString()), false, 'older than the try: another\'s');
+  assert.equal(await has('ORBIT-471', new Date(Date.now() + 60 * MIN).toISOString()), true, 'one that is the ticket\'s counts at any age');
+  assert.equal(await has('ORBIT-1', undefined, path.join(dir, 'nope')), true, 'no folder to look in: can\'t tell');
+  assert.equal(await has('nonsense'), true);
+  assert.equal((await ticketsWithFolders({ featuresDir: path.join(dir, 'nope'), entries: [] })).size, 0);
 });

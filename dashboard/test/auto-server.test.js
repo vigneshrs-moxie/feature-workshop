@@ -62,7 +62,7 @@ const LAST_TRY = { ...autoRecord(null, { on: true, now: OLD }), failures: 2, pro
  * A job in Auto (unless auto is null) with a plan gate at brief 1. ask(task, n): what the fake Approver
  * says on its nth call (n from 1). Returns the pieces a test needs; stop() cleans up.
  */
-async function world({ ask = (task) => goodAnswer(task), auto = autoRecord(null, { on: true, now: OLD }), options = { level: 1, flow: 'quick', title: 'Visit audit columns' }, jobStatus = status(1), title = 'Visit audit columns', also = null, query = null, layout = null, approverQuery = null, namer = null, autoWait = async () => {} } = {}) {
+async function world({ ask = (task) => goodAnswer(task), auto = autoRecord(null, { on: true, now: OLD }), options = { level: 1, flow: 'quick', title: 'Visit audit columns' }, jobStatus = status(1), title = 'Visit audit columns', also = null, query = null, layout = null, approverQuery = null, namer = null, autoWait = async () => {}, awake = null } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sb-auto-srv-')));
   // layout(root): the folders by another plan (a home folder with .claude/feature-work and Projects/<repo> in it).
   const dirs = layout ? layout(root) : Object.fromEntries(['claude', 'features', 'projects', 'agents', 'skills', 'state', 'repo'].map((n) => [n, path.join(root, n)]));
@@ -104,6 +104,7 @@ async function world({ ask = (task) => goodAnswer(task), auto = autoRecord(null,
     ...(approverQuery ? { approverQuery } : { askApprover: async (task, call) => { asks.push({ task, call }); return ask(task, asks.length); } }),
     // namer: the branch namer (Task 20), a fake in place of the model; none: the demo's (no model).
     ...(namer ? { askNamer: namer } : {}),
+    ...(awake ? { awake } : {}), // a fake in place of caffeinate; none: the demo's (nothing)
   });
   let runner = await boot();
   const notes = [];
@@ -6364,20 +6365,40 @@ test('Auto\'s start is in flight: his Start on the same ticket is refused with t
   } finally { await w.stop(); }
 });
 
-test('his Start is in flight: Auto\'s start behind it is never refused', { timeout: 60_000 }, async () => {
-  // Auto's own pass never gets here (its view counts a starting ticket as having a job); a tag start through the
-  // handler while his is held is still let through, into a folder of its own.
+test('his Start is in flight: Auto\'s start behind it is refused as starting, and one job is made', { timeout: 60_000 }, async () => {
+  // One ticket gets one Foreman (hands-off Auto, a failed start is tried again beside his Start button): refused where
+  // his second Start is, with the code the starter reads as "put off, not failed".
   const namer = gatedNamer();
   const w = await world({ auto: null, namer });
   try {
     const his = w.hooks.startJob(ticketBody(w));
     await w.until(() => namer.calls.length === 1, 'his start to ask for a name');
-    const autos = await w.hooks.startJob(ticketBody(w, { options: { auto: true, level: 1 } }), { autoStart: { tag: 'auto' } });
-    assert.equal(autos.slug, 'orbit-471-employee-status-filter', 'Auto\'s start is not refused, and its name came at once');
+    const auto = () => w.hooks.startJob(ticketBody(w, { options: { auto: true, level: 1 } }), { autoStart: { tag: 'auto' } });
+    await assert.rejects(auto(), (err) => err.status === 409 && err.extra?.code === 'starting');
+    assert.equal(namer.calls.length, 1, 'Auto\'s start asked nothing');
     namer.open();
-    assert.equal((await his).slug, 'orbit-471-employee-status-filter-2', 'his lands beside it');
-    assert.deepEqual((await folders471(w)).sort(), ['orbit-471-employee-status-filter', 'orbit-471-employee-status-filter-2']);
+    assert.equal((await his).slug, 'orbit-471-employee-status-filter');
+    // And one that comes once his has ended, its look at the jobs from before: refused the same way.
+    await assert.rejects(auto(), (err) => err.status === 409 && err.extra?.code === 'starting');
+    assert.deepEqual(await folders471(w), ['orbit-471-employee-status-filter']);
   } finally { await w.stop(); }
+});
+
+test('the two starts interleaved: whoever holds the ticket first starts it, the other is refused, one job', { timeout: 60_000 }, async () => {
+  for (const first of ['auto', 'his']) {
+    const namer = namerOf('employee-status-filter');
+    const w = await world({ auto: null, namer });
+    try {
+      // Both are past every look at who has a job and into their own checks before the hold (checkRepo, the settings):
+      // started in the same tick, neither holds yet.
+      const his = () => w.hooks.startJob(ticketBody(w));
+      const auto = () => w.hooks.startJob(ticketBody(w, { options: { auto: true, level: 1 } }), { autoStart: { tag: 'auto' } });
+      const res = await Promise.allSettled(first === 'auto' ? [auto(), his()] : [his(), auto()]);
+      assert.deepEqual(res.map((r) => r.status).sort(), ['fulfilled', 'rejected'], `${first} first`);
+      assert.equal(res.find((r) => r.status === 'rejected').reason.status, 409);
+      assert.equal((await folders471(w)).length, 1, `${first} first: one job`);
+    } finally { await w.stop(); }
+  }
 });
 
 test('a recorded name that is not a name is not used', { timeout: 60_000 }, async () => {
@@ -6809,4 +6830,136 @@ l1Run('Nov 23: the same job with its worktree in the folder its slug names, made
     `gh api -X POST repos/moxie-org/visit-app/git/refs -f ref=refs/heads/${c.branch} -f sha=${c.orgSha} --jq '.ref + " " + .object.sha'`,
     `git -C ${c.repo} worktree add --no-track -b ${c.branch} ${c.wt} ${c.orgSha}`,
   ],
+});
+
+// ---------- Hands-off Auto: pickup (a failed start tried again; the Mac kept awake) ----------
+
+test('a start that failed before it made anything is tried again ten minutes later; one that left a folder is not', { timeout: 60_000 }, async () => {
+  const w = await world({ auto: null });
+  try {
+    await autoCanStart471(w);
+    const starter = w.hooks.autoStarter;
+    let t = Date.now();
+    starter.now = () => new Date(t).toISOString();
+    const on = () => w.runner.handle({ type: 'settings', workflow: { autoStart: { on: true, tag: 'auto' } } }, { from: 'local' });
+    const addRow = (n) => w.hooks.orbitInbox.rows.set(n, { row: { id: `id-${n}`, number: n, subject: `Ticket ${n}`, type: 'feature', status: 'open', tags: [{ id: 't0', name: 'auto', color: 'blue', archived: false }] }, audience: 'tech', why: new Set(['assigned']) });
+    // The Foreman can't be started: ORBIT-471's folder is made before that, and left.
+    const start = w.driver.start;
+    w.driver.start = async () => { throw new Error('The Foreman could not be started.'); };
+    await on();
+    const first = await w.until(async () => { const m = await autoMemory(w); return m?.failed?.length ? m : null; }, 'the failed start');
+    assert.deepEqual(first.failed.map((e) => [e.key, e.tries]), [['ORBIT-471', 1]]);
+    const folders = await folders471(w);
+    assert.equal(folders.length, 1, 'it left its folder');
+    await w.until(() => starter.current === null, 'the pass to end');
+    assert.equal(starter.failedRetryAt('ORBIT-471'), null, 'no next try is promised');
+    // ORBIT-480's start is refused before anything is made (its repository's folder can't be used).
+    w.driver.start = start;
+    const doStart = starter.start;
+    starter.start = async () => { throw new Error('This laptop doesn’t know which repository a ticket’s job goes in.'); };
+    addRow(480);
+    await starter.run();
+    assert.ok(starter.failedRetryAt('ORBIT-480'));
+    starter.start = doStart;
+    t += 10 * 60_000;
+    await starter.run();
+    await w.until(async () => (await autoMemory(w)).started.some((e) => e.key === 'ORBIT-480' && e.slug), 'the retry');
+    const mem = await autoMemory(w);
+    assert.deepEqual(mem.started.map((e) => e.key), ['ORBIT-480'], 'ORBIT-471 has a folder, so it is never tried again by itself');
+    assert.deepEqual(mem.failed.map((e) => e.key), ['ORBIT-471']);
+    assert.deepEqual(await folders471(w), folders, 'one folder, as before');
+    await w.runner.handle({ type: 'settings', workflow: { autoStart: { on: false, tag: 'auto' } } }, { from: 'local' });
+  } finally { await w.stop(); }
+});
+
+test('Auto\'s start of a ticket his own Start is already starting is put off, not failed', { timeout: 60_000 }, async () => {
+  const namer = gatedNamer();
+  const w = await world({ auto: null, namer });
+  try {
+    await autoCanStart471(w);
+    const starter = w.hooks.autoStarter;
+    // His Start begins after Auto's pass has looked at who has a job, and takes the ticket first.
+    const start = starter.start;
+    let his = null;
+    starter.start = async (...a) => { if (!his) { his = w.hooks.startJob({ ...ticketBody(w), repoPath: undefined }); await w.until(() => namer.calls.length === 1, 'his start to ask for a name'); } return start(...a); };
+    await w.runner.handle({ type: 'settings', workflow: { autoStart: { on: true, tag: 'auto' } } }, { from: 'local' });
+    await w.until(() => his !== null && namer.calls.length === 1, 'his start');
+    await w.until(() => starter.current === null, 'the pass to end');
+    namer.open();
+    assert.equal((await his).slug, 'orbit-471-employee-status-filter');
+    await starter.run();
+    assert.deepEqual(await folders471(w), ['orbit-471-employee-status-filter'], 'one job');
+    assert.deepEqual(await autoMemory(w), { started: [], failed: [] }, 'neither started by Auto nor failed');
+    assert.ok(starter.hadJobList().includes('ORBIT-471'));
+    await w.runner.handle({ type: 'settings', workflow: { autoStart: { on: false, tag: 'auto' } } }, { from: 'local' });
+  } finally { await w.stop(); }
+});
+
+test('a ticket that had a job is never Auto\'s, though its folder is away (a restart archives it) or the job list is old', { timeout: 60_000 }, async () => {
+  const w = await world({ auto: null, namer: namerOf('employee-status-filter') });
+  try {
+    await autoCanStart471(w);
+    const starter = w.hooks.autoStarter;
+    const none = { started: [], failed: [] };
+    assert.equal((await starter.jobs(none)).ticketsWithJobs.has('ORBIT-471'), false, 'the control: no job yet');
+    // The job list as it was before his Start, kept by a pass that began then.
+    await w.hooks.startJob(ticketBody(w));
+    await w.idle();
+    const dir = path.join(w.dirs.features, 'orbit-471-employee-status-filter');
+    await fs.mkdir(path.join(w.dirs.features, '.restarted'), { recursive: true });
+    await fs.rename(dir, path.join(w.dirs.features, '.restarted', 'orbit-471-x'));
+    await new Promise((r) => setTimeout(r, 1600)); // the kept job list is read again
+    assert.equal((await starter.jobs(none)).ticketsWithJobs.has('ORBIT-471'), true);
+    await fs.rename(path.join(w.dirs.features, '.restarted', 'orbit-471-x'), dir);
+  } finally { await w.stop(); }
+});
+
+test('a failed start\'s row promises a next try only while the ticket still fits (its tag, his)', { timeout: 30_000 }, async () => {
+  const w = await world({ auto: null });
+  try {
+    await autoCanStart471(w);
+    const starter = w.hooks.autoStarter;
+    starter.start = async () => { throw new Error('No repository.'); };
+    const on = (tag = 'auto') => w.runner.handle({ type: 'settings', workflow: { autoStart: { on: true, tag } } }, { from: 'local' });
+    await on();
+    await w.until(() => starter.failedRetryAt('ORBIT-471'), 'the failed start');
+    const row = async () => (await w.runner.local.orbit.withJobs(w.hooks.orbitInbox.view().items))[0];
+    assert.equal((await row()).autoStartRetryAt, starter.failedRetryAt('ORBIT-471'));
+    await on('other');
+    assert.equal((await row()).autoStartRetryAt, undefined, 'another tag');
+    assert.equal((await row()).autoStartFailed, 'No repository.');
+    assert.equal(w.hooks.orbitInbox.autoWatch, true);
+    await on('  ');
+    assert.equal(w.hooks.orbitInbox.autoWatch, false, 'no tag: nothing can start, so no read a minute');
+    await w.runner.handle({ type: 'settings', workflow: { autoStart: { on: false, tag: 'auto' } } }, { from: 'local' });
+    assert.equal((await row()).autoStartRetryAt, undefined, 'off');
+  } finally { await w.stop(); }
+});
+
+test('the Mac is kept awake while an Auto job works, and no longer', { timeout: 30_000 }, async () => {
+  const seen = [];
+  const w = await world({ awake: { set: (on) => { seen.push(on); } }, jobStatus: status(1, { stage_state: 'working', waiting_for: null }) });
+  try {
+    await w.pass();
+    assert.equal(seen.at(-1), true, 'its Auto record is working');
+    await w.runner.handle({ type: 'auto', slug: w.slug, on: false }, { from: 'local' });
+    await w.pass();
+    assert.equal(seen.at(-1), false, 'Auto off: not kept awake');
+    await w.runner.handle({ type: 'auto', slug: w.slug, on: true }, { from: 'local' });
+    await w.pass();
+    assert.equal(seen.at(-1), true);
+    await w.runner.stop();
+    assert.equal(seen.at(-1), false, 'ended at stop');
+    const n = seen.length;
+    await w.pass();
+    assert.equal(seen.length, n, 'a pass after the stop starts nothing');
+  } finally { await w.stop(); }
+  // Stopped by Auto: it waits for him, so nothing works.
+  const none = [];
+  const s = await world({ awake: { set: (on) => { none.push(on); } }, auto: { ...autoRecord(null, { on: true, now: OLD }), stopped: { reason: 'x', rule: 'blocked', at: OLD } } });
+  try {
+    await s.pass();
+    assert.ok(none.length > 0);
+    assert.ok(none.every((on) => on === false), 'stopped: not working');
+  } finally { await s.stop(); }
 });

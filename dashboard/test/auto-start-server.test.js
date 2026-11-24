@@ -103,6 +103,10 @@ test('with no repository registered, a tagged ticket fails to start, once, says 
     const q = await until(async () => { const s = (await (await fetch(`${d.base}/api/snapshot`)).json()).autoQueue; return s?.tickets?.some((t) => t.key === 'ORBIT-1') ? s : null; }, 'the queue');
     const failed = q.tickets.find((t) => t.key === 'ORBIT-1');
     const history = (await (await fetch(`${d.base}/api/notifications`)).json()).history ?? [];
+    assert.equal(failed.retryAt, mem.failed[0].nextAt, 'and when it is tried again');
+    assert.equal(b.items.find((i) => i.key === 'ORBIT-1').autoStartRetryAt, mem.failed[0].nextAt, 'on its row too');
+    assert.equal(mem.failed[0].tries, 1);
+    assert.equal(Date.parse(mem.failed[0].nextAt) - Date.parse(mem.failed[0].at), 10 * 60_000);
     assert.deepEqual({ notes: history, group: failed.group, reason: /repository/.test(failed.reason ?? '') }, { notes: [], group: 'failed', reason: true }, 'no notification, and the snapshot\'s autoQueue lists it as failed with its reason');
     await new Promise((r) => setTimeout(r, 500));
     const after = await memoryOf(dirs);
@@ -322,4 +326,44 @@ test('the page hears the queue: a pass that marks a ticket failed sends one chan
     await settle();
     assert.equal(await count(), n0 + 2, 'the Inbox list changed');
   });
+});
+
+// ---------- Hands-off Auto: pickup within a minute ----------
+
+test('five tickets in one Inbox read start five jobs in one go; the Inbox is read every minute while Auto start is on', { timeout: 120_000 }, async () => {
+  await withDashboard(() => [1, 2, 3, 4, 5].map((n) => row(n, ['auto'])), async ({ d, dirs, write, inbox, until }) => {
+    const everyMs = async () => (await (await fetch(`${d.base}/api/orbit/status`)).json()).everyMs;
+    const repo = path.join(dirs.home, 'widgets');
+    await fs.mkdir(repo);
+    const git = (...a) => execFileSync('git', ['-C', repo, ...a], { stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'start');
+    git('remote', 'add', 'origin', 'git@github.com:acme/widgets.git');
+    git('remote', 'add', 'upstream', 'git@github.com:acme-org/widgets.git');
+    await fs.writeFile(path.join(repo, 'starbase.md'), '---\nname: Widgets\ngithub: acme-org/widgets\nremotes:\n  fork: origin\n  org: upstream\n---\nNotes.\n');
+    assert.equal((await write('POST', '/api/repos/registry', { path: repo })).status, 200);
+    await until(async () => (await inbox()).items?.length === 5, 'the list');
+    assert.equal(await everyMs(), 15 * 60_000);
+    assert.equal((await write('POST', '/api/settings', { workflow: { autoStart: { on: true, tag: 'auto' } } })).status, 200);
+    assert.equal(await everyMs(), 60_000);
+    const mem = await until(async () => { const m = await memoryOf(dirs); return m?.started?.length === 5 && m.started.every((e) => e.slug) ? m : null; }, 'five starts');
+    assert.deepEqual(mem.started.map((e) => e.key), ['ORBIT-1', 'ORBIT-2', 'ORBIT-3', 'ORBIT-4', 'ORBIT-5']);
+    assert.deepEqual(mem.failed, []);
+    assert.equal((await fs.readdir(dirs['feature-work'])).length, 5);
+    assert.equal((await write('POST', '/api/settings', { workflow: { autoStart: { on: false, tag: 'auto' } } })).status, 200);
+    assert.equal(await everyMs(), 15 * 60_000);
+  });
+});
+
+test('Auto start on when Starbase starts: the Inbox is read every minute from the first read', { timeout: 60_000 }, async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sb-autostart-boot-')));
+  const dirs = Object.fromEntries(['feature-work', 'state', 'projects', 'agents', 'skills', 'home'].map((n) => [n, path.join(root, n)]));
+  for (const p of Object.values(dirs)) await fs.mkdir(p, { recursive: true });
+  await fs.writeFile(path.join(dirs.state, 'settings.json'), JSON.stringify({ workflow: { autoStart: { on: true, tag: 'auto', max: 5 } } }));
+  const d = await startDashboard({ env: { HOME: dirs.home, STARBASE_FEATURES_DIR: dirs['feature-work'], STARBASE_PROJECTS_DIR: dirs.projects, STARBASE_AGENTS_DIR: dirs.agents, STARBASE_SKILLS_DIR: dirs.skills, STARBASE_STATE_DIR: dirs.state, STARBASE_ORBIT_URL: '', STARBASE_USER: 'vignesh', STARBASE_DIR: '' } });
+  try {
+    let every = null;
+    for (let i = 0; i < 50 && every !== 60_000; i++) { every = (await (await fetch(`${d.base}/api/orbit/status`)).json()).everyMs; if (every !== 60_000) await new Promise((r) => setTimeout(r, 100)); }
+    assert.equal(every, 60_000);
+  } finally { await d.stop(); }
 });

@@ -103,7 +103,8 @@ import { crewLogs, jobWork, runLines, workFacts } from '../lib/work-rows.js';
 import { writeFileAtomic } from '../lib/atomic-write.js';
 import { UsageLog, TurnMeter, turnLines, usageDir, starbaseUser, claudeAccountId } from '../lib/usage-log.js';
 import { statusTicketKey, slugTicketKey } from '../lib/orbit.js';
-import { AUTO_MAX, AUTO_START_FILE, AutoStarter, countAuto, normalizeAutoStart, pausedFor } from '../lib/auto-start.js';
+import { AUTO_MAX, AUTO_START_FILE, AutoStarter, countAuto, normalizeAutoStart, pausedFor, startsByItself, ticketsWithFolders } from '../lib/auto-start.js';
+import { Awake } from '../lib/awake.js';
 import { jobPaused, jobWorking, rowWorking } from '../lib/working.js';
 import { autoQueueView } from '../lib/auto-queue.js';
 import { activeWarnings } from '../lib/usage-warnings.js';
@@ -150,6 +151,7 @@ const str = (v, max = 20000) => (typeof v === 'string' ? v.slice(0, max) : '');
  *   claudeSettingsFile         where the Foreman's Orbit MCP entry is written; legacySettingsFile:
  *                              where it used to be (an entry left there moves on the next token save)
  *   gateParkMs, planUsage, orbitStore, integrateDir, integrateRoot
+ *   awake                      false: the Mac is never kept awake; a test hands in its own { set(on) } (lib/awake.js)
  *   env                        read at call time (STARBASE_EXTRA_REPOS, STARBASE_ORBIT_URL)
  *   queryFn                    the SDK's query() (null: the SDK's, or the fake one in demo mode)
  */
@@ -1734,10 +1736,13 @@ export async function createRunner(config) {
   const PREVIEWS_ASKING = 2;
   let previewsAsking = 0;
   // Tickets whose start is in flight, key → how many (HANDLERS.start holds and lets go of its own). A ticket's job has no
-  // folder until its name is known (up to five seconds), so meanwhile Auto's starter counts it as having a job and his own
-  // second Start of it is refused. A count, so one start's letting go never frees another's.
+  // folder until its name is known (up to five seconds), so meanwhile Auto's starter counts it as having a job and a
+  // second Start of it, his or Auto's, is refused. A count, so one start's letting go never frees another's.
   const startingTickets = new Map();
   const holdTicket = (key) => { startingTickets.set(key, (startingTickets.get(key) ?? 0) + 1); };
+  // The tickets seen with a job since Starbase started (each Auto start pass adds what it sees, each start its own): a
+  // ticket that had a job is never Auto's, though its folder is away for a moment (a restart archives it) or the job list is old.
+  const hadTickets = new Set();
   const letGoTicket = (key) => {
     const left = (startingTickets.get(key) ?? 1) - 1;
     if (left > 0) startingTickets.set(key, left); else startingTickets.delete(key);
@@ -2309,12 +2314,21 @@ export async function createRunner(config) {
     return wasOn;
   }
 
+  // The Mac is kept awake while any open job's Auto is working (lib/awake.js): looked at by each pass, so at least
+  // once a minute, and let go at the stop. Not in the demo (its jobs do no work) unless a test hands one in.
+  const awake = config.awake && typeof config.awake === 'object' ? config.awake : DEMO || config.awake === false ? null : new Awake();
+  function keepAwake(list) {
+    if (!stopping) awake?.set(autoPlaces(list).working > 0);
+  }
+
   /** What the pass needs to know about each job in Auto, read fresh from the job's records. */
   async function autoJobs(only = null) {
     const jobs = [];
     // One job asked for again (the pass looks again after the Approver has answered): read fresh.
     if (only) invalidate();
-    for (const f of await features()) {
+    const list = await features();
+    keepAwake(list);
+    for (const f of list) {
       if (f.auto?.on !== true || (only && f.dir !== only)) continue;
       const { worktrees, specDirs } = await jobContext({ featureDir: f.dir, cwd: f.repoPath });
       const g = gateNow(f);
@@ -3109,7 +3123,12 @@ export async function createRunner(config) {
   /** Inbox rows with "you are already on this": the open job on the same ticket, if any. */
   async function withJobs(items, list = null) {
     const onTicket = await jobsByTicket(list ?? await features());
-    return items.map((i) => ({ ...i, job: onTicket.get(i.key) ?? null, autoStartFailed: autoStarter.failedReason(i.key) }));
+    return items.map((i) => {
+      const job = onTicket.get(i.key) ?? null;
+      // A next try is promised only while the ticket still fits the starter's own rule, its failed tries aside.
+      const retryAt = startsByItself({ ...i, job }, autoStartSetting, null) ? autoStarter.failedRetryAt(i.key) : null;
+      return { ...i, job, autoStartFailed: autoStarter.failedReason(i.key), ...(retryAt ? { autoStartRetryAt: retryAt } : {}) };
+    });
   }
 
 
@@ -3161,9 +3180,15 @@ export async function createRunner(config) {
   }
 
   // Auto start by tag (lib/auto-start.js): after each Inbox refresh, a ticket assigned to you with the
-  // Orbit tag you wrote starts a job with Auto on, up to N at a time (ten unfinished at most), each ticket once. It never runs
+  // Orbit tag you wrote starts a job with Auto on, up to N at a time (ten unfinished at most), each ticket one job. A start that
+  // failed and made nothing is tried again twice, ten minutes apart. It never runs
   // when the setting is off. The website can only change the setting (the auto-start command).
   let autoStartSetting = normalizeAutoStart(null);
+  /** The setting as it is now; while it is on (with a tag: nothing starts without one), the Inbox is read every minute (lib/orbit.js). */
+  function useAutoStart(raw) {
+    autoStartSetting = normalizeAutoStart(raw);
+    orbitInbox.setAutoWatch(autoStartSetting.on && Boolean(autoStartSetting.tag));
+  }
   const autoPaused = () => {
     const meters = planUsage.view();
     return pausedFor({ orbitError: orbitInbox.view().error, limited: limits.isLimited(), warnings: activeWarnings(meters).length, reading: { enabled: meters.enabled, error: meters.error, checkedAt: meters.checkedAt } });
@@ -3175,16 +3200,20 @@ export async function createRunner(config) {
     setting: async () => autoStartSetting,
     inbox: () => orbitInbox.view(),
     paused: autoPaused,
-    jobs: async () => {
+    jobs: async (memory) => {
+      const before = [...startingTickets.keys()]; // and again below: a start may end, or begin, while the list is read
       const list = await features();
-      const ticketsWithJobs = new Set();
       for (const f of list) {
         const key = (f.dir ? await statusTicketKey(f.dir) : null) ?? slugTicketKey(f.slug);
-        if (key) ticketsWithJobs.add(key);
+        if (key) hadTickets.add(key);
       }
-      for (const key of startingTickets.keys()) ticketsWithJobs.add(key); // a start in flight, its folder not made yet
-      return { ticketsWithJobs, ...autoPlaces(list) };
+      // The failed starts (and those a crash cut off) that must not be tried again: a folder here is, or may be, the
+      // ticket's. Read from the disk, not from the job list (it may be a moment old). Few: those still to be tried again.
+      const noRetry = await ticketsWithFolders({ featuresDir: FEATURES_DIR, entries: [...memory.failed.filter((e) => e.nextAt), ...memory.started.filter((e) => !e.slug)] });
+      // A start in flight, its folder not made yet, counts too.
+      return { ticketsWithJobs: new Set([...before, ...hadTickets, ...startingTickets.keys()]), ...autoPlaces(list), noRetry };
     },
+    wake: () => runAutoStart(), // a failed start is due again
     start: async (item, tag) => {
       const out = await HANDLERS.start({
         description: `${item.key}: ${item.title}`, ticket: { key: item.key, title: item.title, url: item.url },
@@ -3194,6 +3223,7 @@ export async function createRunner(config) {
       return { slug: out.slug };
     },
   });
+  if (testHooks && typeof testHooks === 'object') testHooks.autoStarter = autoStarter; // tests only, as the driver above
   autoStarter.load().catch(() => {}); // the memory early: the queue knows what was started or failed before the first pass
   function runAutoStart() {
     testHooks?.autoStartAsked?.(); // tests only: a place may be free
@@ -3219,7 +3249,7 @@ export async function createRunner(config) {
   /** Reads the saved address and starts the poller when there is a token. At start and after a save. */
   async function startOrbit() {
     const o = await orbitSettings();
-    autoStartSetting = normalizeAutoStart((await state.getSettings()).workflow?.autoStart);
+    useAutoStart((await state.getSettings()).workflow?.autoStart);
     suggestOn = (await state.getSettings()).workflow?.inboxSuggest !== false;
     orbitUrl = o.url ? (() => { try { return normalizeOrbitUrl(o.url); } catch { return null; } })() : null;
     if (!orbitUrl && env.STARBASE_ORBIT_URL) { try { orbitUrl = normalizeOrbitUrl(env.STARBASE_ORBIT_URL); } catch { /* ignored: Settings says what is missing */ } }
@@ -3464,11 +3494,14 @@ export async function createRunner(config) {
       const nameGiven = Boolean(ticket) && body.name !== undefined && body.name !== null && !(typeof body.name === 'string' && !body.name.trim());
       const ownNamed = nameGiven ? ownName(body.name) : null;
       if (nameGiven && !ownNamed) throw new HttpError(400, NAME_PROBLEM);
-      // One ticket, one start at a time (startingTickets): held from here until the start ends, whichever way. His own
-      // second Start of a ticket that is starting is refused; Auto's start is not (its starter never picks a held ticket).
-      // A restart is neither held nor refused.
+      // One ticket, one start at a time (startingTickets): held from here until the start ends, whichever way. A second
+      // Start of a ticket that is starting, his or Auto's, is refused: the check and the hold are one step, so of two that
+      // come together only the first goes on. Auto's is refused too when the ticket got a job since its pass looked. Its
+      // starter reads the code 'starting' as put off, not failed. A restart is neither held nor refused.
       const holds = Boolean(ticket) && !internal.restartOf;
-      if (holds && !internal.autoStart && startingTickets.has(ticket.key)) throw new HttpError(409, `A job for ${ticket.key} is starting right now. It will show in a few seconds.`);
+      if (holds && (startingTickets.has(ticket.key) || (internal.autoStart && hadTickets.has(ticket.key)))) {
+        throw new HttpError(409, `A job for ${ticket.key} is starting right now. It will show in a few seconds.`, internal.autoStart ? { code: 'starting' } : undefined);
+      }
       if (holds) holdTicket(ticket.key);
       let from = null;
       let sessionId = null;
@@ -3564,6 +3597,7 @@ export async function createRunner(config) {
         const text = `${conductor} ${description}${kind === 'bug' && conductor === '/feature' ? ' (This is a bug fix.)' : ''} Private folder: ${featureDir}\n\nJob options (also in options.json in that folder; read it before every stage):\n${kind === 'bug' ? '- Kind: bug fix.\n' : ''}${describeOptions(optionsOut).map((l) => `- ${l}`).join('\n')}${fromTicket ? `\n\n${fromTicket.brief}` : ''}${lock ? `\n\n${lock.words}` : ''}${tail}`;
         const run = await driver.start({ featureDir, slug, title: description, cwd, sessionId, model, text, kind, newJob: true, additionalDirectories: lock ? lockedDirs(lock.workspace, featureDir) : await readDirs() });
         started = true; // its folder and record stay, whatever fails after
+        if (ticket) hadTickets.add(ticket.key);
         await state.audit({ action: 'new-job', featureDir, slug, repo: repo.path, model, description, options, fromSession: from ? { id: from.id, mode: from.mode, forkedTo: from.forkedTo } : undefined, ticket: ticket?.key });
         // Where a ticket's job's name came from: the model, you, the old job (a restart) or the title (today's rule).
         if (named) await state.audit({ action: 'name', featureDir, slug, name: named.name ?? shortTitle(ticket.title), by: named.by }).catch(() => {});
@@ -4189,7 +4223,7 @@ export async function createRunner(config) {
         finishLineNow = next.finishLine;
         if (rest.inboxSuggest !== undefined) setSuggestOn(rest.inboxSuggest);
         if (rest.autoStart !== undefined) {
-          autoStartSetting = normalizeAutoStart(rest.autoStart);
+          useAutoStart(rest.autoStart);
           runAutoStart();
         }
         if (next.finishLine !== was.finishLine) {
@@ -4847,7 +4881,7 @@ export async function createRunner(config) {
     flow.start();
     // The top bar's usage meters: read now, then every minute.
     planUsage.start();
-    // The Orbit inbox: polled once there is a token (every 15 minutes; every 3 while one is open).
+    // The Orbit inbox: polled once there is a token (every minute while Auto start is on; else every 15 minutes, or 3 while one is open).
     startOrbit().catch((err) => console.error('orbit:', err.message));
     refreshRunTypical().catch(() => {});
     // What waits for you now: later changes are told as notifications, these never are.
@@ -4888,6 +4922,7 @@ export async function createRunner(config) {
   function stop() {
     stopping ??= (async () => {
       if (resumeTimer) { clearInterval(resumeTimer); resumeTimer = null; }
+      awake?.set(false);
       siteLink?.stop();
       jobPages.close();
       const active = driver.list().filter((r) => ACTIVE_RUN.has(r.status));

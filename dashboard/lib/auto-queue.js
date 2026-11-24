@@ -10,7 +10,8 @@
 //   paused         why Auto start is paused: 'limit' | 'limit-reading' | 'orbit' | 'memory' | null
 //   testing        the slug of the job holding the test place, else null
 //   tickets        the Inbox's Auto groups, in the Inbox's order:
-//                  { key, title, group: 'next' | 'working' | 'too-big' | 'failed', slug, reason }
+//                  { key, title, group: 'next' | 'working' | 'too-big' | 'failed', slug, reason }, and on a
+//                  failed one retryAt while it will be tried again by itself (when, ISO)
 // It never carries a database address, and no key is named diff, patch, env, token or source.
 
 import { AUTO_CEILING, countAuto, normalizeAutoStart, startsByItself } from './auto-start.js';
@@ -37,7 +38,11 @@ function ticketOf(item, { s, bySlug, failedBy, memory, hadJobs }) {
   if (failedBy.has(item.key)) {
     // The starter's own rule with Auto start taken as on and nothing tried: assigned, open, tagged.
     const stillTagged = startsByItself(item, { ...s, on: true }, { started: [], failed: [] });
-    return stillTagged ? { ...base, group: 'failed', slug: null, reason: failedBy.get(item.key) } : null;
+    if (!stillTagged) return null;
+    const { reason, nextAt } = failedBy.get(item.key);
+    // A try is coming only while Auto start is on, and never for a ticket that had a job (not known yet: not said).
+    const retryAt = s.on && hadJobs && !hadJobs.has(item.key) ? nextAt : null;
+    return { ...base, group: 'failed', slug: null, reason, ...(retryAt ? { retryAt } : {}) };
   }
   if (hadJobs && !hadJobs.has(item.key) && startsByItself(item, s, memory)) return { ...base, group: 'next', slug: null, reason: null };
   return null;
@@ -49,7 +54,7 @@ function ticketOf(item, { s, bySlug, failedBy, memory, hadJobs }) {
  *   paused   as the runner's autoStartView gives it
  *   cards    the board cards ({ slug, title, closed, auto }, auto as lib/auto.js autoCardView); closed ones count in no place
  *   items    the Inbox's items with their open job (the runner's withJobs: job { slug, title } or null)
- *   failed   the starter's failed starts, [{ key, reason }]
+ *   failed   the starter's failed starts, [{ key, reason, nextAt? }] (nextAt: when one is tried again)
  *   started  the tickets the starter started, [{ key }]: never next again
  *   hadJobs  the ticket keys that have or had a job, closed ones too (the starter's last pass), or null
  *            while the starter has not looked yet: then nothing is next
@@ -64,7 +69,10 @@ export function autoQueueView({ setting, paused = null, cards = [], items = [], 
     ? places : countAuto(open.map((c) => c.auto));
   const bySlug = new Map((cards ?? []).filter((c) => c?.slug).map((c) => [c.slug, c]));
   const fails = (failed ?? []).filter((e) => e && typeof e.key === 'string');
-  const failedBy = new Map(fails.map((e) => [e.key, typeof e.reason === 'string' ? e.reason : null]));
+  const failedBy = new Map(fails.map((e) => [e.key, {
+    reason: typeof e.reason === 'string' ? e.reason : null,
+    nextAt: typeof e.nextAt === 'string' && !Number.isNaN(Date.parse(e.nextAt)) ? e.nextAt : null,
+  }]));
   const memory = { started: (started ?? []).filter((e) => e && typeof e.key === 'string'), failed: fails };
   const had = Array.isArray(hadJobs) ? new Set(hadJobs) : null;
   const tickets = [];

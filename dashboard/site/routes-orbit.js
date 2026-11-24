@@ -9,7 +9,8 @@
 //   GET    /api/orbit/tickets/:ref/references  its branches, PRs and links
 //   GET    /api/orbit/views                    your saved views (the Inbox's tabs)
 //   GET    /api/orbit/events                   a stream for an open Inbox: polls every 3 minutes
-//                                              while one is connected, every 15 otherwise
+//                                              while one is connected, every 15 otherwise (every minute
+//                                              either way while Auto start is on)
 //   POST   /api/orbit/token  { token, url, expiresInDays }   save (and wire up the Foreman's MCP entry)
 //   DELETE /api/orbit/token                    forget it
 

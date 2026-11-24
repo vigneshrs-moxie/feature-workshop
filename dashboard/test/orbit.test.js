@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process';
 import {
   checkToken, normalizeOrbitUrl, mcpEntry, writeMcpEntry, removeMcpEntry, setToken, clearToken, sessionEnv,
   parseTicketKey, canonicalKey, OrbitError, orbitClient, retryAfterMs, fromDay,
-  OrbitInbox, INBOX_QUERIES, assigneeApplied, inboxItem, sortItems, queueOrder, OPEN_EVERY_MS, IDLE_EVERY_MS, scrub, scrubDeep, rememberSecret,
+  OrbitInbox, INBOX_QUERIES, assigneeApplied, inboxItem, sortItems, queueOrder, AUTO_EVERY_MS, OPEN_EVERY_MS, IDLE_EVERY_MS, scrub, scrubDeep, rememberSecret,
 } from '../lib/orbit.js';
 import { State } from '../lib/state.js';
 import { fileStore, keychainStore, layeredStore, tokenStore } from '../lib/orbit-token.js';
@@ -386,6 +386,58 @@ test('the inbox polls at once, then every 15 minutes, and every 3 while a browse
   assert.equal(fake.requests.length, second2, 'nobody watching: back to 15 minutes');
   inbox.stop();
   assert.deepEqual(clock.pending(), []);
+});
+
+test('while Auto start is on the inbox is read every 60 seconds, whoever looks; off, every 15 and 3 minutes as ever', async () => {
+  assert.equal(AUTO_EVERY_MS, 60_000);
+  const clock = fakeTime();
+  const { inbox, settle } = inboxWith(clock);
+  assert.equal(inbox.everyMs(), IDLE_EVERY_MS);
+  inbox.start();
+  await clock.advance(0, settle);
+  assert.deepEqual(clock.pending(), [IDLE_EVERY_MS]);
+  await clock.advance(20_000, settle);
+  inbox.setAutoWatch(true);
+  assert.equal(inbox.everyMs(), 60_000);
+  assert.deepEqual(clock.pending(), [40_000], 'one timer: 60 seconds after the last read');
+  let asked = fake.requests.length;
+  inbox.setAutoWatch(true);
+  assert.deepEqual(clock.pending(), [40_000], 'on again changes nothing');
+  await clock.advance(40_000, settle);
+  assert.ok(fake.requests.length > asked, 'read with no page open');
+  asked = fake.requests.length;
+  const unwatch = inbox.watch();
+  assert.equal(inbox.everyMs(), 60_000, 'a page open: still 60 seconds');
+  await clock.advance(60_000, settle);
+  assert.ok(fake.requests.length > asked);
+  // The token cleared and saved again: the setting is still on.
+  inbox.reset();
+  assert.equal(inbox.everyMs(), 60_000);
+  inbox.start();
+  await clock.advance(0, settle);
+  inbox.setAutoWatch(false);
+  assert.equal(inbox.everyMs(), OPEN_EVERY_MS);
+  assert.deepEqual(clock.pending(), [OPEN_EVERY_MS]);
+  unwatch();
+  assert.equal(inbox.everyMs(), IDLE_EVERY_MS);
+  inbox.stop();
+  inbox.setAutoWatch(true);
+  assert.deepEqual(clock.pending(), [], 'a stopped inbox stays stopped');
+});
+
+test('Orbit\'s own wait still wins over the 60 seconds', async () => {
+  const clock = fakeTime();
+  const { inbox, settle } = inboxWith(clock);
+  inbox.setAutoWatch(true);
+  fake.override(() => ({ status: 429, body: {}, headers: { 'Retry-After': String(10 * 60) } }));
+  inbox.start();
+  await clock.advance(0, settle);
+  fake.override(null);
+  assert.equal(inbox.view().errorKind, 'rate');
+  assert.deepEqual(clock.pending(), [10 * 60_000], 'the Retry-After, not a minute');
+  inbox.setAutoWatch(false); inbox.setAutoWatch(true);
+  assert.deepEqual(clock.pending(), [10 * 60_000], 'the switch does not make it ask sooner');
+  inbox.stop();
 });
 
 test('the inbox asks only for assigned tickets', async () => {

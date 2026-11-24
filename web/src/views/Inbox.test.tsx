@@ -618,6 +618,22 @@ describe('Auto start on the Inbox', () => {
     expect(screen.getByRole('button', { name: 'Start a job on ORBIT-1' })).toBeInTheDocument();
   });
 
+  it('a failed start that will be tried again says when, not to press Start', async () => {
+    const retryAt = new Date(Date.now() + 10 * 60_000);
+    const at = retryAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(/\s/g, ' ');
+    const answer: InboxAnswer = { ...STATUS, autoStart: ON, items: [tagged(1, ['auto'], { autoStartFailed: 'This laptop has no repository for it.', autoStartRetryAt: retryAt.toISOString() })] };
+    const { wrap } = setup({ answer });
+    wrap(<InboxView openStream={() => null} />);
+    expect(await screen.findByText(`Couldn't start by itself: This laptop has no repository for it. Trying again at ${at}.`)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start a job on ORBIT-1' })).toBeInTheDocument();
+  });
+
+  it('read every minute while Auto start is on: the header says so', async () => {
+    const { wrap } = setup({ answer: { ...STATUS, everyMs: 60_000, autoStart: ON, items: [tagged(1, ['auto'])] } });
+    wrap(<InboxView openStream={() => null} />);
+    expect(await screen.findByText(/Read 2m ago · checked every minute$/)).toBeInTheDocument();
+  });
+
   it('with Auto start off there is no line and no chip', async () => {
     const { wrap } = setup({ answer: { ...STATUS, autoStart: { on: false, tag: 'auto', paused: null }, items: [tagged(1, ['auto'])] } });
     wrap(<InboxView openStream={() => null} />);
@@ -719,6 +735,32 @@ describe.each(['laptop', 'hosted'] as const)('the Inbox’s Auto tab (%s)', (mod
     await mount({ queue: { ...QUEUE, paused: 'limit' } });
     fireEvent.click(await waitFor(() => autoTab()));
     expect(screen.getByText('Auto is paused: the usage limit is near')).toBeInTheDocument();
+  });
+
+  it('full: the Auto line says so, on Mine and on the Auto tab; paused says why it is paused instead', async () => {
+    const FULL = 'Auto start is full: 3 of 3 working. The next ticket starts when one finishes or stops.';
+    await mount({ queue: { ...QUEUE, working: 3 } });
+    expect(await screen.findByText(FULL)).toBeInTheDocument();
+    expect(screen.queryByText(/^Auto start is on:/)).toBeNull();
+    fireEvent.click(await waitFor(() => autoTab()));
+    expect(screen.getByText(FULL)).toBeInTheDocument();
+    cleanup();
+    await mount({ queue: { ...QUEUE, working: 3, paused: 'orbit' } });
+    fireEvent.click(await waitFor(() => autoTab()));
+    expect(screen.getByText("Auto start is paused: Orbit can't be reached.")).toBeInTheDocument();
+    expect(screen.queryByText(FULL)).toBeNull();
+  });
+
+  it('a ticket that couldn\'t start says when it is tried again', async () => {
+    const retryAt = new Date(Date.now() + 10 * 60_000);
+    const at = retryAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(/\s/g, ' ');
+    await mount({ queue: { ...QUEUE, tickets: [ticket('ORBIT-24', 'Failed ticket', 'failed', { reason: 'No repository.', retryAt: retryAt.toISOString() }), ticket('ORBIT-25', 'Given up', 'failed', { reason: 'Still none.' })] } });
+    fireEvent.click(await waitFor(() => autoTab()));
+    const failed = screen.getByRole('region', { name: 'Couldn’t start' });
+    const [first, second] = within(failed).getAllByRole('listitem');
+    expect(first).toHaveTextContent(`No repository.Trying again at ${at}.`);
+    expect(second).toHaveTextContent('Still none.');
+    expect(second).not.toHaveTextContent('Trying again');
   });
 
   it('Mine marks a ticket Auto is working on', async () => {
