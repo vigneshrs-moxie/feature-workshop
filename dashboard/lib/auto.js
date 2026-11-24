@@ -18,6 +18,14 @@
 //   lastBrief  the last brief Auto answered, else null
 //   cards      the cards (a worker's question or permission) Auto has answered since the last gate; at
 //              AUTO_CARDS_PER_REPLY the next one stops it (rule loop). Absent until the first card; back to 0 when a gate is answered or you clear a stop.
+// refusals   the cards Auto refused itself since then (no Approver), counted apart: AUTO_REFUSALS_PER_REPLY is their limit (a loop).
+// carry      { total, stage, mark, here, idle }: the Carry on messages Starbase sent this job (CARRY_ON_KIND): all of them, and at
+//              the last one's stage, with how the job stood then (the runner's mark: commit, artifacts, stage), how many went with
+//              nothing new since (here), and whether one was for a job nothing moved (idle). Null or absent: none, or you have
+//              decided a gate yourself or switched Auto on since.
+// resumed    the id of the last cut-off reply Auto resumed (the run's id): each is resumed once.
+// cutOffs    how many cut-offs in a row Auto has resumed with no reply that ended well in between (endedSince); the next one
+//              after CUT_OFF_LIMIT - 1 stops it. Back to 0 when you clear a stop.
 // Auto's pass (runner/auto.js) also keeps, while it runs: problem (why the last Approver answer failed),
 // spent (the Approver's cost not yet written to an audit line) and finished (when PR #1 was seen open).
 // retryAt (an ISO time, gates only): the Approver has failed twice running on a step, and is not asked again before it;
@@ -47,8 +55,15 @@ import { PRODUCT } from './brand.js';
 /** The highest level Auto runs at: every level. An L3 job runs to PR #1 like any other. */
 export const AUTO_MAX_LEVEL = 3;
 
-/** The most cards (a worker's question or permission) Auto answers between two gates of one job. */
-export const AUTO_CARDS_PER_REPLY = 40;
+/** The most cards (a worker's question or permission) the Approver answers between two gates of one job. */
+export const AUTO_CARDS_PER_REPLY = 150;
+
+/** The most cards Auto refuses itself (no Approver, refuseNote) between two gates of one job: more is a loop. */
+export const AUTO_REFUSALS_PER_REPLY = 300;
+
+/** The audit `send` kind of Carry on (carryOnText), and the most of them in one job before it needs the person. */
+export const CARRY_ON_KIND = 'auto-carry-on';
+export const CARRY_ON_LIMIT = 6;
 
 /** The fixed stop rules: the reasons Auto stops and waits for you, decided by code. */
 export const AUTO_RULES = Object.freeze(['merge', 'database', 'outside', 'push', 'level', 'loop', 'approver', 'judgment', 'blocked', 'status', 'tool']);
@@ -281,12 +296,116 @@ export function withoutMark(text) {
   return end;
 }
 
+/** Anything an agent or a ticket wrote, on one line: nothing in it can start a line of its own, and no copy of the mark gets through. */
+export const oneLine = (s) => {
+  const flat = (t) => t.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Taking a copy of the mark out can join the rest into a new copy (one inside another): until none is left.
+  let t = flat(String(s ?? ''));
+  for (let i = 0; i < 20 && t.includes(AUTO_MARK); i++) t = flat(t.split(AUTO_MARK).join(' '));
+  return t.includes(AUTO_MARK) ? '' : t;
+};
+
+// ---------- Carry on (hands-off Auto, section 2) ----------
+// Starbase's own message to a job that stopped with nothing to ask: fixed text, never the Approver's words. It carries no mark,
+// approves nothing and answers nothing (the skills: job-options.md, Auto, rule 7, which knows it by its first words).
+
+const CARRY_HEAD = 'Carry on. This is Starbase, not the person: it approves nothing and answers nothing.';
+const CARRY_TAIL = "Try again, or go on without what was refused and say what you left out in your next brief. If it can't be done without the person, report blocked again with the question.";
+const CARRY_QUOTE = 300; // the most of the job's own words that are quoted
+const CARRY_NAMES = 20; // the most names of one list
+
+/** Words of the job's own, quoted: one line, cut, with no quote mark inside that could end the quote. '' for none. */
+const quoted = (s, max = CARRY_QUOTE) => {
+  const t = oneLine(s).replace(/["\u201C\u201D]/g, "'");
+  return t ? `"${t.length > max ? `${t.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…` : t}"` : '';
+};
+const names = (list) => (Array.isArray(list) ? list : list ? [list] : []).map((x) => quoted(x, 120)).filter(Boolean).slice(0, CARRY_NAMES).join(', ');
+
+/** Why a blocked job was blocked, in its own words (status.json next_proposed): `The job reported that it is blocked: "…".` */
+export function blockedWhy(words) {
+  const q = quoted(words);
+  return q ? `The job reported that it is blocked: ${q}.` : 'The job reported that it is blocked.';
+}
+
+/** The same words for Auto's stop: `It was blocked on: "…".`; null when it gave none. */
+export function blockedOnLine(words) {
+  const q = quoted(words);
+  return q ? `It was blocked on: ${q}.` : null;
+}
+
+/** Carry on's text. why: Starbase's sentence on why it comes; refused, failed: what was refused, and the checks that failed, by name. */
+export function carryOnText({ why = '', refused = null, failed = null } = {}) {
+  const no = names(refused);
+  const red = names(failed);
+  return [CARRY_HEAD, oneLine(why), no && `Auto refused: ${no}.`, red && `These checks failed on the branch: ${red}.`, CARRY_TAIL].filter(Boolean).join(' ');
+}
+
+/** The why of a Carry on that was sent, from its text, for the job's conversation; '' when there is none. */
+export function carryOnWhy(text) {
+  const t = String(text ?? '');
+  return t.startsWith(CARRY_HEAD) && t.endsWith(CARRY_TAIL) ? t.slice(CARRY_HEAD.length, t.length - CARRY_TAIL.length).trim() : '';
+}
+
 /**
  * Sends that are Starbase's own, not the person's words: a nudge, a resume (after a restart, or the carry-on after a usage
- * limit), a status fix, PR feedback, a review round, a stack's start and its own news (ready, merged, stuck, checks failed).
+ * limit), a status fix, PR feedback, a review round, a stack's start and its own news (ready, merged, stuck, checks failed),
+ * a migration of an Auto job's that failed, Carry on.
  * A stack's messages that carry the person's own note or go (stack-plan, -plan-change, -push, -push-no, -sendback) are theirs.
  */
-export const OWN_SENDS = new Set(['nudge', 'resume', 'resume-after-restart', 'status-fix', 'pr-feedback', 'review-round', 'stack-section', 'stack-ready', 'stack-merged', 'stack-stuck', 'stack-checks-failed', 'auto-migration']);
+export const OWN_SENDS = new Set(['nudge', 'resume', 'resume-after-restart', 'status-fix', 'pr-feedback', 'review-round', 'stack-section', 'stack-ready', 'stack-merged', 'stack-stuck', 'stack-checks-failed', 'auto-migration', CARRY_ON_KIND]);
+
+/** A message of the person's own: a send that is not Auto's nor one of Starbase's own, or one steered into a running reply. */
+const ownMessage = (l) => l.by !== 'auto' && ((l.action === 'send' && !OWN_SENDS.has(l.kind)) || l.action === 'steer');
+
+const decided = (l) => l.action === 'send' && ['approve', 'changes', 'stop'].includes(l.kind); // lib/gate.js DECIDING_KINDS; this file imports nothing
+const carriedOn = (l) => l.action === 'send' && l.kind === CARRY_ON_KIND;
+/** The line that starts a job is the request itself (its kind is the job's own). */
+const startsJob = (l) => l.action === 'send' && (l.kind === 'feature' || l.kind === 'bug');
+
+/** Has the person decided a gate himself since the last Carry on? Its counts then start afresh. lines: the job's, oldest first. */
+export function decidedSinceCarryOn(lines) {
+  const all = lines ?? [];
+  const last = all.findLastIndex(carriedOn);
+  return last >= 0 && all.slice(last + 1).some((l) => decided(l) && l.by !== 'auto');
+}
+
+/**
+ * Is the newest thing said to the job the person's own message (or one he steered in), later than the last gate's answer and the
+ * last Carry on, with Auto not switched on since? Then a job that says it is blocked, or that nothing moves, is his: no Carry on.
+ */
+export function hisWordsLast(lines) {
+  const all = lines ?? [];
+  const from = all.findLastIndex((l) => decided(l) || carriedOn(l) || startsJob(l) || (l.action === 'auto' && l.what === 'on'));
+  return all.slice(from + 1).some(ownMessage);
+}
+
+/**
+ * Is the job paused or stopped by the person himself, by its audit lines (oldest first)? Then Auto never sends it anything of
+ * its own accord (Carry on, Resume): that is his.
+ *   his Stop on a gate card      the last message of his own decided `stop`, and Auto was not switched on since
+ *   his plain Pause or Stop      the last reply ended `stopped` for no reason of Starbase's (the usage limit gives one), and
+ *                                nothing was sent since
+ * cutOff: { runId, clean } of a reply a crash or a restart cut off, which has no end of its own. It is his when he had pressed
+ * Pause on it before the crash (a `stop-now` line of his for that reply). clean: Starbase's own stop paused it (which writes
+ * the same line) and could not carry it on.
+ */
+export function pausedByYou(lines, { cutOff = null } = {}) {
+  const all = lines ?? [];
+  const said = all.findLastIndex(ownMessage);
+  if (said >= 0 && all[said].kind === 'stop' && !all.slice(said + 1).some((l) => l.action === 'auto' && l.what === 'on')) return true;
+  if (cutOff) return cutOff.clean !== true && all.some((l) => l.action === 'stop-now' && l.runId === cutOff.runId && !l.reason);
+  const ended = all.findLastIndex((l) => l.action === 'run-ended');
+  return ended >= 0 && all[ended].status === 'stopped' && all[ended].stopReason !== 'usage-limit' && !all.slice(ended + 1).some((l) => l.action === 'send');
+}
+
+/** The cut-offs in a row (no reply that ended well in between) that stop Auto: a reply that brings Starbase down is not resumed for ever. */
+export const CUT_OFF_LIMIT = 3;
+/** Has a reply of the job ended well (done) since the reply `runId` was sent? A send that is not in the lines says no. */
+export function endedSince(lines, runId) {
+  const all = lines ?? [];
+  const sent = all.findLastIndex((l) => l.action === 'send' && l.runId === runId);
+  return sent >= 0 && all.slice(sent + 1).some((l) => l.action === 'run-ended' && l.status === 'done');
+}
 
 /** Auto's stop when the person wrote to a job while its step waited (I5). The board's lane says it from the moment they write. */
 export const YOURS_NOW = 'you wrote to this job while this step waited, so it is yours to decide.';
@@ -300,5 +419,5 @@ export const YOURS_NOW = 'you wrote to this job while this step waited, so it is
 export function wroteWhileWaiting(lines, { briefAt = null, since = null } = {}) {
   const times = [Date.parse(briefAt ?? ''), Date.parse(since ?? '')].filter(Number.isFinite);
   const from = times.length ? Math.max(...times) : -Infinity;
-  return (lines ?? []).some((l) => l.by !== 'auto' && ((l.action === 'send' && !OWN_SENDS.has(l.kind)) || l.action === 'steer') && Date.parse(l.at) > from);
+  return (lines ?? []).some((l) => ownMessage(l) && Date.parse(l.at) > from);
 }

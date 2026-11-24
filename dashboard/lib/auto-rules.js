@@ -198,7 +198,9 @@ function jobStop(j) {
   // No stop for the level: Auto runs an L3 job to PR #1. AUTO_STOP_REASONS.level stays for old audit lines.
   if ((j.step?.count ?? 0) >= 3) return { rule: 'loop', reason: `the ${stageLabel(j.step.stage)} step came back for approval three times without moving on.` };
   if ((j.failures ?? 0) >= APPROVER_FAILURE_LIMIT) return { rule: 'approver', reason: `the Approver failed three times running (${j.problem ?? 'no usable answer'}).` };
-  if (j.stageState === 'blocked') return stop('blocked');
+  // Blocked (hands-off Auto): with a question that waits the Approver answers it, and with none Starbase sends Carry on first
+  // (runner/auto.js); goesOn says that one of them is to be done. Otherwise a stop, with what it was blocked on when it said so.
+  if (j.stageState === 'blocked' && j.goesOn !== true) return stop('blocked', j.blockedOn ? { reason: `${AUTO_STOP_REASONS.blocked} ${j.blockedOn}` } : {});
   if (j.statusCard) return stop('status');
   return null;
 }

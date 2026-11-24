@@ -62,7 +62,7 @@ import { proofStamp } from '../lib/proof.js';
 import { suggestLevel, changedPaths, diffSummary } from '../lib/levels.js';
 import { checkDiff, chooseLevel, ownLevelStands } from '../lib/auto-level.js';
 import { crewAgents, effortOf } from '../lib/auto-effort.js';
-import { AUTO_MARK, autoAllowed, autoCardView, autoOption, autoRecord, lockedNow, workspaceOf, wroteWhileWaiting } from '../lib/auto.js';
+import { AUTO_MARK, CARRY_ON_KIND, autoAllowed, autoCardView, autoOption, autoRecord, isWorking, lockedNow, pausedByYou, workspaceOf, wroteWhileWaiting } from '../lib/auto.js';
 import { makeAutoWorktree } from '../lib/auto-worktree.js';
 import { createAuto } from './auto.js';
 import { askApprover as askApproverLib, approverOptions, setApproverStateDir, approverEnv } from '../lib/approver.js';
@@ -241,7 +241,10 @@ export async function createRunner(config) {
       if (job.send && !job.sessionId) return Boolean(drive && ['none', 'terminal-open'].includes(drive.mode));
       return Boolean(drive && drive.mode === 'workshop' && drive.sessionId === job.sessionId);
     },
+    // A job whose Auto is working carries on when the limit resets, whatever the switch says for the rest (hands-off Auto, section 2).
+    carriesOn: async (job) => isWorking((await state.sessionFor(job.featureDir))?.auto),
   });
+  if (testHooks && typeof testHooks === 'object') testHooks.limits = limits; // tests only, as the driver above
   driver.on('usage-limit', (e) => { limits.onLimit(e).catch((err) => console.error(err)); });
   driver.on('usage-status', (info) => limits.onStatus(info));
   // The plan's 5-hour and weekly usage for the top bar's meters, read once a minute (lib/plan-usage.js).
@@ -1134,7 +1137,7 @@ export async function createRunner(config) {
       repo: f.repoPath ? { name: path.basename(f.repoPath), branch: f.branch, ...(f.locate?.branchGuessed ? { branchGuessed: true } : {}) } : null,
       cost: { totalUsd: Math.max(f.cost.totalUsd, active?.costUsd ?? 0), source: f.cost.source },
       progress: { done: f.stageState === 'done' ? ids.length : Math.max(0, at), total: ids.length },
-      updatedAt: f.updatedAt, sources: f.sources, permissions: pendingList.length, limitPaused, limitAuto: limits.autoResume,
+      updatedAt: f.updatedAt, sources: f.sources, permissions: pendingList.length, limitPaused, limitAuto: limits.autoResume || isWorking(f.auto),
       // When the job started: the Foreman's first session, else when its folder was made (the 3D
       // floor gives benches out in this order).
       createdAt: f.firstSessionAt ?? f.folderCreatedAt ?? null,
@@ -1268,7 +1271,7 @@ export async function createRunner(config) {
     }
     // Starbase's own stops and starts name no job folder: read beside the job's lines (lib/thread.js).
     const service = (await state.auditAll()).filter((e) => e.action === 'service-stop' || e.action === 'service-start');
-    const all = withRestartNotes(buildThread({ briefs, audit, autoResume: limits.autoResume, service, featureDir: f.dir }), audit);
+    const all = withRestartNotes(buildThread({ briefs, audit, autoResume: limits.autoResume || isWorking(f.auto), service, featureDir: f.dir }), audit);
     const page = pageThread(all, { before });
     if (!page) return null;
     const items = page.items.map(({ reply, ...it }) => (it.kind === 'reply' ? { ...it, html: renderMarkdown(reply, { idHref: idHref(f) }) } : it));
@@ -2332,6 +2335,7 @@ export async function createRunner(config) {
     if (only) invalidate();
     const list = await features();
     keepAwake(list);
+    if (stopping) return []; // Starbase is stopping: its replies end now for that alone, and the next start looks again
     for (const f of list) {
       if (f.auto?.on !== true || (only && f.dir !== only)) continue;
       const { worktrees, specDirs } = await jobContext({ featureDir: f.dir, cwd: f.repoPath });
@@ -2339,6 +2343,10 @@ export async function createRunner(config) {
       const cb = f.currentBrief;
       let locked = null;
       try { locked = heldElsewhere(f.dir); } catch { locked = null; }
+      // All of the job's lines: a long reply after the person's own answer must not push it out of view.
+      const lines = await state.auditFor(f.dir, Infinity);
+      const p = restartPaused.get(f.dir);
+      const cut = p?.how === 'crash' ? { runId: p.runId, clean: p.clean === true } : null;
       jobs.push({
         dir: f.dir, slug: f.slug, title: f.title, auto: f.auto, level: Number.isInteger(f.level) ? f.level : null, suggestedLevel: Number.isInteger(f.suggestedLevel) ? f.suggestedLevel : null,
         needsYou: f.needsYou === true,
@@ -2350,17 +2358,23 @@ export async function createRunner(config) {
         // With a branch Starbase only guessed (lib/locate.js), the map's lane may be another job's: status.json alone (ownLane).
         prOpen: finishLineReached({ prs: f.prs, closed: null }, ownLane(f, flowLanes), 'pr1-open').reached,
         gate: g ? { ...g, briefNumber: cb?.number ?? null, headline: cb?.headline ?? null } : null,
-        // All of the job's lines: a long reply after the person's own answer must not push it out of view.
-        answered: answeredBriefs(await state.auditFor(f.dir, Infinity), cb),
+        answered: answeredBriefs(lines, cb),
+        // Why a blocked Foreman is blocked, in its words (status.json next_proposed, which its rules say holds the reason then).
+        blockedOn: f.stageState === 'blocked' ? f.nextProposed ?? null : null,
         briefPath: cb?.file ? path.join(f.dir, cb.file) : null,
         // When the current brief was raised (its file's time): a message of the person's after it makes the step theirs.
         briefAt: cb?.at ?? null,
         artifacts: (f.recordedArtifacts ?? []).map((a) => a?.path).filter((x) => typeof x === 'string' && x),
-        running: Boolean(driver.activeRunFor({ featureDir: f.dir })), locked: Boolean(locked), restarting: restarting.has(f.dir), paused: limits.isLimited(),
+        made: (f.recordedArtifacts ?? []).map((a) => [a?.name ?? '', a?.path ?? null]),
+        running: Boolean(driver.activeRunFor({ featureDir: f.dir })), locked: Boolean(locked), restarting: restarting.has(f.dir),
+        // The usage limit: in force (for Auto, also the wait after one of its jobs hit it again, the switch off), or this job still waits to be carried on after it (not one whose held reply waits for his click).
+        paused: limits.holds() || limits.entriesFor(f.dir).some((j) => !j.send),
         // His message waiting for the Foreman that can't go now (kept after a stop, held back): his, as a message he wrote.
         waitingHeld: Boolean(waitingMessages.get(f.dir)?.why && !waitingMessages.get(f.dir)?.toBox),
-        // A reply cut off by a crash or a restart that could not carry it on: it waits for Resume, which only the person presses.
-        cutOff: restartPaused.get(f.dir)?.how === 'crash',
+        // A reply cut off by a crash, or by a restart that could not carry it on: Auto resumes it, once for each cut-off (its run's id).
+        cutOff: cut !== null, cutOffId: cut ? p.runId ?? p.at : null, resuming: p?.how === 'clean',
+        // Paused or stopped by him (or his reply held for the limit): Auto sends it nothing of its own accord.
+        pausedByYou: pausedByYou(lines, { cutOff: cut }) || Boolean(limits.heldFor(f.dir)),
         worktrees, specDirs,
       });
     }
@@ -2405,12 +2419,29 @@ export async function createRunner(config) {
     }
   }
 
+  // Files of a job's folder that a reply, or Starbase after it, writes again whatever was done: never something new (mark).
+  const EVERY_REPLY = new Set(['status.json', 'workflow-status.md', 'options.json', 'ticket.md', 'decisions.md', 'auto-log.md']);
+  /** Something of his goes to the Foreman before anything Auto sends of its own accord: his message waiting for it, or his reply held for the limit. */
+  function waitsFirst(dir) {
+    const w = waitingMessages.get(dir);
+    return flushing.has(dir) || Boolean(w && !w.toBox) || Boolean(limits.heldFor(dir));
+  }
   const auto = createAuto({
     read: autoJobs, update: updateAuto, state: { audit: auditAuto, auditFor: (...a) => state.auditFor(...a) }, notify: autoNotify, askApprover: askForAuto,
     ...(typeof testHooks?.autoWait === 'function' ? { wait: testHooks.autoWait } : {}), // tests only: a card's five minutes before the third ask
     stopping: (slug, on) => { if (on) autoStopping.add(slug); else autoStopping.delete(slug); },
     decide: {
       gate: (kind, body, opts) => gateDecision(kind, body, opts),
+      // Carry on: Starbase's own message, with the refusals Auto's gate reply has (gateDecision), in the job's own session only.
+      carryOn: async (job, text) => {
+        const f = await jobOf(job.slug);
+        const drive = await driveState(f);
+        if (waitsFirst(f.dir) || restartPaused.has(f.dir)) throw new HttpError(409, 'Something waits to go to the Foreman first.', { code: 'busy' });
+        const out = sendPlan(f, drive, {}, text);
+        if (!out.sessionId) throw new HttpError(409, 'This job has no Foreman session to carry on.', { code: 'no-session' });
+        return startSend(f, out, { kind: CARRY_ON_KIND, by: 'auto' });
+      },
+      resume: async (job) => resumeCut(await jobOf(job.slug), { by: 'auto', cutOffId: job.cutOffId }),
       // A card answered for the person: only code passes by: 'auto' (a request's body never does).
       permission: async (id, body, { by } = {}) => {
         if (!by) throw new TypeError('A decision for a card says who sent it.');
@@ -2426,6 +2457,13 @@ export async function createRunner(config) {
         }
         if (!ok) throw new Error('That card was already answered or has gone.');
       },
+    },
+    // The job's worktrees' commits, its recorded artifacts with their files' times, and its stage; null when a commit can't be read.
+    mark: async (job) => {
+      const heads = await Promise.all((job.worktrees ?? []).filter((w) => fs.existsSync(w)).map((w) => git.headOf(w, 'HEAD'))); // its place may not be made yet
+      if (heads.includes(null)) return null;
+      const made = await Promise.all((job.made ?? []).filter(([, file]) => !EVERY_REPLY.has(path.basename(String(file)))).map(async ([name, file]) => `${name}@${(typeof file === 'string' && file ? await fsp.stat(path.resolve(job.dir, file)).catch(() => null) : null)?.mtimeMs ?? null}`));
+      return `${heads.sort().join(',') || null}|${made.sort().join(',')}|${job.stage ?? null}`;
     },
     // A card as it waits now (with its full input), and what the fixed stop list needs to know of its reply.
     pendingCard: (id) => driver.pendingRequest(id),
@@ -2537,7 +2575,7 @@ export async function createRunner(config) {
     broadcast('permission', shown);
     events.emit('permission', p.slug, shown);
   }
-  driver.on('permission-gone', (p) => auto.cardGone(p.id));
+  driver.on('permission-gone', (p) => auto.cardGone(p.id, p.reason));
   const toldErrors = new Set();
   const endedRuns = new Set();
   driver.on('run', (run) => {
@@ -3352,6 +3390,28 @@ export async function createRunner(config) {
     if (!f) throw new HttpError(404, 'No job by that name.');
     return f;
   };
+
+  /**
+   * Carry on a reply a restart paused, or one he paused with Stop (the `resume` command). by 'auto' (Auto's pass only, never a
+   * request): a reply a crash cut off, the one cutOffId names, and no other; it is noted as Starbase's (via 'auto').
+   */
+  async function resumeCut(f, { via = 'page', by = 'you', cutOffId = null } = {}) {
+    const auto = by === 'auto';
+    const p = restartPaused.get(f.dir) ?? null;
+    const drive = await driveState(f);
+    if (drive.mode === 'running') throw new HttpError(409, 'The Foreman is already working on this job.', auto ? { code: 'busy' } : {});
+    if (auto && waitsFirst(f.dir)) throw new HttpError(409, 'Something waits to go to the Foreman first.', { code: 'busy' });
+    const stoppedHere = !auto && drive.mode === 'workshop' && runEnds[f.dir]?.status === 'stopped';
+    if ((!p && !stoppedHere) || (auto && (p.how !== 'crash' || (p.runId ?? p.at) !== cutOffId))) throw new HttpError(409, 'This job isn’t paused, so there is nothing to resume. Send the Foreman a message instead.', { code: 'not-paused' });
+    const out = sendPlan(f, drive, { model: p?.model ?? null }, RESTART_TEXT);
+    if (p?.sessionId) Object.assign(out, { sessionId: p.sessionId, text: RESTART_TEXT, cwd: knownWorkspace(f.auto)?.worktree ?? p.cwd ?? out.cwd });
+    if (!out.sessionId) throw new HttpError(409, 'This job has no Foreman session to carry on. Send the Foreman a message instead.', { code: 'no-session' });
+    if (!p) out.text = 'Carry on from where you were.';
+    const run = await startSend(f, out, { kind: RESUME_KIND, by });
+    restartPaused.delete(f.dir);
+    await state.audit({ action: 'resumed', featureDir: f.dir, slug: f.slug, runId: run.id, sessionId: out.sessionId, via: auto ? 'auto' : via });
+    return { ok: true, run };
+  }
 
   /** The gate card's decision (approve, send-back, stop, or its own message): POST /api/job/:slug/gate. */
   async function gateDecision(kind, body, { by = 'you' } = {}) {
@@ -4399,20 +4459,7 @@ export async function createRunner(config) {
     // restart paused (a crash's waits for this), or one you paused with Stop. The same session,
     // audited as a 'send' of kind 'resume-after-restart' plus a 'resumed' line saying who asked.
     async resume(body) {
-      const f = await jobOf(body.slug);
-      const p = restartPaused.get(f.dir) ?? null;
-      const drive = await driveState(f);
-      if (drive.mode === 'running') throw new HttpError(409, 'The Foreman is already working on this job.');
-      const stoppedHere = drive.mode === 'workshop' && runEnds[f.dir]?.status === 'stopped';
-      if (!p && !stoppedHere) throw new HttpError(409, 'This job isn’t paused, so there is nothing to resume. Send the Foreman a message instead.', { code: 'not-paused' });
-      const out = sendPlan(f, drive, { model: p?.model ?? null }, RESTART_TEXT);
-      if (p?.sessionId) Object.assign(out, { sessionId: p.sessionId, text: RESTART_TEXT, cwd: knownWorkspace(f.auto)?.worktree ?? p.cwd ?? out.cwd });
-      if (!out.sessionId) throw new HttpError(409, 'This job has no Foreman session to carry on. Send the Foreman a message instead.', { code: 'no-session' });
-      if (!p) out.text = 'Carry on from where you were.';
-      const run = await startSend(f, out, { kind: RESUME_KIND });
-      restartPaused.delete(f.dir);
-      await state.audit({ action: 'resumed', featureDir: f.dir, slug: f.slug, runId: run.id, sessionId: out.sessionId, via: body.via ?? 'page' });
-      return { ok: true, run };
+      return resumeCut(await jobOf(body.slug), { via: body.via ?? 'page' });
     },
 
     // POST /api/usage/resume: "Carry on now".
@@ -4846,7 +4893,7 @@ export async function createRunner(config) {
           // Taken meanwhile: tried again later. Anything else: left for you (the job shows paused).
           if (!(err instanceof JobLocked) && !(err instanceof Busy)) {
             console.error(`resume after restart (${f.slug}):`, err.message);
-            restartPaused.set(dir, { ...p, how: 'crash' });
+            restartPaused.set(dir, { ...p, how: 'crash', clean: true });
           }
         }
         invalidate();
@@ -4918,8 +4965,6 @@ export async function createRunner(config) {
     refreshRunTypical().catch(() => {});
     // What waits for you now: later changes are told as notifications, these never are.
     checkWaiting().catch(() => {});
-    // Jobs in Auto that waited at the last stop carry on.
-    auto.pass();
     // A gate Auto can't act on stops it after ten minutes (runner/auto.js): the pass looks about once a minute even when nothing changes.
     setInterval(() => { auto.pass(); }, 60_000).unref?.();
     // Replies the last clean stop paused carry on.
@@ -4927,7 +4972,8 @@ export async function createRunner(config) {
     // Messages waiting for the Foreman at the last stop go now (one whose reply carries on first goes when it ends).
     // One for a job folder that is gone is dropped.
     for (const dir of waitingMessages.dirs()) if (!fs.existsSync(dir)) await waitingMessages.cancel(dir).catch(() => {});
-    flushAllWaiting().catch((err) => console.error('waiting messages:', err.message));
+    // Then jobs in Auto that waited at the last stop carry on: his messages have had their turn.
+    flushAllWaiting().catch((err) => console.error('waiting messages:', err.message)).finally(() => { auto.pass(); });
     // The hosted site (packet 2A): idle until `starbase login` pairs this laptop.
     if (siteLinkOn) startSiteLink().catch((err) => console.error('site link:', err.message));
   }

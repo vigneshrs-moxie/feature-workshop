@@ -495,14 +495,16 @@ test('a job being started again on another model is skipped by the pass', { time
 });
 
 test('every line Auto writes has the audit shape the log reads', { timeout: 30_000 }, async () => {
-  // A Foreman that says it is blocked: a stop in the first pass after the switch (the Approver's own takes three asks and a wait).
-  const w = await world({ jobStatus: status(1, { stage_state: 'blocked' }), auto: null });
+  // A Foreman that says it is blocked with no question: Carry on in the first pass after the switch, and a stop when it says so again.
+  const w = await world({ jobStatus: status(1, { stage_state: 'blocked', waiting_for: null, questions: [] }), auto: null });
   try {
     await w.runner.handle({ type: 'auto', slug: w.slug, on: true }, { from: 'local' });
     await w.pass();
+    await w.idle();
+    await w.until(async () => { await w.pass(); return (await w.record()).stopped; }, 'the stop');
     await w.runner.handle({ type: 'auto', slug: w.slug, on: false }, { from: 'local' });
     const lines = await w.autoLines();
-    assert.deepEqual(lines.map((l) => l.what), ['on', 'stop', 'off']);
+    assert.deepEqual(lines.map((l) => l.what), ['on', 'carry-on', 'stop', 'off']);
     for (const l of lines) {
       assert.equal(l.action, 'auto');
       for (const k of ['stage', 'asked', 'chose', 'why']) assert.equal(typeof l[k], 'string', `${l.what} has ${k}`);
@@ -879,15 +881,15 @@ test('M6: a slow Approver for one job never delays another job\'s stop', { timeo
   let release;
   const hung = new Promise((r) => { release = r; });
   const w = await world({
-    // The other job's Foreman says it is blocked: a stop that needs no Approver (it was an L3 suggestion, no longer a stop).
-    also: { slug: 'zzz-other', status: status(1, { stage_state: 'blocked', title: 'Other' }), options: { level: 2, flow: 'small', title: 'Other' } },
+    // The other job's step is past PR #1: a stop that needs no Approver (it was a blocked Foreman, which the Approver answers now).
+    also: { slug: 'zzz-other', status: status(1, { stage: 'pr2', title: 'Other' }), options: { level: 2, flow: 'small', title: 'Other' } },
     ask: async (task) => { if (task.job.slug === 'visit-audit') await hung; return goodAnswer(task); },
   });
   try {
     const p = w.pass();
     await w.until(async () => {
       const rec = JSON.parse(await fs.readFile(path.join(w.dirs.state, 'sessions.json'), 'utf8'))[w.otherDir]?.auto;
-      return rec?.on === true && rec.stopped?.rule === 'blocked';
+      return rec?.on === true && rec.stopped?.rule === 'merge';
     }, 'the other job to stop');
     // The other job's stop may land before the first job's Approver is even asked (the job's folders are
     // checked with git first): either order is fine, as long as the Approver is asked once and still hangs.
@@ -1027,9 +1029,10 @@ test('H4: a gate that answers busy twice then goes through is asked about once',
   assert.equal(u.lines.find((l) => l.what === 'gate').costUsd, 0.1, 'paid for once');
 });
 
-test('H4: three "not now" in a row on one gate stop Auto like the Approver failing', { timeout: 30_000 }, async () => {
-  const u = unit({ decide: () => { throw refusal('busy'); } });
-  await u.auto.pass(); await u.auto.pass();
+test('H4: ten minutes of "not now" on one gate stop Auto like the Approver failing', { timeout: 30_000 }, async () => {
+  let t = Date.parse('2026-10-02T10:00:00Z');
+  const u = unit({ decide: () => { throw refusal('busy'); }, now: () => new Date(t) });
+  for (let i = 0; i < 10; i++) { await u.auto.pass(); t += 60_000; }
   assert.equal(u.record().stopped, null);
   await u.auto.pass();
   assert.equal(u.asks.length, 1);
@@ -1193,7 +1196,7 @@ test('a database card is refused on the card with the database note before the A
     const line = await refusedOnCard(w, outcomes, DB_NOTE, 'database');
     assert.equal(line.why, 'Starbase applies this job\'s migrations to Auto\'s own copy of the database when the job\'s turn to test comes.');
     assert.equal((await waiting(w)).length, 0, 'nothing waits for the person');
-    assert.equal((await w.record()).cards, 1, 'the refusal counts as a card');
+    assert.deepEqual([(await w.record()).cards, (await w.record()).refusals], [0, 1], 'the refusal counts as one, apart from the cards answered');
     const [perm] = (await w.lines()).filter((l) => l.action === 'permission');
     assert.deepEqual([perm.by, perm.decision], ['auto', 'deny']);
   } finally { await clear(w); await w.stop(); }
@@ -1489,17 +1492,17 @@ test('an Approver that answers stop on a card: the safer answer is sent and the 
   } finally { await clear(w); await w.stop(); }
 });
 
-test('the 41st card in one reply stops Auto with the loop rule and its sentence', { timeout: 30_000 }, async () => {
+test('the 151st card in one reply stops Auto with the loop rule and its sentence', { timeout: 30_000 }, async () => {
   const outcomes = [];
-  const auto = { ...autoRecord(null, { on: true, now: OLD }), cards: 39 };
+  const auto = { ...autoRecord(null, { on: true, now: OLD }), cards: 149 };
   const w = await world({ auto, query: cardQuery([FETCH, { ...FETCH, input: { ...FETCH.input, url: 'https://example.org/z' } }], outcomes), ask: () => allow() });
   try {
     await raise(w);
     await w.until(async () => (await w.record()).stopped, 'Auto to stop');
     const rec = await w.record();
     assert.equal(rec.stopped.rule, 'loop');
-    assert.equal(rec.stopped.reason, 'Auto has answered 40 cards in one reply, so it needs you.');
-    assert.equal(rec.cards, 40);
+    assert.equal(rec.stopped.reason, 'Auto has answered 150 cards in one reply, so it needs you.');
+    assert.equal(rec.cards, 150);
     assert.equal(w.asks.length, 1);
     assert.equal(outcomes.length, 1);
     assert.equal((await waiting(w)).length, 1);
@@ -1756,7 +1759,7 @@ test('J2: when the decision is refused but the card still waits, Auto stops on i
       decide: { gate: async () => {}, permission: async () => { if (!stillWaits) waits = false; throw new Error('refused'); } },
       askApprover: async () => ({ ok: true, costUsd: 0.1, answer: { decision: 'allow', why: 'Fine.', risk: 'low' } }),
       pendingCard: () => (waits ? { ...card } : null), cardCtx: async () => ({ worktrees: [unitDir], featureDir: unitDir, cwd: unitDir }),
-      state: { audit: async () => {}, auditFor: async () => [] }, notify: (n) => notes.push(n),
+      state: { audit: async () => {}, auditFor: async () => [] }, notify: (n) => notes.push(n), wait: async () => {}, // its tries, a minute apart, at once
     });
     return { auto, card, told, notes, rec: () => rec };
   };
@@ -2456,7 +2459,7 @@ test('I3: a reply that was cut off and waits for Resume stops Auto at once', { t
   assert.equal(u.lines.filter((l) => l.what === 'stop').length, 1);
 });
 
-test('I3 (E2): Starbase crashed in the middle of an Auto job\'s reply; at start-up Auto stops, tells the person once, and the job is in Needs you', { timeout: 30_000 }, async () => {
+test('I3 (E2): Starbase crashed in the middle of a reply the person had just paused; at start-up Auto stops, tells the person once, and the job is in Needs you', { timeout: 30_000 }, async () => {
   const w = await world({
     auto: { ...autoRecord(null, { on: true, now: OLD }), lastBrief: 1, step: { stage: 'plan', count: 1 } },
     jobStatus: status(1, { stage: 'implement', stage_state: 'working', waiting_for: null, waiting_since: null, questions: [] }),
@@ -2465,7 +2468,9 @@ test('I3 (E2): Starbase crashed in the middle of an Auto job\'s reply; at start-
     const sessionId = crypto.randomUUID();
     await auditLine(w, { at: AT(0), action: 'service-start', pid: 1, featureDir: undefined, slug: undefined });
     await auditLine(w, { at: AT(1), action: 'send', sessionId, runId: 'r-auto', kind: 'approve', gateBrief: 1, by: 'auto', text: 'I approve.' });
-    // No run-ended and no service-stop: the process died. Start-up reads that (the replay), then the pass runs.
+    // No run-ended and no service-stop: the process died. He had pressed Pause (his stop-now line), so Auto does not resume it.
+    await auditLine(w, { at: AT(2), action: 'stop-now', sessionId, runId: 'r-auto' });
+    // Start-up reads that (the replay), then the pass runs.
     await w.hooks.replay();
     await w.pass();
     const rec = await w.record();
@@ -2969,7 +2974,8 @@ function replying(onReply) {
 }
 const crashedWorld = async (over = {}) => {
   const w = await world({
-    auto: { ...autoRecord(null, { on: true, now: OLD }), lastBrief: 1, step: { stage: 'plan', count: 1 } },
+    // resumed: Auto has resumed this cut-off once and it did not take, so it stops (hands-off Auto, section 2).
+    auto: { ...autoRecord(null, { on: true, now: OLD }), lastBrief: 1, step: { stage: 'plan', count: 1 }, resumed: 'r-auto' },
     jobStatus: status(1, { stage: 'implement', stage_state: 'working', waiting_for: null, waiting_since: null, questions: [] }),
     ...over,
   });
@@ -4404,24 +4410,24 @@ test('N2: a level he sets with the gate card\'s level chip stands over a later s
 
 // ---------- Auto queue Task 5: a call Auto may not make is refused on the card, and the job carries on ----------
 
-test('refused cards count toward the 40 in one reply: the 41st is still a stop', { timeout: 30_000 }, async () => {
+test('refused cards are counted apart from the cards answered, to 300 in one reply: the 301st is a stop', { timeout: 30_000 }, async () => {
   const outcomes = [];
-  const auto = { ...autoRecord(null, { on: true, now: OLD }), cards: 39 };
+  const auto = { ...autoRecord(null, { on: true, now: OLD }), cards: 150, refusals: 299 };
   const w = await world({ auto, jobStatus: MID_REPLY, query: cardQuery([{ tool: 'Bash', input: { command: 'npm run db:migrate' } }, { tool: 'Bash', input: { command: 'psql -d orbit -c "select 1"' } }], outcomes), ask: () => allow() });
   try {
     await raise(w);
     await w.until(async () => (await w.record()).stopped, 'Auto to stop');
     const rec = await w.record();
-    assert.deepEqual({ rule: rec.stopped.rule, reason: rec.stopped.reason, card: rec.stopped.card }, { rule: 'loop', reason: 'Auto has answered 40 cards in one reply, so it needs you.', card: true });
-    assert.equal(rec.cards, 40, 'the refusal was the 40th');
+    assert.deepEqual({ rule: rec.stopped.rule, reason: rec.stopped.reason, card: rec.stopped.card }, { rule: 'loop', reason: 'Auto has refused 300 cards in one reply, so it needs you.', card: true });
+    assert.deepEqual([rec.cards, rec.refusals], [150, 300], 'the first refusal was the 300th');
     assert.equal(outcomes.length, 1);
     assert.deepEqual([outcomes[0].result.behavior, outcomes[0].result.message], ['deny', DB_NOTE]);
     assert.equal((await w.autoLines('refuse')).length, 1);
     assert.equal(w.asks.length, 0);
-    assert.equal((await waiting(w)).length, 1, 'the 41st waits for the person');
+    assert.equal((await waiting(w)).length, 1, 'the next waits for the person');
     const all = await w.told(1);
     assert.equal(all.length, 1);
-    assert.match(all[0].body, /^Auto stopped: Auto has answered 40 cards in one reply/);
+    assert.match(all[0].body, /^Auto stopped: Auto has refused 300 cards in one reply/);
   } finally { await clear(w); await w.stop(); }
 });
 
@@ -4460,7 +4466,7 @@ function refuseUnit({ card, cardCtx = async () => ({ worktrees: [unitDir], featu
     update: async (dir, fn) => { const n = fn({ ...rec }); if (n) rec = n; return { ...rec }; },
     decide: { gate: async () => {}, permission: async (id, body, opts) => { sent.push({ id, ...body, by: opts?.by }); await permission(); waits = false; } },
     askApprover: async (task) => { asks.push(task); return { ok: true, costUsd: 0.1, answer: { decision: 'allow', why: 'Fine.', risk: 'low' } }; },
-    pendingCard: () => (waits ? { ...card } : null), cardCtx,
+    pendingCard: () => (waits ? { ...card } : null), cardCtx, wait: async () => {},
     state: { audit: async (l) => { await audit(l); lines.push(l); }, auditFor: async () => [] },
     notify: (n) => notes.push(n),
   });
@@ -4473,7 +4479,7 @@ test('a refusal is a deny with the note: one refuse line, the card counted, fail
   await u.run();
   assert.deepEqual(u.sent.map((s) => [s.id, s.decision, s.note, s.by]), [['r1', 'deny', DB_NOTE, 'auto']]);
   assert.deepEqual(u.lines.map((l) => ({ action: l.action, what: l.what, rule: l.rule, asked: l.asked, chose: l.chose, why: l.why })), [{ action: 'auto', what: 'refuse', rule: 'database', asked: 'Run psql', chose: 'Refused: Run psql', why: 'Starbase applies this job\'s migrations to Auto\'s own copy of the database when the job\'s turn to test comes.' }]);
-  assert.equal(u.record().cards, 1);
+  assert.deepEqual([u.record().cards, u.record().refusals], [0, 1]);
   assert.deepEqual([u.record().failures, u.record().problem, u.record().stopped], [1, 'It ended with an error', null], 'failures untouched');
   assert.deepEqual([u.notes, u.told, u.asks], [[], [], []]);
 });
@@ -4489,10 +4495,10 @@ test('a refusal whose audit line cannot be written is still a deny, and nothing 
 test('a refused decision that fails leaves the card to the person as an answer does: no refuse line, no count, a stop that tells him', async () => {
   const u = refuseUnit({ card: PSQL_CARD, permission: async () => { throw new Error('That card was already answered or has gone.'); } });
   await u.run();
-  assert.deepEqual(u.sent.map((s) => s.decision), ['deny'], 'only a deny was ever tried');
+  assert.deepEqual(u.sent.map((s) => s.decision), Array(11).fill('deny'), 'tried for ten minutes; only a deny was ever tried');
   // The card still waits: Auto stops on it (Task 13, fix round 1), and the stop tells him once.
   assert.deepEqual(u.lines.map((l) => l.what), ['stop']);
-  assert.equal(u.record().cards ?? 0, 0);
+  assert.deepEqual([u.record().cards ?? 0, u.record().refusals ?? 0], [0, 0]);
   assert.deepEqual({ reason: u.record().stopped?.reason, cardId: u.record().stopped?.cardId }, { reason: 'Starbase could not send Auto\'s answer to a card, so the card is yours.', cardId: 'r1' });
   assert.deepEqual(u.notes.map((n) => n.title), ['Needs you: T']);
   assert.deepEqual(u.told, []);
@@ -6752,4 +6758,162 @@ test('the Mac is kept awake while an Auto job works, and no longer', { timeout: 
     assert.ok(none.length > 0);
     assert.ok(none.every((on) => on === false), 'stopped: not working');
   } finally { await s.stop(); }
+});
+
+// ---------- Hands-off Auto, section 2: Auto recovers by itself, in the real runner (the rules: auto-recover.test.js) ----------
+
+const BLOCKED = (over = {}) => status(1, { stage: 'implement', stage_state: 'blocked', waiting_for: null, waiting_since: null, questions: [], next_proposed: 'npm ci was refused', ...over });
+const CARRY_TEXT = 'Carry on. This is Starbase, not the person: it approves nothing and answers nothing. The job reported that it is blocked: "npm ci was refused". Try again, or go on without what was refused and say what you left out in your next brief. If it can\'t be done without the person, report blocked again with the question.';
+
+test('recover: a blocked Foreman with no question is told to carry on, as Starbase, and the second time Auto stops; a new commit between them does not stop it', { timeout: 60_000 }, async () => {
+  // decisions.md is written again after every reply: never something new.
+  const w = await world({ jobStatus: BLOCKED({ branch: 'feature/visit-audit', artifacts: [{ name: 'implementation-plan', path: 'implementation-plan.md', version: 1 }, { name: 'decisions', path: 'decisions.md', version: 1 }] }) });
+  try {
+    const wt = path.join(w.root, 'orbit-visit-audit');
+    w.git('worktree', 'add', '-q', '-b', 'feature/visit-audit', wt);
+    await fs.writeFile(path.join(w.dir, 'implementation-plan.md'), 'v1\n');
+    await w.pass();
+    await w.idle();
+    const [send] = await w.sends();
+    assert.deepEqual([send.kind, send.by, send.gateBrief ?? null, send.text], ['auto-carry-on', 'auto', null, CARRY_TEXT]);
+    assert.equal(w.texts[0], CARRY_TEXT, 'its first words are the ones the skills know it by; no conductor command in front');
+    const [line] = await w.autoLines('carry-on');
+    assert.deepEqual([line.why, line.stage], ['The job reported that it is blocked: "npm ci was refused".', 'implement']);
+    const { carry } = await w.record();
+    assert.deepEqual([carry.total, carry.stage, carry.here], [1, 'implement', 1]);
+    assert.match(carry.mark, /^[0-9a-f]{40}\|implementation-plan@\d+(\.\d+)?\|implement$/);
+    assert.ok(carry.mark.startsWith(w.git('rev-parse', 'feature/visit-audit').toString().trim()));
+    const job = await w.runner.read.job({ slug: w.slug }).catch(() => w.runner.read.job(w.slug));
+    const notes = (job.thread?.items ?? job.thread ?? []).filter((x) => x.kind === 'note').map((x) => x.text);
+    assert.ok(notes.includes('Starbase told the Foreman to carry on. The job reported that it is blocked: "npm ci was refused".'), JSON.stringify(notes));
+    // A commit on its branch, then its plan written again: each is something new, so it is told once more. Then nothing new: the stop.
+    execFileSync('git', ['-C', wt, '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'step 1'], { stdio: 'pipe' });
+    await w.until(async () => { await w.pass(); return (await w.sends()).length === 2; }, 'the second');
+    await w.idle();
+    await fs.utimes(path.join(w.dir, 'implementation-plan.md'), new Date('2026-11-24T10:00:00Z'), new Date('2026-11-24T10:00:00Z'));
+    await w.until(async () => { await w.pass(); return (await w.sends()).length === 3; }, 'the third');
+    await w.idle();
+    await w.until(async () => { await w.pass(); return (await w.record()).stopped; }, 'the stop');
+    assert.equal((await w.sends()).length, 3);
+    assert.equal((await w.record()).stopped.reason, 'the Foreman says it can\'t do the ticket as written. It was blocked on: "npm ci was refused".');
+    await w.told(1);
+    assert.deepEqual(w.notes.map((n) => n.title), ['Needs you: Visit audit columns'], 'told of the stop, and of nothing before it');
+    assert.equal(w.asks.length, 0);
+  } finally { await w.stop(); }
+});
+
+test('recover: a blocked Foreman with a question is answered by the Approver', { timeout: 30_000 }, async () => {
+  const w = await world({ jobStatus: status(1, { stage: 'implement', stage_state: 'blocked', waiting_for: 'answers' }) });
+  try {
+    await w.pass();
+    const [send] = await w.sends();
+    assert.deepEqual([w.asks.length, send.kind, send.by, send.gateBrief], [1, 'approve', 'auto', 1]);
+    assert.equal((await w.autoLines('carry-on')).length, 0);
+  } finally { await w.stop(); }
+});
+
+test('recover: nothing is sent to a job he paused, whose reply Starbase\'s own stop paused, or while his message waits; and Auto\'s last check holds', { timeout: 60_000 }, async () => {
+  const paused = await world({ jobStatus: BLOCKED() });
+  try {
+    await auditLine(paused, { at: AT(1), action: 'send', sessionId: 's', runId: 'r1', kind: 'approve', by: 'auto', text: 'Go.' });
+    await auditLine(paused, { at: AT(2), action: 'stop-now', runId: 'r1' });
+    await auditLine(paused, { at: AT(2), action: 'run-ended', runId: 'r1', status: 'stopped' });
+    await paused.pass();
+    assert.equal((await paused.record()).stopped?.rule, 'blocked', 'as before');
+    assert.deepEqual((await paused.sends()).map((l) => l.runId), ['r1']);
+  } finally { await paused.stop(); }
+  // A clean stop paused the reply: the same run-ended line, and it carries on by itself first.
+  const clean = await world({ jobStatus: BLOCKED() });
+  try {
+    const sessionId = JSON.parse(await fs.readFile(path.join(clean.dirs.state, 'sessions.json'), 'utf8'))[clean.dir].sessionId;
+    await auditLine(clean, { at: AT(0), action: 'service-start', pid: 1, featureDir: undefined, slug: undefined });
+    await auditLine(clean, { at: AT(1), action: 'send', sessionId, runId: 'r1', kind: 'approve', by: 'auto', text: 'Go.' });
+    await auditLine(clean, { at: AT(2), action: 'service-stop', pid: 1, featureDir: undefined, slug: undefined, paused: [{ runId: 'r1', slug: clean.slug, featureDir: clean.dir, sessionId, model: OPUS, cwd: clean.dirs.repo }] });
+    await auditLine(clean, { at: AT(3), action: 'stop-now', runId: 'r1' });
+    await auditLine(clean, { at: AT(3), action: 'run-ended', runId: 'r1', status: 'stopped' });
+    await clean.hooks.replay();
+    await clean.pass();
+    assert.equal((await clean.record()).stopped, null);
+    assert.equal((await clean.sends()).length, 1, 'no Carry on before it');
+    await clean.hooks.carryOn();
+    await clean.idle();
+    assert.equal((await clean.sends()).at(-1).kind, 'resume-after-restart');
+  } finally { await clean.stop(); }
+  // He switches Auto off at the moment of sending: nothing goes, nothing is counted or told.
+  const off = await world({ jobStatus: BLOCKED() });
+  try {
+    off.hooks.atAutoDoor = async () => { off.hooks.atAutoDoor = null; await off.runner.handle({ type: 'auto', slug: off.slug, on: false }, { from: 'local' }); };
+    await off.pass();
+    assert.deepEqual([(await off.sends()).length, (await off.record()).carry ?? null, off.notes.length], [0, null, 0]);
+  } finally { await off.stop(); }
+});
+
+test('recover: a reply a crash cut off is resumed by Auto, once for that cut-off, and again for a new one; he is told nothing', { timeout: 60_000 }, async () => {
+  const w = await world({
+    auto: { ...autoRecord(null, { on: true, now: OLD }), lastBrief: 1, step: { stage: 'plan', count: 1 } },
+    jobStatus: status(1, { stage: 'implement', stage_state: 'working', waiting_for: null, waiting_since: null, questions: [] }),
+  });
+  try {
+    const { sessionId } = JSON.parse(await fs.readFile(path.join(w.dirs.state, 'sessions.json'), 'utf8'))[w.dir];
+    await auditLine(w, { at: AT(0), action: 'service-start', pid: 1, featureDir: undefined, slug: undefined });
+    await auditLine(w, { at: AT(1), action: 'send', sessionId, runId: 'r-auto', kind: 'approve', gateBrief: 1, by: 'auto', text: 'I approve.' });
+    await w.hooks.replay();
+    await w.pass();
+    await w.idle();
+    const sends = await w.sends();
+    assert.deepEqual([sends.length, sends[1].kind, sends[1].by, sends[1].sessionId, sends[1].text], [2, 'resume-after-restart', 'auto', sessionId, 'Starbase restarted. Carry on from where you were.']);
+    const resumed = (await w.lines()).filter((l) => l.action === 'resumed');
+    assert.deepEqual(resumed.map((l) => [l.via, l.runId]), [['auto', sends[1].runId]]);
+    const rec = await w.record();
+    assert.deepEqual([rec.resumed, rec.stopped], ['r-auto', null]);
+    await w.pass();
+    assert.equal((await w.sends()).length, 2, 'once');
+    // Starbase dies again, in a later reply: a new cut-off.
+    // The old runner's own service-stop line is written first (its stop is not waited for): a later one would not be this reply's crash.
+    await w.restart();
+    await w.until(async () => (await w.lines()).some((l) => l.action === 'service-stop'), 'the old runner\'s stop');
+    await new Promise((r) => setTimeout(r, 50));
+    await auditLine(w, { at: new Date().toISOString(), action: 'send', sessionId, runId: 'r-later', kind: 'approve', by: 'auto', text: 'Go.' });
+    await w.hooks.replay();
+    await w.pass();
+    await w.idle();
+    assert.equal((await w.sends()).length, 4, JSON.stringify((await w.lines()).slice(-8).map((l) => [l.at, l.action, l.what, l.runId, l.reason])));
+    assert.deepEqual([(await w.record()).resumed, (await w.record()).stopped], ['r-later', null]);
+    assert.equal(w.notes.length, 0);
+    // The person's own Resume is what it was: there is nothing of his to resume here.
+    await assert.rejects(w.runner.handle({ type: 'resume', slug: w.slug }, { from: 'local' }), /isn’t paused/);
+  } finally { await w.stop(); }
+});
+
+test('recover: only a job whose Auto is working carries on at the limit\'s reset while the switch is off', { timeout: 30_000 }, async () => {
+  const w = await world({ jobStatus: WORKING });
+  try {
+    const job = { featureDir: w.dir, slug: w.slug };
+    assert.equal(await w.hooks.limits.carriesOn(job), true);
+    await w.runner.handle({ type: 'auto', slug: w.slug, on: false }, { from: 'local' });
+    assert.equal(await w.hooks.limits.carriesOn(job), false);
+    assert.equal(await w.hooks.limits.carriesOn({ featureDir: '/nowhere', slug: 'x' }), false);
+  } finally { await w.stop(); }
+  const s = await world({ auto: { ...autoRecord(null, { on: true, now: OLD }), stopped: { reason: 'x', rule: 'blocked', at: OLD } } });
+  try { assert.equal(await s.hooks.limits.carriesOn({ featureDir: s.dir, slug: s.slug }), false); } finally { await s.stop(); }
+});
+
+test('recover: a message of his that waits goes before Auto\'s Resume of a cut-off reply, whichever asks first', { timeout: 60_000 }, async () => {
+  for (const flushFirst of [true, false]) {
+    const w = await world({ auto: { ...autoRecord(null, { on: true, now: OLD }), lastBrief: 1 }, jobStatus: WORKING });
+    try {
+      const { sessionId } = JSON.parse(await fs.readFile(path.join(w.dirs.state, 'sessions.json'), 'utf8'))[w.dir];
+      await auditLine(w, { at: AT(0), action: 'service-start', pid: 1, featureDir: undefined, slug: undefined });
+      await auditLine(w, { at: AT(1), action: 'send', sessionId, runId: 'r-auto', kind: 'approve', by: 'auto', text: 'Go.' });
+      await fs.writeFile(path.join(w.dirs.state, 'waiting.json'), JSON.stringify({ [w.dir]: { slug: w.slug, text: 'Stop, do not do that.', at: new Date().toISOString() } }));
+      await w.restart();
+      await w.hooks.replay();
+      if (!flushFirst) { await w.pass(); assert.equal((await w.sends()).length, 1, 'Auto waits for his message'); }
+      await w.hooks.flushWaiting();
+      await w.idle();
+      await w.pass();
+      assert.deepEqual((await w.sends()).slice(1).map((l) => [l.by ?? 'you', l.text]), [['you', 'Stop, do not do that.']]);
+      assert.equal((await w.record()).stopped, null);
+    } finally { await w.stop(); }
+  }
 });

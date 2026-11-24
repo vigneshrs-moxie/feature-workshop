@@ -10,6 +10,7 @@
 
 import { createHash } from 'node:crypto';
 import { describeOptions, levelChangeLine } from './options.js';
+import { CARRY_ON_KIND, carryOnWhy } from './auto.js';
 import { PRODUCT } from './brand.js';
 
 export const PAGE = 60;
@@ -104,6 +105,8 @@ export function buildThread({ briefs = [], audit = [], autoResume = true, servic
     }
     const note = (text) => thread.push({ id: id('note'), kind: 'note', at: e.at, text });
     if (e.action === 'send' && e.kind === 'resume') note(`Claude’s usage limit reset, so ${PRODUCT} told the Foreman to carry on.`);
+    // Carry on (hands-off Auto): Starbase's own message, never shown as yours.
+    else if (e.action === 'send' && e.kind === CARRY_ON_KIND) note(`${PRODUCT} told the Foreman to carry on. ${carryOnWhy(e.text)}`.trim());
     // status.json checks (lib/driver.js): an invalid write, and the fix sent by resuming the session.
     else if (e.action === 'send' && e.kind === 'status-fix') note(`${PRODUCT} asked the Foreman to rewrite status.json.`);
     else if (e.action === 'status_invalid') note(`The Foreman’s status.json didn’t match the format${Array.isArray(e.errors) && e.errors.length ? `: ${String(e.errors[0]).replace(/[.\s]+$/, '')}` : ''}.`);
