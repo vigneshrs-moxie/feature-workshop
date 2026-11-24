@@ -52,7 +52,7 @@ async function autoPass(command, { hard, ans, stage, ctx = CTX, seen = null }) {
     state: { audit: async (line) => { log.audits.push(line); }, auditFor: async () => log.audits }, notify: () => {},
   });
   await auto.onPermission({ id: 'c', featureDir: F, slug: 'job-x', runId: 'r', cwd: W }, { leftWaiting: () => {} });
-  if (seen) { seen.audits = log.audits; seen.cards = rec.cards; } // the lines of What Auto decided, and the cards counted in this reply
+  if (seen) { seen.audits = log.audits; seen.cards = rec.refusals ?? 0; } // the lines of What Auto decided, and the refused cards counted in this reply
   const dec = log.decisions[0];
   if (log.asks > 0) return { end: 'asked' };
   if (dec?.decision === 'deny' && dec.by === 'auto') return { end: `refused (${log.audits.find((l) => l.what === 'refuse')?.rule})`, note: dec.note };

@@ -28,11 +28,13 @@ const jobOf = (run) => ({ featureDir: run.featureDir, slug: run.slug, title: run
 export class LimitWatch extends EventEmitter {
   /**
    * driver: Driver. state: State. canResume(job): false when the job shouldn't be carried on from
-   * here any more (for example it's been picked up in a terminal). Timers and clock are injectable.
+   * here any more (for example it's been picked up in a terminal). carriesOn(job): true for a job that is carried on when the
+   * limit resets even while "carry on by themselves" is off for the rest (a job whose Auto is working); a reply held for a job
+   * (hold) is not: that waits for the click. Timers and clock are injectable.
    */
-  constructor({ driver, state, canResume = async () => true, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout, setTick = setInterval, clearTick = clearInterval }) {
+  constructor({ driver, state, canResume = async () => true, carriesOn = null, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout, setTick = setInterval, clearTick = clearInterval }) {
     super();
-    Object.assign(this, { driver, state, canResume, now, setTimer, clearTimer, setTick, clearTick });
+    Object.assign(this, { driver, state, canResume, carriesOn, now, setTimer, clearTimer, setTick, clearTick });
     this.limit = null; // { kind, since, resetsAt (ms), resetKnown, jobs: [job] }
     this.queue = []; // jobs being carried on right now, saved so a restart doesn't lose them
     this.warning = null; // { kind, percent, resetsAt }
@@ -47,7 +49,7 @@ export class LimitWatch extends EventEmitter {
     if (s.usageLimit?.jobs) this.limit = s.usageLimit;
     this.queue = Array.isArray(s.usageResumeQueue) ? s.usageResumeQueue : [];
     this.#watch();
-    if (!this.limit && this.queue.length) this.#drain('auto').catch(() => {});
+    if (!this.#holds() && this.queue.length) this.#drain('auto').catch(() => {});
   }
 
   /** Sends wait while a limit is in force: until it resets, or for good while you carry on by hand. */
@@ -55,6 +57,8 @@ export class LimitWatch extends EventEmitter {
     if (!this.limit) return false;
     return this.autoResume || this.now() < this.#dueAt();
   }
+  /** Is nothing carried on now? isLimited, and, with the switch off, the wait after a job of carriesOn's hit it again (againAt). */
+  #holds() { return this.isLimited() || Boolean(this.limit) && this.now() < (this.limit.againAt ?? 0); }
   pausedJob(featureDir) { return this.limit?.jobs.find((j) => j.featureDir === featureDir) ?? null; }
 
   view() {
@@ -84,6 +88,9 @@ export class LimitWatch extends EventEmitter {
     const first = !this.limit;
     if (first) this.limit = { kind: info?.rateLimitType ?? null, since: at, resetsAt, resetKnown, jobs: [] };
     else if (resetKnown && (!this.limit.resetKnown || reported > this.limit.resetsAt)) Object.assign(this.limit, { resetsAt, resetKnown, kind: info?.rateLimitType ?? this.limit.kind });
+    // With the switch off the limit stays after its reset, for the click: a job carried on since (carriesOn) that hits it again
+    // with no reset time waits as long as a new limit would.
+    else if (this.carriesOn && !this.autoResume && this.now() >= this.#dueAt()) this.limit.againAt = at + RETRY_MS;
     this.warning = null;
     if (run) this.#add(run);
     // Jobs still waiting to be carried on from the last limit wait for this one too.
@@ -123,6 +130,24 @@ export class LimitWatch extends EventEmitter {
     this.emit('change');
     return this.#drain(how);
   }
+
+  // The limit has reset and the switch is off: only the jobs carriesOn names leave it, the rest wait for the click.
+  async #resumeThose() {
+    const limit = this.limit;
+    if (!limit || this.autoResume || this.resuming || this.#holds()) return;
+    const those = [];
+    for (const j of [...limit.jobs]) if (!j.send && await this.#carriedOn(j)) those.push(j);
+    if (this.limit !== limit || this.autoResume || this.#holds()) return;
+    const going = those.filter((j) => limit.jobs.includes(j));
+    if (!going.length) return;
+    limit.jobs = limit.jobs.filter((j) => !going.includes(j));
+    this.queue.push(...going);
+    await this.#save();
+    await this.state.audit({ action: 'usage-limit-resumed', how: 'auto', jobs: going.map((j) => j.slug), featureDirs: going.map((j) => j.featureDir) });
+    this.emit('change');
+    await this.#drain('auto');
+  }
+  async #carriedOn(job) { try { return (await this.carriesOn?.(job)) === true; } catch { return false; } }
 
   async setAutoResume(on) {
     this.autoResume = Boolean(on);
@@ -181,17 +206,23 @@ export class LimitWatch extends EventEmitter {
     this.resuming = (async () => {
       const resumed = [];
       let first = true;
-      while (this.queue.length && !this.limit) {
+      while (this.queue.length && !this.#holds()) {
         if (!first) await new Promise((r) => this.setTimer(r, STAGGER_MS));
         first = false;
-        if (this.limit) break; // an earlier one hit the limit again: the rest wait with it (onLimit took them)
+        if (this.#holds()) break; // an earlier one hit the limit again: the rest wait with it (onLimit took them)
         const job = this.queue[0];
+        // Only #resumeThose leaves the limit in place: asked again, as Auto may have stopped or gone off since. It waits with the rest.
+        if (this.limit && job && !(await this.#carriedOn(job))) {
+          if (this.queue[0] === job) { this.queue.shift(); this.#add(job); await this.#save(); this.emit('change'); }
+          continue;
+        }
+        if (!job) break;
         let outcome = null;
         if (!(await this.canResume(job))) outcome = 'It’s been picked up somewhere else since the pause.';
         for (let tries = 0; !outcome && tries < BUSY_TRIES; tries++) {
           // Gone from the queue while we waited: the limit hit again (it waits with the limit now),
           // or you sent a message yourself (forget), so a held reply must not go after yours.
-          if (!this.queue.includes(job)) { outcome = this.limit ? LIMITED_AGAIN : MANUAL_SEND; break; }
+          if (!this.queue.includes(job)) { outcome = this.#holds() ? LIMITED_AGAIN : MANUAL_SEND; break; }
           try {
             // A held reply (hold) goes in place of the carry-on message, as you composed it.
             const send = job.send ? { text: job.send.text, kind: job.send.kind, gateBrief: job.send.gateBrief } : { text: RESUME_TEXT, kind: 'resume' };
@@ -241,9 +272,10 @@ export class LimitWatch extends EventEmitter {
   #watch() {
     this.clearTick(this.tick);
     this.tick = null;
-    if (!this.limit || !this.autoResume) return;
+    if (!this.limit || !(this.autoResume || this.carriesOn)) return;
     this.tick = this.setTick(() => {
       if (this.limit && this.autoResume && this.now() >= this.#dueAt()) this.resume('auto').catch(() => {});
+      else if (!this.autoResume) this.#resumeThose().catch(() => {});
     }, CHECK_MS);
     this.tick?.unref?.();
   }

@@ -242,3 +242,94 @@ test('m11: a held reply is always the person\'s: Auto\'s replies are never held,
   assert.equal(driver.started.find((s) => s.slug === 'auto-job').by, undefined);
   assert.equal(driver.started.find((s) => s.slug === 'your-job').by, undefined);
 });
+
+// ---------- Hands-off Auto: a job whose Auto is working carries on at the reset although the switch is off ----------
+
+async function offWatch(auto = ['a']) {
+  const c = clock(Date.parse('2026-11-24T12:00:00Z'));
+  const driver = fakeDriver([run('a'), run('b')]);
+  const state = await tmpState();
+  const on = new Set(auto);
+  const make = () => new LimitWatch({ driver, state, carriesOn: async (j) => on.has(j.slug), ...c });
+  const limits = make();
+  await limits.load();
+  await limits.setAutoResume(false);
+  await limits.onLimit({ run: driver.runs[0], info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: c.t / 1000 + 3600 } });
+  const turn = async (times = 60) => { for (let i = 0; i < times; i++) { await new Promise((r) => setTimeout(r, 2)); await limits.resuming; } };
+  return { c, driver, state, on, limits, make, turn };
+}
+
+test('usage limit, the switch off: the Auto job carries on after the reset, the rest wait for the click', async () => {
+  const u = await offWatch();
+  assert.deepEqual(u.limits.view().jobs.map((j) => j.slug), ['a', 'b']);
+  u.c.fire(); await u.turn(10);
+  assert.equal(u.driver.started.length, 0, 'not before the reset');
+  assert.equal(u.limits.isLimited(), true);
+  u.c.t += 3600_000 + 91_000;
+  u.c.fire(); await u.turn();
+  assert.deepEqual(u.driver.started.map((s) => [s.slug, s.text, s.kind]), [['a', RESUME_TEXT, 'resume']]);
+  assert.deepEqual(u.limits.view().jobs.map((j) => j.slug), ['b'], 'b waits');
+  assert.equal(u.limits.queue.length, 0);
+  u.c.fire(); await u.turn(10);
+  assert.equal(u.driver.started.length, 1, 'once');
+  const lines = (await u.state.auditAll()).filter((l) => l.action === 'usage-limit-resumed');
+  assert.deepEqual(lines.map((l) => [l.how, l.jobs]), [['auto', ['a']]]);
+  // The click carries the rest on, as ever.
+  await u.limits.resume('you');
+  await settle(u.limits);
+  assert.deepEqual(u.driver.started.map((s) => s.slug), ['a', 'b']);
+});
+
+test('usage limit, the switch off: a job not in Auto, one Auto has stopped, and a held reply wait; with no carriesOn nothing watches', async () => {
+  const none = await offWatch([]);
+  none.c.t += 4000_000;
+  none.c.fire(); await none.turn(20);
+  assert.equal(none.driver.started.length, 0);
+  const held = await offWatch();
+  await held.limits.hold({ featureDir: '/f/a', slug: 'a', title: 'A', cwd: '/r', sessionId: 's-a', model: 'm' }, { text: 'Go.', kind: 'approve', gateBrief: 2 });
+  held.c.t += 4000_000;
+  held.c.fire(); await held.turn(20);
+  assert.equal(held.driver.started.length, 0, 'his held reply goes on his click');
+  const c = clock(0);
+  const plain = new LimitWatch({ driver: fakeDriver([run('a')]), state: await tmpState(), ...c });
+  await plain.load();
+  await plain.setAutoResume(false);
+  await plain.onLimit({ run: plain.driver.runs[0], info: null });
+  assert.equal(c.ticks.length, 0);
+});
+
+test('usage limit, the switch off: hitting it again with no reset time waits half an hour, not a minute', async () => {
+  const u = await offWatch();
+  u.c.t += 4000_000;
+  u.c.fire(); await u.turn();
+  assert.equal(u.driver.started.length, 1);
+  await u.limits.onLimit({ run: u.driver.runs[0], info: null });
+  assert.equal(u.limits.isLimited(), false, 'sends by hand are as they were: the reset has passed');
+  for (let i = 0; i < 29; i++) { u.c.t += 60_000; u.c.fire(); await u.turn(2); }
+  assert.equal(u.driver.started.length, 1);
+  u.c.t += 120_000; u.c.fire(); await u.turn();
+  assert.deepEqual(u.driver.started.map((s) => s.slug), ['a', 'a']);
+  // With a reset time: until then.
+  await u.limits.onLimit({ run: u.driver.runs[0], info: { status: 'rejected', resetsAt: u.c.t / 1000 + 7200 } });
+  u.c.t += 3600_000; u.c.fire(); await u.turn(10);
+  assert.equal(u.driver.started.length, 2);
+  u.c.t += 3700_000; u.c.fire(); await u.turn();
+  assert.equal(u.driver.started.length, 3);
+});
+
+test('usage limit, the switch off: Auto stopped in between waits with the rest; a restart in the middle loses nothing', async () => {
+  const u = await offWatch(['a', 'b']);
+  const start = u.driver.start.bind(u.driver);
+  u.driver.start = async (o) => { u.on.delete('b'); return start(o); }; // b's Auto stops while a is started
+  u.c.t += 4000_000;
+  u.c.fire(); await u.turn();
+  assert.deepEqual(u.driver.started.map((s) => s.slug), ['a']);
+  assert.deepEqual([u.limits.view().jobs.map((j) => j.slug), u.limits.queue.length], [['b'], 0]);
+  // Saved while b was on its way: the next start carries it on.
+  u.on.add('b');
+  await u.state.setSettings({ usageLimit: { ...u.limits.limit, jobs: [] }, usageResumeQueue: [{ ...u.limits.limit.jobs[0] }] });
+  const again = u.make();
+  await again.load();
+  for (let i = 0; i < 60; i++) { await new Promise((r) => setTimeout(r, 2)); await again.resuming; }
+  assert.deepEqual(u.driver.started.map((s) => s.slug), ['a', 'b']);
+});
