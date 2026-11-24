@@ -20,6 +20,8 @@
 //              AUTO_CARDS_PER_REPLY the next one stops it (rule loop). Absent until the first card; back to 0 when a gate is answered or you clear a stop.
 // Auto's pass (runner/auto.js) also keeps, while it runs: problem (why the last Approver answer failed),
 // spent (the Approver's cost not yet written to an audit line) and finished (when PR #1 was seen open).
+// retryAt (an ISO time, gates only): the Approver has failed twice running on a step, and is not asked again before it;
+//              a wait, not a stop. Null or absent otherwise; cleared wherever failures goes back to 0.
 // The Auto queue adds (a record from before has none of them; readers take a missing one as not known):
 //   began      'tag' | 'you': how the job first came into Auto. Written by the first on, kept by every
 //              later on and off. Missing: beganOf reads it from by.

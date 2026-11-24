@@ -19,16 +19,24 @@
 //   notify(n)           one notification { level, title, body, slug, key }
 //   stopping(slug, on)  Auto is about to write (on) or has finished writing (off) a stop and its notice: the job is not told "waiting" meanwhile
 //   now()               a Date, for tests
+//   wait(ms)            resolves after that long, for tests: a card's wait before the Approver's third ask
+//
+// The Approver recovers (hands-off Auto): a failed answer at a step or a card is asked again at once, on Opus with
+// APPROVER_RETRY_BUDGET_USD; a second failure running waits APPROVER_RETRY_WAIT_MS and asks once more, the same way; a third
+// stops Auto (APPROVER_FAILURE_LIMIT). A step's wait is retryAt on the job's record (a pass comes back to it); a card's is
+// inside attendCard, as its reply is held by it. A failure that is not the Approver's (a throw, a refused send) counts to the
+// same limit and waits for nothing.
 //
 // Everything Auto writes is an audit line { action: 'auto', what, stage, asked, chose, why, ... } and
 // nothing reaches the Foreman but through decide.gate with by: 'auto'.
 
 import { AUTO_CARDS_PER_REPLY, AUTO_MARK, OWN_SENDS, REFUSED_RULES, YOURS_NOW, finishBody, refuseNote, refuseReason, wroteWhileWaiting } from '../lib/auto.js';
-import { AUTO_STOP_REASONS, HIDDEN_PROGRAM_REASON, OUTSIDE_REASONS, autoVerdict, fixedStop, plainPushCard, pr1StepGate, refusedAsWritten, refusedOutright } from '../lib/auto-rules.js';
-import { APPROVER_BUDGET_USD, approverCut, approverModelFor, approverModelName, approverPaths, approverRoots, callPreview, checkAnswer } from '../lib/approver.js';
+import { APPROVER_FAILURE_LIMIT, AUTO_STOP_REASONS, HIDDEN_PROGRAM_REASON, OUTSIDE_REASONS, autoVerdict, fixedStop, plainPushCard, pr1StepGate, refusedAsWritten, refusedOutright } from '../lib/auto-rules.js';
+import { APPROVER_RETRY_BUDGET_USD, APPROVER_RETRY_WAIT_MS, approverBudget, approverCut, approverModelFor, approverModelName, approverPaths, approverRoots, callPreview, checkAnswer } from '../lib/approver.js';
 import { DECIDING_KINDS } from '../lib/gate.js';
 import { ownLevelStands } from '../lib/auto-level.js';
 import { PR1_ONLY_LINE, autoCost, prDecisions } from '../lib/auto-log.js';
+import { OPUS } from '../lib/options.js';
 import { STAGE_IDS } from '../lib/stages.js';
 
 /** Anything the Approver wrote, on one line: nothing it writes can start a line of its own, and no copy of the mark gets through. */
@@ -79,7 +87,7 @@ const CARD_THREW = 'Auto hit an error while answering a card, so the card is you
 const CARD_YOURS = 'You wrote to this job while a card waited, so the card is yours.';
 const CARD_NOT_SENT = 'Starbase could not send Auto\'s answer to a card, so the card is yours.';
 const CARD_LEFT = 'Auto left a card unanswered, so the card is yours.';
-/** "Not now" this many times running on one gate stops Auto, like the Approver failing twice. */
+/** "Not now" this many times running on one gate stops Auto, like the Approver failing three times. */
 const NOT_NOW_LIMIT = 3;
 /** A gate Auto can't act on (stale, or no brief number) stops Auto after this long. */
 const STUCK_MS = 10 * 60_000;
@@ -90,17 +98,21 @@ const isNotNow = (err) => {
 /** A stage after Test (review, the PRs): the job has left Test. An unknown stage is not. */
 const pastTest = (stage) => STAGE_IDS.indexOf(stage) > STAGE_IDS.indexOf('test');
 
-export function createAuto({ read, update, decide, askApprover, pendingCard = () => null, cardCtx = async () => null, raiseLevel = async () => {}, changed = () => {}, freed = () => {}, left = () => {}, state, notify = () => {}, stopping = () => {}, now = () => new Date() }) {
+export function createAuto({ read, update, decide, askApprover, pendingCard = () => null, cardCtx = async () => null, raiseLevel = async () => {}, changed = () => {}, freed = () => {}, left = () => {}, state, notify = () => {}, stopping = () => {}, now = () => new Date(), wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref?.(); }) }) {
   let running = null;
   let again = false;
   // An answer the Approver gave that could not be sent "not now" is kept for that job and brief and sent
   // on a later pass without asking (and paying) again; and how many "not now" in a row one gate has had.
   const held = new Map(); // dir -> { brief, task, answer }
   const refused = new Map(); // dir -> { brief, count }
+  // What the Approver's failed answers at a step leave for the next ask, across the wait (retryAt): what was wrong with the
+  // last one, and the first answer of a second look. Only for the same brief, while Auto has not been switched on again.
+  const unanswered = new Map(); // dir -> { brief, since, retry, firstAnswer, firstAt }
   const stuckSince = new Map(); // dir -> when a gate Auto can't act on was first seen (ms)
   // The cards Auto has taken up (id -> true) until each is gone, and the order a job's cards are handled in.
   const cards = new Map();
   const queues = new Map(); // dir -> the promise of the last card queued
+  const wakes = new Map(); // id -> ends the wait of a card that has gone (retryWait)
   // The test place (Auto queue, Task 10): Auto jobs share one database copy in Test, so one at a time. The job that holds it,
   // and the jobs whose go-ahead into Test waits for it this pass (none of them is waiting for the person: nobody is told).
   let testPlace = null; // { dir, slug } | null
@@ -130,7 +142,7 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
     for (const [job, gate] of waiting) {
       try { await attend(job, gate); } catch (err) {
         console.error(`auto (${job.slug}):`, err.message);
-        // A throw while handling a gate counts as a failure, like the Approver failing: two running stop Auto.
+        // A throw while handling a gate counts as a failure, like the Approver failing: three running stop Auto.
         try { await failedOnGate(job, err); } catch (again) { console.error(`auto (${job.slug}):`, again.message); }
       }
     }
@@ -256,8 +268,25 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
         || (cutOffStop && l.action === 'send' && !OWN_SENDS.has(l.kind))));
     if (!yours) return false;
     const at = now().toISOString();
-    await update(job.dir, (prev) => (prev?.stopped ? { ...prev, stopped: null, failures: 0, problem: null, step: null, cards: 0, since: at } : null));
+    await update(job.dir, (prev) => (prev?.stopped ? { ...prev, stopped: null, failures: 0, problem: null, retryAt: null, step: null, cards: 0, since: at } : null));
     return true;
+  }
+
+  /** The Approver failed twice running on a step and its five minutes are not over: nobody is asked, and the job is not stuck. */
+  const retryWaits = (rec) => Date.parse(rec?.retryAt ?? '') > now().getTime();
+  /**
+   * You decided the step yourself while Auto waited to ask again: the next step starts with nothing counted. Only a deciding
+   * gate reply of the person's, as for a stop (carryOnIfYouDecided), sent since the wait began.
+   */
+  async function clearRetryIfYouDecided(job) {
+    const { retryAt } = job.auto;
+    const from = Date.parse(retryAt ?? '') - APPROVER_RETRY_WAIT_MS;
+    if (!Number.isFinite(from)) return;
+    const lines = await state.auditFor(job.dir, Infinity);
+    if (!lines.some((l) => l.by !== 'auto' && l.action === 'send' && DECIDES.has(l.kind) && l.gateBrief && Date.parse(l.at) > from)) return;
+    const cleared = { failures: 0, problem: null, retryAt: null };
+    await update(job.dir, (prev) => (prev?.retryAt === retryAt ? { ...prev, ...cleared } : null));
+    job.auto = { ...job.auto, ...cleared };
   }
 
   /** Everything about one job that needs no Approver. Returns the gate to ask about, or null. waitingNow: this pass's waits for the test place. */
@@ -269,6 +298,7 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
     if (job.restarting) return null;
     if (job.prOpen) { await finish(job); return null; }
     if (job.auto.stopped) { await carryOnIfYouDecided(job); return null; }
+    if (job.auto.retryAt) await clearRetryIfYouDecided(job);
     if (job.running || job.locked || job.paused) return null;
     // A reply cut off by a Starbase crash or restart waits for Resume, which only the person presses: no ten minutes for that.
     if (job.cutOff) { await stop(job, { rule: 'blocked', reason: CUT_OFF }); return null; }
@@ -286,6 +316,7 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
     // own record (a gate card that is stale, has no brief number or was answered; or needsYou), or nothing moves it at all
     // (a reply that ended with the job still working). Nobody is told by the pass, so after a while Auto says so.
     if (!gate) {
+      if (retryWaits(job.auto)) return null; // the wait to ask again is not the ten minutes of a job nothing moves
       const first = stuckFirst ?? now().getTime();
       if (now().getTime() - first >= STUCK_MS) {
         const waits = Boolean(job.gate) || job.needsYou === true;
@@ -310,6 +341,9 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
         return null;
       }
     }
+    // The Approver failed twice running here: it is asked once more at retryAt, and nobody before it. After the fixed stops and
+    // "you wrote while waiting" (they stop at once), before the test place (a job that waits to ask does not take it).
+    if (retryWaits(job.auto)) return null;
     // The go-ahead into Test waits while another Auto job holds the test place: its turn comes on a later pass. Taken here, in
     // the first round, so two jobs in one pass can't both take it; after "you wrote while waiting", so a job he wrote to stops at
     // once and never takes the place. No stuck time is counted (the gate is there) and nobody is told.
@@ -449,6 +483,13 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
     const rec = job.auto?.spent;
     return approverModelFor(autoCost(lines) + (Number.isFinite(rec) && rec > 0 ? rec : 0));
   }
+  /**
+   * The model and the budget of an ask, by the failed answers running before it: after one, Opus with the larger budget,
+   * whatever the job has spent; else approverModel's, with the ordinary budget.
+   */
+  const askWith = async (job, failures) => (failures > 0 ? { model: OPUS, budgetUsd: APPROVER_RETRY_BUDGET_USD } : { model: await approverModel(job) });
+  /** What a finished ask cost. A run that timed out is charged the ceiling it was given, whatever partial cost it reported. */
+  const costOf = (task, res) => (res?.ok === false && TIMED_OUT.test(res.problem ?? '') ? approverBudget(task) : Number.isFinite(res?.costUsd) ? res.costUsd : 0);
   /** What the next ask is told after a failed one (lib/approver.js approverPrompt's retry): Starbase's own words, never an id. */
   const retryWords = (res, checked) => (res?.ok ? checked?.retry ?? checked?.problem : res?.retry ?? res?.problem) ?? null;
   /** The model that answered, for the Auto line: its name, or nothing. */
@@ -463,6 +504,14 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
     // What was wrong with the last failed answer, told to the next ask; and the model of the answer that is sent.
     let retry = null;
     let answeredBy = null;
+    // Left by a failed answer before the wait (or before a throw). A kept first answer only if nobody has written to the job
+    // since that ask: an answer to it would be dropped each time (youSpokeSince).
+    const left = unanswered.get(first.dir);
+    if (left?.brief === n && left.since === first.auto.since && !(left.firstAnswer && (await youSpokeSince(first, left.firstAt)))) {
+      ({ retry, firstAnswer, firstAt } = left);
+    } else {
+      unanswered.delete(first.dir); // all of it: what was wrong with a safer answer is nothing to tell a first ask
+    }
     for (let tries = 0; tries < 3; tries++) {
       // Everything is read again at each turn: the Approver can take minutes.
       const job = await look(first, n);
@@ -473,7 +522,7 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
       if (hit) return stop(job, hit, hit.rule === 'approver' && firstAnswer ? { why: firstWords(firstAnswer) } : {});
       const route = fixedStop({ kind: 'gate', stage: job.stage, nextStage: gate.nextStage, prOpen: job.prOpen });
       if (route) return stop(job, route);
-      if (notNow(job)) return;
+      if (notNow(job) || retryWaits(rec)) return; // retryAt: the second failure running, just now or before a restart
       // The person wrote to this job while this step waited: the step is theirs. Auto neither asks nor sends a kept answer
       // (whose cost, already in spent, goes on the stop line). A brief the Foreman raised after their message is Auto's.
       if (await youWroteWhileWaiting(job)) {
@@ -501,10 +550,9 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
         const roots = approverRoots({ featureDir: job.dir, worktrees: job.worktrees, specDirs: job.specDirs });
         // One ask, by the same rules for the first and the second: the answer, or 'dropped' or 'failed'.
         const ask = async (t) => {
-          const model = await approverModel(job);
-          const res = await askApprover({ ...t, model, ...(retry ? { retry } : {}) }, { roots, job });
-          // A run that timed out is charged the ceiling it was given, whatever partial cost it reported.
-          const cost = res?.ok === false && TIMED_OUT.test(res.problem ?? '') ? APPROVER_BUDGET_USD : Number.isFinite(res?.costUsd) ? res.costUsd : 0;
+          const asked = { ...t, ...(await askWith(job, rec.failures ?? 0)), ...(retry ? { retry } : {}) };
+          const res = await askApprover(asked, { roots, job });
+          const cost = costOf(asked, res);
           const checked = res?.ok ? checkAnswer(t, res.answer) : null;
           // Immediately before anything is written or sent: is the answer still for something that waits?
           // And may the go still be sent, by the facts read now: PR #1 can open while the Approver thinks (the next pass finishes the job).
@@ -514,13 +562,20 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
           // Foreman's reply to them ends, the next pass leaves the step to them unless that reply raised a new brief.
           if (await youSpokeSince(job, askedAt)) { await settleDropped(job, cost); return 'dropped'; }
           if (!checked?.ok) {
-            await update(job.dir, (prev) => (prev ? { ...prev, failures: (prev.failures ?? 0) + 1, problem: res?.ok ? checked.problem : res?.problem ?? 'It ended with an error.', spent: (prev.spent ?? 0) + cost } : null));
+            await update(job.dir, (prev) => {
+              if (!prev) return null;
+              const failures = (prev.failures ?? 0) + 1;
+              // The last try before the limit waits: retryAt, on the record, so it holds over a restart.
+              const later = failures === APPROVER_FAILURE_LIMIT - 1 ? { retryAt: new Date(now().getTime() + APPROVER_RETRY_WAIT_MS).toISOString() } : {};
+              return { ...prev, failures, problem: res?.ok ? checked.problem : res?.problem ?? 'It ended with an error.', spent: (prev.spent ?? 0) + cost, ...later };
+            });
             retry = retryWords(res, checked);
+            unanswered.set(job.dir, { brief: n, since: job.auto.since, retry, firstAnswer, firstAt });
             return 'failed';
           }
           await addSpent(job, cost);
           retry = null;
-          answeredBy = model;
+          answeredBy = asked.model;
           return checked.answer;
         };
         if (!firstAnswer) {
@@ -617,7 +672,7 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
         if (count >= NOT_NOW_LIMIT) {
           held.delete(job.dir); refused.delete(job.dir);
           const problem = oneLine(err?.message).replace(/\.$/, '') || 'the reply could not be sent';
-          await stop(job, fixedStop({ kind: 'job', failures: 2, problem }));
+          await stop(job, fixedStop({ kind: 'job', failures: APPROVER_FAILURE_LIMIT, problem }));
         }
         return 'not-now';
       }
@@ -625,13 +680,13 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
       await update(job.dir, (prev) => (prev ? { ...prev, failures: (prev.failures ?? 0) + 1, problem: oneLine(err?.message) || 'The reply was refused.' } : null));
       return 'failed';
     }
-    held.delete(job.dir); refused.delete(job.dir);
+    held.delete(job.dir); refused.delete(job.dir); unanswered.delete(job.dir);
     let spent = 0;
     await update(job.dir, (prev) => {
       if (!prev) return null;
       spent = prev.spent ?? 0;
       const count = prev.step?.stage === job.stage ? prev.step.count + 1 : 1;
-      return { ...prev, lastBrief: gate.briefNumber, failures: 0, problem: null, cards: 0, cardsBrief: gate.briefNumber, step: { stage: job.stage, count }, ...(risky ? { risky: riskyPlusOne(prev) } : {}) };
+      return { ...prev, lastBrief: gate.briefNumber, failures: 0, problem: null, retryAt: null, cards: 0, cardsBrief: gate.briefNumber, step: { stage: job.stage, count }, ...(risky ? { risky: riskyPlusOne(prev) } : {}) };
     });
     const labelOf = (q, id) => (q?.options ?? []).find((o) => String(o.id) === String(id))?.label ?? id;
     await audit(job, 'gate', {
@@ -720,11 +775,16 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
   }
 
   /** A card that has gone away (answered, the reply ended) is forgotten. */
-  function cardGone(id) { cards.delete(id); }
+  function cardGone(id) { cards.delete(id); wakes.get(id)?.(); }
   /** Whether Auto has left this card to the person: it took it up, is done with it, and did not answer it. */
   function leftCard(id) { return cards.get(id) === 'left'; }
   /** Whether Auto is handling this card now: taken up, and not done with. Any other card that waits is the person's. */
   function handlingCard(id) { return cards.get(id) === true; }
+
+  /** A card's wait before the third ask. It ends early when the card goes away, so the job's next card is not held up by it. */
+  async function retryWait(id) {
+    try { await Promise.race([wait(APPROVER_RETRY_WAIT_MS), new Promise((resolve) => { wakes.set(id, resolve); })]); } finally { wakes.delete(id); }
+  }
 
   /**
    * A stop on the card: its own notification tells the person. When none was written (Auto went off or stopped meanwhile),
@@ -816,30 +876,37 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
     // null once the card is done with here.
     const FAILED = Symbol('failed');
     let retry = null; // what was wrong with the last failed answer, told to the next ask
-    const askOne = async (t) => {
-      const model = await approverModel(job);
-      const res = await askApprover({ ...t, model, ...(retry ? { retry } : {}) }, { roots, job });
-      const cost = res?.ok === false && TIMED_OUT.test(res.problem ?? '') ? APPROVER_BUDGET_USD : Number.isFinite(res?.costUsd) ? res.costUsd : 0;
-      const checked = res?.ok ? checkAnswer(t, res.answer) : null;
-      // The Approver can take minutes: is the card still waiting, and is Auto still on and not stopped?
+    let failures = job.auto.failures ?? 0; // the failed answers running, kept as askOne counts them
+    // Done with here: the card has gone, Auto is off, stopped or restarting, or the person wrote to the job since Auto took the
+    // card up. Looked at after an ask (which can take minutes; `cost` is what it cost) and after the wait to ask again.
+    const doneWith = async (cost) => {
       const [fresh] = await read(job.dir);
       if (!waits() || !fresh || fresh.auto?.on !== true || fresh.auto.stopped || fresh.restarting) {
         await settleDropped(job, cost);
         // Auto went off, stopped or is restarting meanwhile: no stop is written for it (whenLeft: stopped, it is told; else silent).
         if (waits()) leave();
-        return null;
+        return true;
       }
       // The person wrote to the job since Auto took the card up (while it waited, or while the Approver thought): the
       // Approver never saw that. The card is theirs: a stop on it, and he is told.
       if (await youSpokeSince(job, takenAt, { steer: true })) {
         await settleDropped(job, cost);
         await stopOnCard(job, { rule: 'blocked', reason: CARD_YOURS }, leave, { cardId: card.id });
-        return null;
+        return true;
       }
+      return false;
+    };
+    const askOne = async (t) => {
+      const sent = { ...t, ...(await askWith(job, failures)), ...(retry ? { retry } : {}) };
+      const res = await askApprover(sent, { roots, job });
+      const cost = costOf(sent, res);
+      const checked = res?.ok ? checkAnswer(t, res.answer) : null;
+      if (await doneWith(cost)) return null;
       if (!checked?.ok) {
         let count = 0;
         const problem = res?.ok ? checked.problem : res?.problem ?? 'It ended with an error.';
         await update(job.dir, (prev) => { if (!prev) return null; count = (prev.failures ?? 0) + 1; return { ...prev, failures: count, problem, spent: (prev.spent ?? 0) + cost }; });
+        failures = count;
         // The same sentence as for a gate (stopFor): the problem without its closing full stop. On a second look the dead end
         // shows what the Approver first said, as for a gate.
         const hitAgain = fixedStop({ kind: 'job', failures: count, problem: String(problem).replace(/\.$/, '') });
@@ -850,16 +917,21 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
       }
       await addSpent(job, cost);
       retry = null;
-      t.model = model; // the model that answered, for the Auto line (answerCard)
+      t.model = sent.model; // the model that answered, for the Auto line (answerCard)
       return checked.answer;
     };
-    // A card has no later pass (the reply counts as running while it waits): one failure is asked again at once, with the same
-    // task (a second look keeps the first answer). A second failure is the approver dead end, written by askOne.
+    // A card has no later pass (the reply counts as running while it waits): a failure is asked again here, with the same task
+    // (a second look keeps the first answer). At once after the first; after the wait, with everything looked at again, when
+    // only one try is left before the limit. The failure at the limit is the approver dead end, written by askOne.
     const ask = async (t) => {
-      const first = await askOne(t);
-      if (first !== FAILED) return first;
-      const again = await askOne(t);
-      return again === FAILED ? null : again; // still no dead end (the record could not count it): onPermission stops on the card
+      for (let tries = 0; tries < APPROVER_FAILURE_LIMIT; tries++) {
+        const got = await askOne(t);
+        if (got !== FAILED) return got;
+        if (failures < APPROVER_FAILURE_LIMIT - 1) continue;
+        if (waits()) await retryWait(card.id); // gone while the failure was written: its end would not be heard
+        if (await doneWith(0)) return null;
+      }
+      return null; // still no dead end (the record could not count it): onPermission stops on the card
     };
     let asked = task;
     let answer = await ask(asked);
@@ -1016,7 +1088,7 @@ export function createAuto({ read, update, decide, askApprover, pendingCard = ()
     await update(job.dir, (prev) => {
       if (!prev) return null;
       spent = prev.spent ?? 0;
-      return { ...prev, failures: 0, problem: null, cards: ((prev.cardsBrief ?? 0) === lastAnswered ? prev.cards ?? 0 : 0) + 1, cardsBrief: lastAnswered, ...(risky ? { risky: riskyPlusOne(prev) } : {}) };
+      return { ...prev, failures: 0, problem: null, retryAt: null, cards: ((prev.cardsBrief ?? 0) === lastAnswered ? prev.cards ?? 0 : 0) + 1, cardsBrief: lastAnswered, ...(risky ? { risky: riskyPlusOne(prev) } : {}) };
     });
     await audit(job, task.kind === 'question' ? 'question' : 'permission', {
       asked: oneLine(task.kind === 'question' ? task.questions.map((q) => q.text).join(' / ') : card.plain?.headline ?? card.toolName),

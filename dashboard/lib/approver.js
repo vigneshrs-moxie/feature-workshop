@@ -24,6 +24,12 @@ import { FABLE, OPUS } from './options.js';
 export const APPROVER_MAX_TURNS = 30;
 /** The most one answer may cost (the owner's decision, Nov 17). Over it, the answer is one failed try. */
 export const APPROVER_BUDGET_USD = 0.4;
+/** The most an answer may cost when it is asked again after a failed one, on Opus (hands-off Auto). */
+export const APPROVER_RETRY_BUDGET_USD = 1.5;
+/** How long Auto waits after the second failed answer running before it asks once more (hands-off Auto). */
+export const APPROVER_RETRY_WAIT_MS = 300_000;
+/** What an ask may cost, from its task: one of the two budgets, else the ordinary one. */
+export const approverBudget = (task) => (task?.budgetUsd === APPROVER_RETRY_BUDGET_USD ? APPROVER_RETRY_BUDGET_USD : APPROVER_BUDGET_USD);
 /** Once a job's Approver spend reaches this, its remaining asks are answered by Opus instead of Fable (Nov 17). */
 export const APPROVER_JOB_FABLE_USD = 3;
 /** The model for a job's next ask, from what its Approver has spent so far (all its Auto lines' costUsd and the record's spent). */
@@ -505,20 +511,23 @@ export function checkAnswer(task, raw) {
 
 /**
  * Runs one Approver session for `task` through `query` (the SDK's, or a fake) with `options`
- * (approverOptions; the answer's shape is set here from the task). Resolves
+ * (approverOptions; the answer's shape and the budget, approverBudget, are set here from the task). Resolves
  * { ok: true, answer, costUsd } or { ok: false, problem, costUsd }; never rejects.
+ * The SDK yields a run's result and then throws when the result is an error, so the last result is read before the
+ * throw is: it says why the run failed, and an answer counts only when that result is a success.
  */
 export async function askApprover(task, { query, options = {}, timeoutMs = APPROVER_TIMEOUT_MS, roots = null } = {}) {
   const abort = options.abortController ?? new AbortController();
   // The task's model (Starbase's choice by the job's spend: approverModelFor) is the session's; anything else leaves the options' own.
   const model = [FABLE, OPUS].includes(task?.model) ? task.model : null;
   const said = model ? { model } : {};
+  const maxBudgetUsd = approverBudget(task);
   let costUsd = 0;
   let last = null;
   const run = (async () => {
     const q = query({
       prompt: approverPrompt(task, { roots }),
-      options: { ...options, ...said, abortController: abort, outputFormat: { type: 'json_schema', schema: answerSchema(task?.kind, { safer: Boolean(task?.safer) }) } },
+      options: { ...options, ...said, maxBudgetUsd, abortController: abort, outputFormat: { type: 'json_schema', schema: answerSchema(task?.kind, { safer: Boolean(task?.safer) }) } },
     });
     for await (const msg of q) {
       if (msg?.type !== 'result') continue;
@@ -536,8 +545,9 @@ export async function askApprover(task, { query, options = {}, timeoutMs = APPRO
     abort.abort();
     return { ok: false, problem: 'It took longer than 5 minutes.', costUsd };
   }
-  if (how !== 'error' && last?.subtype === 'error_max_budget_usd') return { ok: false, problem: `It went over its $${Number(options.maxBudgetUsd ?? APPROVER_BUDGET_USD).toFixed(2)} budget before it answered.`, costUsd, ...said };
-  if (how === 'error' || !last || last.subtype !== 'success' || last.is_error) return { ok: false, problem: 'It ended with an error.', costUsd, ...said };
+  if (last?.subtype === 'error_max_budget_usd') return { ok: false, problem: `It went over its $${maxBudgetUsd.toFixed(2)} budget before it answered.`, costUsd, ...said };
+  if (last?.subtype === 'error_max_turns') return { ok: false, problem: 'It ran out of turns before it answered.', costUsd, ...said };
+  if (!last || last.subtype !== 'success' || last.is_error) return { ok: false, problem: 'It ended with an error.', costUsd, ...said };
   if (last.structured_output === undefined) return { ok: false, problem: 'Its answer wasn\'t in the agreed shape: it gave no answer.', costUsd, ...said };
   const checked = checkAnswer(task, last.structured_output);
   if (!checked.ok) return { ok: false, problem: `Its answer wasn't in the agreed shape: ${checked.problem}.`, retry: checked.retry, costUsd, ...said };

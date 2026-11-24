@@ -540,3 +540,56 @@ test('Nov 17: each answer is capped at $0.40; Fable answers until the job\'s App
   assert.equal(other.options.model, FABLE);
   assert.equal(approverPrompt(task({ model: OPUS })).includes(OPUS), false, 'the model is never in the message');
 });
+
+// ---------- Hands-off Auto, Task 1: the SDK throws after an error result, and the retry's budget ----------
+
+/** The SDK's query as it really ends a failed run: it yields the result, then throws. */
+const resultThenThrow = (...messages) => () => (async function* () { for (const m of messages) yield m; throw new Error('Claude Code returned an error result'); })();
+
+test('a budget result and then a throw is said as the budget, with what it cost', async () => {
+  const over = result({ subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 0.41, structured_output: undefined });
+  const r = await askApprover(task(), { query: resultThenThrow(over), options: {} });
+  assert.equal(r.ok, false);
+  assert.match(r.problem, /over its \$0\.40 budget/);
+  assert.equal(r.costUsd, 0.41);
+  const big = await askApprover(task({ budgetUsd: 1.5 }), { query: resultThenThrow(over), options: {} });
+  assert.equal(big.problem, 'It went over its $1.50 budget before it answered.');
+});
+
+test('running out of turns is said, thrown after or not', async () => {
+  const turns = result({ subtype: 'error_max_turns', is_error: true, structured_output: undefined });
+  for (const query of [resultThenThrow(turns), fakeQuery([turns])]) {
+    const r = await askApprover(task(), { query, options: {} });
+    assert.deepEqual(r, { ok: false, problem: 'It ran out of turns before it answered.', costUsd: 0.07 });
+  }
+});
+
+test('a success and then a throw: the answer is used; anything but a success and then a throw is not', async () => {
+  assert.deepEqual(await askApprover(task(), { query: resultThenThrow(result()), options: {} }), { ok: true, answer: go(), costUsd: 0.07 });
+  // An answer that is not in the agreed shape is refused as it always is.
+  const bad = await askApprover(task(), { query: resultThenThrow(result({ structured_output: go({ risk: 'none' }) })), options: {} });
+  assert.match(bad.problem, /^Its answer wasn't in the agreed shape: .*risk/);
+  // An error result that carries an answer, a success that is an error, and a success followed by an error: never used.
+  for (const messages of [
+    [result({ subtype: 'error_during_execution', is_error: true })],
+    [result({ is_error: true })],
+    [result(), result({ subtype: 'error_during_execution', is_error: true })],
+  ]) {
+    const r = await askApprover(task(), { query: resultThenThrow(...messages), options: {} });
+    assert.deepEqual([r.ok, r.problem], [false, 'It ended with an error.']);
+  }
+});
+
+test('task.budgetUsd is the session\'s budget when it is one of the two; anything else is $0.40', async () => {
+  const { APPROVER_RETRY_BUDGET_USD } = await import('../lib/approver.js');
+  const given = async (budgetUsd, options = { maxBudgetUsd: 0.4 }) => {
+    const seen = {};
+    await askApprover(budgetUsd === undefined ? task() : task({ budgetUsd }), { query: fakeQuery([result()], seen), options });
+    return seen.options.maxBudgetUsd;
+  };
+  assert.equal(await given(APPROVER_RETRY_BUDGET_USD), 1.5);
+  assert.equal(await given(0.4), 0.4);
+  for (const bad of [undefined, null, 0, -1, 1, 1.49, 50, Infinity, NaN, '1.5', [1.5], {}]) assert.equal(await given(bad), 0.4, String(bad));
+  assert.equal(await given(undefined, {}), 0.4, 'never a session with no budget');
+  assert.equal(approverPrompt(task({ budgetUsd: 1.5 })), approverPrompt(task()), 'the budget is never in the message');
+});

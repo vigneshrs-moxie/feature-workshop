@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRunner } from '../runner/index.js';
 import { AUTO_MARK, autoRecord } from '../lib/auto.js';
-import { APPROVER_BUDGET_USD, APPROVER_SAFER } from '../lib/approver.js';
+import { APPROVER_BUDGET_USD, APPROVER_RETRY_BUDGET_USD, APPROVER_RETRY_WAIT_MS, APPROVER_SAFER } from '../lib/approver.js';
 import { FABLE, OPUS } from '../lib/options.js';
 import { createAuto } from '../runner/auto.js';
 import { Busy } from '../lib/driver.js';
@@ -55,12 +55,14 @@ const goodAnswer = (task, over = {}) => ({
   answer: { decision: 'go', answers: task.questions.map((q) => ({ id: q.id, choice: q.recommendation, other: null, reason: 'It is the recommendation.' })), why: 'The plan matches the ticket.', risk: 'low', ...over },
 });
 const failure = (problem = 'It ended with an error.', costUsd = 0.1) => ({ ok: false, problem, costUsd });
+/** A job whose Approver failed twice running and whose five minutes are over: one ask is left before Auto stops. */
+const LAST_TRY = { ...autoRecord(null, { on: true, now: OLD }), failures: 2, problem: 'It ended with an error.', retryAt: OLD };
 
 /**
  * A job in Auto (unless auto is null) with a plan gate at brief 1. ask(task, n): what the fake Approver
  * says on its nth call (n from 1). Returns the pieces a test needs; stop() cleans up.
  */
-async function world({ ask = (task) => goodAnswer(task), auto = autoRecord(null, { on: true, now: OLD }), options = { level: 1, flow: 'quick', title: 'Visit audit columns' }, jobStatus = status(1), title = 'Visit audit columns', also = null, query = null, layout = null, approverQuery = null, namer = null } = {}) {
+async function world({ ask = (task) => goodAnswer(task), auto = autoRecord(null, { on: true, now: OLD }), options = { level: 1, flow: 'quick', title: 'Visit audit columns' }, jobStatus = status(1), title = 'Visit audit columns', also = null, query = null, layout = null, approverQuery = null, namer = null, autoWait = async () => {} } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sb-auto-srv-')));
   // layout(root): the folders by another plan (a home folder with .claude/feature-work and Projects/<repo> in it).
   const dirs = layout ? layout(root) : Object.fromEntries(['claude', 'features', 'projects', 'agents', 'skills', 'state', 'repo'].map((n) => [n, path.join(root, n)]));
@@ -92,7 +94,7 @@ async function world({ ask = (task) => goodAnswer(task), auto = autoRecord(null,
   const asks = [];
   let hooks = {};
   const boot = () => createRunner({
-    testHooks: (hooks = {}),
+    testHooks: (hooks = { autoWait }), // autoWait: a card's five minutes before the Approver's third ask, over at once
     host: '127.0.0.1', port: 1, token: 't', dashboardDir: DASH, claudeDir: dirs.claude, featuresDir: dirs.features, projectsDir: dirs.projects,
     agentsDir: dirs.agents, skillsDir: dirs.skills, stateDir: dirs.state, demo: true, claudePath: null,
     claudeSettingsFile: path.join(root, 'claude.json'), legacySettingsFile: null, planUsage: false, orbitStore: 'file',
@@ -350,19 +352,41 @@ test('a failure, then a good answer, goes ahead', { timeout: 30_000 }, async () 
   } finally { await w.stop(); }
 });
 
-test('two failures running stop Auto with the approver reason and one notification', { timeout: 30_000 }, async () => {
+test('two failures running wait five minutes (retryAt on the record): no stop, nobody asked or told', { timeout: 30_000 }, async () => {
   const w = await world({ ask: () => failure('It ended with an error.', 0.1) });
   try {
+    const before = Date.now();
     await w.pass();
     await w.pass();
     assert.equal(w.asks.length, 2);
+    assert.deepEqual(w.asks.map((a) => a.task.model), [FABLE, OPUS]);
+    assert.deepEqual(await w.sends(), []);
+    const rec = await w.record();
+    assert.deepEqual([rec.on, rec.stopped, rec.failures], [true, null, 2]);
+    const left = Date.parse(rec.retryAt) - before;
+    assert.ok(left >= APPROVER_RETRY_WAIT_MS && left < APPROVER_RETRY_WAIT_MS + 30_000, String(left));
+    await w.restart();
+    await w.pass();
+    assert.equal(w.asks.length, 2, 'nor after a restart');
+    assert.equal((await w.autoLines('stop')).length, 0);
+    assert.equal(w.notes.length, 0);
+  } finally { await w.stop(); }
+});
+
+test('three failures running stop Auto with the approver reason and one notification', { timeout: 30_000 }, async () => {
+  const w = await world({ auto: { ...LAST_TRY, spent: 0.2 }, ask: () => failure('It ended with an error.', 0.1) });
+  try {
+    await w.pass();
+    await w.pass();
+    assert.equal(w.asks.length, 1);
     assert.deepEqual(await w.sends(), []);
     const rec = await w.record();
     assert.equal(rec.on, true);
     assert.equal(rec.stopped.rule, 'approver');
-    assert.equal(rec.stopped.reason, 'the Approver failed twice running (It ended with an error).');
+    assert.equal(rec.stopped.reason, 'the Approver failed three times running (It ended with an error).');
     const [stop] = await w.autoLines('stop');
-    assert.deepEqual({ rule: stop.rule, reason: stop.reason, costUsd: stop.costUsd }, { rule: 'approver', reason: rec.stopped.reason, costUsd: 0.2 });
+    assert.deepEqual({ rule: stop.rule, reason: stop.reason }, { rule: 'approver', reason: rec.stopped.reason });
+    assert.ok(Math.abs(stop.costUsd - 0.3) < 1e-9);
     await w.told(1);
     assert.equal(w.notes.length, 1);
     assert.deepEqual({ level: w.notes[0].level, title: w.notes[0].title, body: w.notes[0].body }, { level: 'needs', title: 'Needs you: Visit audit columns', body: `Auto stopped: ${rec.stopped.reason}` });
@@ -373,8 +397,7 @@ test('a run that timed out is paid for at the ceiling it was given', { timeout: 
   const w = await world({ ask: () => failure('It took longer than 5 minutes.', 0) });
   try {
     await w.pass();
-    const [stop] = await w.autoLines('stop');
-    assert.equal(stop.costUsd, 2 * APPROVER_BUDGET_USD);
+    assert.equal((await w.record()).spent, APPROVER_BUDGET_USD + APPROVER_RETRY_BUDGET_USD, 'the first ask at its own ceiling, the retry at its larger one');
   } finally { await w.stop(); }
 });
 
@@ -470,7 +493,8 @@ test('a job being started again on another model is skipped by the pass', { time
 });
 
 test('every line Auto writes has the audit shape the log reads', { timeout: 30_000 }, async () => {
-  const w = await world({ ask: () => ({ ok: true, costUsd: 0, answer: { decision: 'stop', answers: [], why: 'Needs a person.', risk: 'medium' } }), auto: null });
+  // A Foreman that says it is blocked: a stop in the first pass after the switch (the Approver's own takes three asks and a wait).
+  const w = await world({ jobStatus: status(1, { stage_state: 'blocked' }), auto: null });
   try {
     await w.runner.handle({ type: 'auto', slug: w.slug, on: true }, { from: 'local' });
     await w.pass();
@@ -485,7 +509,7 @@ test('every line Auto writes has the audit shape the log reads', { timeout: 30_0
 });
 
 test('no "waiting for your go-ahead" notification for an Auto job', { timeout: 30_000 }, async () => {
-  const w = await world({ jobStatus: status(1, { stage_state: 'working', waiting_for: null }), ask: () => ({ ok: true, costUsd: 0, answer: { decision: 'stop', answers: [], why: 'Needs a person.', risk: 'medium' } }) });
+  const w = await world({ auto: LAST_TRY, jobStatus: status(1, { stage_state: 'working', waiting_for: null }), ask: () => ({ ok: true, costUsd: 0, answer: { decision: 'stop', answers: [], why: 'Needs a person.', risk: 'medium' } }) });
   try {
     // The first look only seeds what already waits; then a second job, not in Auto, comes to its gate, and so does this one.
     await w.runner.auto.checkWaiting();
@@ -797,8 +821,7 @@ test('M1: a run that timed out is charged the ceiling, whatever partial cost it 
   const w = await world({ ask: () => failure('It took longer than 5 minutes.', 0.4) });
   try {
     await w.pass();
-    const [stop] = await w.autoLines('stop');
-    assert.equal(stop.costUsd, 2 * APPROVER_BUDGET_USD);
+    assert.equal((await w.record()).spent, APPROVER_BUDGET_USD + APPROVER_RETRY_BUDGET_USD, 'the first ask at its own ceiling, the retry at its larger one');
   } finally { await w.stop(); }
 });
 
@@ -1009,7 +1032,7 @@ test('H4: three "not now" in a row on one gate stop Auto like the Approver faili
   await u.auto.pass();
   assert.equal(u.asks.length, 1);
   assert.equal(u.record().stopped.rule, 'approver');
-  assert.match(u.record().stopped.reason, /^the Approver failed twice running \(.+\)\.$/);
+  assert.match(u.record().stopped.reason, /^the Approver failed three times running \(.+\)\.$/);
   assert.equal(u.notes.length, 1);
   assert.equal(u.lines.find((l) => l.what === 'stop').costUsd, 0.1);
 });
@@ -1392,7 +1415,7 @@ test('one question per card: never two at once, in arrival order, and a card tha
   } finally { await clear(w); await w.stop(); }
 });
 
-test('an Approver that fails on a card is counted; two failures stop Auto like for gates, and the card waits', { timeout: 30_000 }, async () => {
+test('an Approver that fails on a card is counted; three failures stop Auto like for gates, and the card waits', { timeout: 30_000 }, async () => {
   const outcomes = [];
   const w = await world({ query: cardQuery([FETCH, { ...FETCH, input: { ...FETCH.input, url: 'https://example.org/y' } }], outcomes, { parallel: true }), ask: () => failure('It ended with an error.', 0.1) });
   try {
@@ -1400,12 +1423,12 @@ test('an Approver that fails on a card is counted; two failures stop Auto like f
     await w.until(async () => (await w.record()).stopped, 'Auto to stop');
     const rec = await w.record();
     assert.equal(rec.stopped.rule, 'approver');
-    assert.match(rec.stopped.reason, /^the Approver failed twice running \(It ended with an error\)\.$/);
-    assert.equal(w.asks.length, 2);
+    assert.match(rec.stopped.reason, /^the Approver failed three times running \(It ended with an error\)\.$/);
+    assert.equal(w.asks.length, 3);
     assert.equal((await waiting(w)).length, 2, 'both cards wait for the person');
     assert.deepEqual(outcomes, []);
     const stop = (await w.autoLines('stop'))[0];
-    assert.equal(stop.costUsd, 0.2);
+    assert.ok(Math.abs(stop.costUsd - 0.3) < 1e-9);
   } finally { await clear(w); await w.stop(); }
 });
 
@@ -1427,12 +1450,12 @@ test('after one failure on a card it is asked again at once: the second answer g
 
 test('a run on a card that timed out is charged the ceiling', { timeout: 30_000 }, async () => {
   const outcomes = [];
-  // Asked again at once (fix round 1), and timing out again: the approver dead end, both runs at the ceiling on its line.
+  // Asked again at once, then once more after the wait, and timing out each time: the dead end, each run at its own ceiling on its line.
   const w = await world({ query: cardQuery([FETCH], outcomes), ask: () => failure('It took longer than 5 minutes.', 0.01) });
   try {
     await raise(w);
     const [stop] = await w.until(async () => { const l = await w.autoLines('stop'); return l.length ? l : null; }, 'the stop');
-    assert.equal(stop.costUsd, 2 * APPROVER_BUDGET_USD);
+    assert.ok(Math.abs(stop.costUsd - (APPROVER_BUDGET_USD + 2 * APPROVER_RETRY_BUDGET_USD)) < 1e-9);
   } finally { await clear(w); await w.stop(); }
 });
 
@@ -2329,10 +2352,10 @@ test('K6: the task carries the unconfirmed decisions, flattened; a go confirms t
   await go.auto.pass();
   assert.deepEqual(go.asks[0].decided, [{ id: 'D-1', decision: 'Reviewers: head inspector locksmith', why: 'L2 defaults' }]);
   assert.deepEqual(go.decides[0].verdicts, { 'D-1': { verdict: 'confirm' } });
-  const stop = unit({ decide: () => {}, ask: () => ({ ok: true, costUsd: 0.1, answer: { decision: 'stop', answers: [], why: 'I disagree with D-1.', risk: 'high' } }), job: () => ({ gate: { briefNumber: 1, stale: false, questions: [], decided: DECIDED, headline: 'Plan v1', nextStage: 'implement' } }) });
+  const stop = unit({ record: LAST_TRY, decide: () => {}, ask: () => ({ ok: true, costUsd: 0.1, answer: { decision: 'stop', answers: [], why: 'I disagree with D-1.', risk: 'high' } }), job: () => ({ gate: { briefNumber: 1, stale: false, questions: [], decided: DECIDED, headline: 'Plan v1', nextStage: 'implement' } }) });
   await stop.auto.pass();
   assert.deepEqual(stop.decides, [], 'nothing confirmed, nothing sent');
-  // A stop is asked about once more (Task 6); a second stop is no answer, and two of those running stop Auto.
+  // A stop is asked about once more (Task 6); a second stop is no answer, and the third failure running stops Auto.
   assert.equal(stop.record().stopped.rule, 'approver');
 });
 
@@ -2361,7 +2384,7 @@ test('L1: a stop is told before the job can be told "waiting": the job is marked
 });
 
 test('L1: the runner does not tell "waiting for your go-ahead" for a job whose stop is being written', { timeout: 30_000 }, async () => {
-  const w = await world({ jobStatus: status(1, { stage_state: 'working', waiting_for: null }), ask: () => ({ ok: true, costUsd: 0, answer: { decision: 'stop', answers: [], why: 'Needs a person.', risk: 'medium' } }) });
+  const w = await world({ auto: LAST_TRY, jobStatus: status(1, { stage_state: 'working', waiting_for: null }), ask: () => ({ ok: true, costUsd: 0, answer: { decision: 'stop', answers: [], why: 'Needs a person.', risk: 'medium' } }) });
   try {
     await w.runner.auto.checkWaiting(); // seeds
     await w.writeStatus(status(1));
@@ -2459,7 +2482,7 @@ test('I3 (E2): Starbase crashed in the middle of an Auto job\'s reply; at start-
 
 const WORKING = status(1, { stage: 'plan', stage_state: 'working', waiting_for: null });
 
-test('I4 (H1): a card the Approver fails on is asked again; failing twice, Auto stops on it: Needs you, and he is told once', { timeout: 30_000 }, async () => {
+test('I4 (H1): a card the Approver fails on is asked again, twice; failing three times, Auto stops on it: Needs you, and he is told once', { timeout: 30_000 }, async () => {
   const outcomes = [];
   const w = await world({ query: cardQuery([FETCH], outcomes), ask: () => failure(), jobStatus: WORKING });
   try {
@@ -2469,10 +2492,10 @@ test('I4 (H1): a card the Approver fails on is asked again; failing twice, Auto 
     await new Promise((r) => setTimeout(r, 1700));
     const card = (await w.runner.read.features()).features.find((c) => c.slug === w.slug);
     assert.equal((await waiting(w)).length, 1, 'the card waits');
-    assert.equal(w.asks.length, 2, 'asked again at once');
+    assert.equal(w.asks.length, 3, 'asked again at once, and once more after the wait');
     assert.deepEqual({ rule: (await w.record()).stopped.rule, card: (await w.record()).stopped.card }, { rule: 'approver', card: true });
     assert.equal(card.lane, 'needs-you');
-    assert.deepEqual(w.notes.map((n) => [n.title, n.body]), [['Needs you: Visit audit columns', 'Auto stopped: the Approver failed twice running (It ended with an error).']]);
+    assert.deepEqual(w.notes.map((n) => [n.title, n.body]), [['Needs you: Visit audit columns', 'Auto stopped: the Approver failed three times running (It ended with an error).']]);
   } finally { await clear(w); await w.stop(); }
 });
 
@@ -2640,10 +2663,12 @@ test('I4: a stop whose audit line cannot be written still tells the person', { t
   assert.match(notes[0].body, /^Auto stopped: /);
 });
 
-test('I4: a throw while Auto handles a gate counts as a failure; two stop Auto with one notification', { timeout: 30_000 }, async () => {
+test('I4: a throw while Auto handles a gate counts as a failure; three stop Auto with one notification', { timeout: 30_000 }, async () => {
   const u = unit({ decide: () => {}, ask: () => { throw new Error('the disk said no'); } });
   await u.auto.pass();
   assert.equal(u.record().failures, 1);
+  assert.equal(u.record().stopped, null);
+  await u.auto.pass();
   assert.equal(u.record().stopped, null);
   await u.auto.pass();
   assert.equal(u.record().stopped?.rule, 'approver');
@@ -2651,7 +2676,7 @@ test('I4: a throw while Auto handles a gate counts as a failure; two stop Auto w
   assert.equal(u.notes.length, 1);
   assert.equal(u.lines.filter((l) => l.what === 'stop').length, 1);
   await u.auto.pass();
-  assert.equal(u.asks.length, 2, 'not asked again once stopped');
+  assert.equal(u.asks.length, 3, 'not asked again once stopped');
 });
 
 // ---------- An Approver answer that calls the risk high is asked about once more (Auto queue, Task 6) ----------
@@ -2752,7 +2777,7 @@ test('m2: a job that reaches L3 between the pass\'s first read and its turn stay
 test('m3: a stop and a finish each say a place is free (once), so Auto start can fill it at once', { timeout: 30_000 }, async () => {
   for (const [job, ask] of [[() => ({}), () => ({ ok: true, costUsd: 0.1, answer: { decision: 'stop', answers: [], why: 'Needs a person.', risk: 'low' } })], [() => ({ prOpen: true }), undefined]]) {
     let freed = 0;
-    let rec = { ...autoRecord(null, { on: true, now: OLD }) };
+    let rec = { ...LAST_TRY }; // the safer second look (a stop again) is the third failure running
     const view = () => ({ dir: unitDir, slug: 'visit-audit', title: 'V', auto: { ...rec }, level: 1, suggestedLevel: null, stage: 'plan', stageState: 'waiting_for_you', triggers: [], statusCard: false, prOpen: false, gate: { briefNumber: 1, stale: false, questions: [], decided: [], headline: 'P', nextStage: 'implement' }, answered: [], artifacts: [], running: false, locked: false, restarting: false, paused: false, worktrees: [], specDirs: [], ...job() });
     const auto = createAuto({
       read: async () => (rec.on ? [view()] : []), update: async (d, fn) => { const n = fn({ ...rec }); if (n) rec = n; return { ...rec }; },
@@ -2830,8 +2855,8 @@ test('m6: money on a record that is off goes on the on line when Auto is switche
 
 test('m7: when the line that carries the money cannot be written, the money stays in spent (stop, finish, gate, card)', { timeout: 30_000 }, async () => {
   const cases = {
-    // The Approver's second failure running (its own stop is asked about once more, Task 6): its cost stays in spent.
-    stop: { job: () => ({}), ask: null, fail: true, record: { failures: 1 } },
+    // The Approver's third failure running (its own stop is asked about once more, Task 6): its cost stays in spent.
+    stop: { job: () => ({}), ask: null, fail: true, record: { failures: 2 } },
     finished: { job: () => ({ prOpen: true }), ask: null },
     gate: { job: () => ({}), ask: { decision: 'go', answers: [], why: 'Fine.', risk: 'low' } },
   };
@@ -3273,9 +3298,9 @@ test('L3: closing a job, or marking it done, switches Auto off with an off line,
 });
 
 test('a stop is told as Needs you, with Auto stopped: and the reason\'s own full stop', { timeout: 30_000 }, async () => {
-  // The Approver's own stop is asked about once more (Task 6): its failing twice is the stop whose reason carries its words.
-  for (const [why, body] of [['Too risky', 'Auto stopped: the Approver failed twice running (Too risky).'], ['Too risky.', 'Auto stopped: the Approver failed twice running (Too risky).']]) {
-    const u = unit({ ask: () => ({ ok: false, problem: why, costUsd: 0.1 }) });
+  // The Approver's own stop is asked about once more (Task 6): its failing three times is the stop whose reason carries its words.
+  for (const [why, body] of [['Too risky', 'Auto stopped: the Approver failed three times running (Too risky).'], ['Too risky.', 'Auto stopped: the Approver failed three times running (Too risky).']]) {
+    const u = unit({ record: LAST_TRY, ask: () => ({ ok: false, problem: why, costUsd: 0.1 }) });
     await u.auto.pass();
     assert.equal(u.notes.length, 1);
     assert.deepEqual({ level: u.notes[0].level, title: u.notes[0].title, body: u.notes[0].body, slug: u.notes[0].slug }, { level: 'needs', title: 'Needs you: Visit audit', body, slug: 'visit-audit' });
@@ -3326,7 +3351,7 @@ test('L7: an answer on a status card clears only a status stop; a gate decision 
 });
 
 test('C1: a message from the gate card\'s own box after a stop leaves the stop: Auto asks nothing and sends nothing', { timeout: 30_000 }, async () => {
-  const w = await world({ ask: stopFirst });
+  const w = await world({ auto: LAST_TRY, ask: stopFirst });
   try {
     await w.pass();
     const stopped = (await w.record()).stopped;
@@ -3340,18 +3365,18 @@ test('C1: a message from the gate card\'s own box after a stop leaves the stop: 
     await w.pass();
     await w.idle();
     assert.deepEqual((await w.record()).stopped, stopped, 'the stop stays');
-    assert.equal(w.asks.length, 2, 'the Approver is not asked again');
+    assert.equal(w.asks.length, 1, 'the Approver is not asked again');
     assert.deepEqual((await w.sends()).map((s) => ({ by: s.by ?? 'you', kind: s.kind })), [{ by: 'you', kind: 'message' }], 'nothing sent by Auto');
   } finally { await w.stop(); }
 });
 
-// A stop on brief 1 from the first two asks: the Approver's own stop is asked about once more (Task 6), so the stop is its failing twice.
-function stopFirst(task, n) { return n <= 2 ? failure('It ended with an error.', 0.1) : goodAnswer(task); }
+// A stop on brief 1 from the first ask: the Approver's own stop is asked about once more (Task 6), so the stop is its third failure running (LAST_TRY).
+function stopFirst(task, n) { return n <= 1 ? failure('It ended with an error.', 0.1) : goodAnswer(task); }
 
 for (const [name, decision] of [['C1-d: an Approver stop on brief 1; the person asks, then allows a card raised in the reply', 'allow'], ['C1-e: the same, and the person says no to the card', 'deny']]) {
   test(`N1 (${name}): the stop stays, the Approver is not asked again, Auto sends nothing`, { timeout: 60_000 }, async () => {
     const outcomes = [];
-    const w = await world({ ask: stopFirst, query: cardQuery([FETCH], outcomes) });
+    const w = await world({ auto: LAST_TRY, ask: stopFirst, query: cardQuery([FETCH], outcomes) });
     try {
       await w.pass();
       const stopped = (await w.record()).stopped;
@@ -3366,7 +3391,7 @@ for (const [name, decision] of [['C1-d: an Approver stop on brief 1; the person 
       await new Promise((r) => setTimeout(r, 1700)); await w.pass();
       await w.idle();
       assert.deepEqual((await w.record()).stopped, stopped, 'the stop stays');
-      assert.equal(w.asks.length, 2, 'the Approver is not asked again');
+      assert.equal(w.asks.length, 1, 'the Approver is not asked again');
       assert.equal((await w.sends()).filter((x) => x.by === 'auto').length, 0, 'Auto sends nothing');
     } finally { await w.stop(); }
   });
@@ -3377,8 +3402,8 @@ test('F1 (N1-other-card): three cards; Auto stops on A; the person allows B and 
   const A = { tool: 'WebFetch', input: { url: 'https://example.com/a', prompt: 'Summarise.' } };
   const B = { tool: 'WebFetch', input: { url: 'https://example.com/b', prompt: 'Summarise.' } };
   const C = { tool: 'WebFetch', input: { url: 'https://example.com/c', prompt: 'Summarise.' } };
-  // The stop on A: the Approver's second failure running (its own stop is asked about once more, Task 6).
-  const w = await world({ jobStatus: WORKING, auto: { ...autoRecord(null, { on: true, now: OLD }), failures: 1 }, query: cardQuery([A, B, C], outcomes, { parallel: true }), ask: (task, n) => (n === 1 ? failure('It ended with an error.', 0.12) : allow()) });
+  // The stop on A: the Approver's third failure running (its own stop is asked about once more, Task 6).
+  const w = await world({ jobStatus: WORKING, auto: LAST_TRY, query: cardQuery([A, B, C], outcomes, { parallel: true }), ask: (task, n) => (n === 1 ? failure('It ended with an error.', 0.12) : allow()) });
   try {
     await raise(w);
     await w.until(async () => (await w.record())?.stopped, 'the stop on A');
@@ -3403,8 +3428,8 @@ test('F1 (N1-other-card): three cards; Auto stops on A; the person allows B and 
 
 test('N1: a stop written on a card is marked so, and the person\'s answer to a card then carries Auto on', { timeout: 30_000 }, async () => {
   const outcomes = [];
-  // The stop: the Approver's second failure running, on the card (its own stop is asked about once more, Task 6).
-  const w = await world({ query: cardQuery([FETCH], outcomes), auto: { ...autoRecord(null, { on: true, now: OLD }), failures: 1 }, ask: () => failure('It ended with an error.', 0.12), jobStatus: status(1, { stage_state: 'working', waiting_for: null }) });
+  // The stop: the Approver's third failure running, on the card (its own stop is asked about once more, Task 6).
+  const w = await world({ query: cardQuery([FETCH], outcomes), auto: LAST_TRY, ask: () => failure('It ended with an error.', 0.12), jobStatus: status(1, { stage_state: 'working', waiting_for: null }) });
   try {
     await raise(w);
     await w.until(async () => (await w.record())?.stopped, 'the stop');
@@ -4488,7 +4513,7 @@ test('a card whose folders cannot be read, or that the hook stopped, is refused 
 
 const STOP_FIRST = { ok: true, costUsd: 0.2, answer: { decision: 'stop', answers: [], why: 'The plan deletes real data.', risk: 'high' } };
 
-test('the safer ask failing twice stops Auto with the approver rule', { timeout: 60_000 }, async () => {
+test('the safer ask failing three times stops Auto with the approver rule', { timeout: 60_000 }, async () => {
   // Once: the failure is counted as the Approver's, and the next try asks only the safer question again, with the same first answer.
   const once = await world({ ask: (task, n) => (n === 1 ? STOP_FIRST : n === 2 ? failure('It ended with an error.', 0.1) : goodAnswer(task)) });
   try {
@@ -4504,25 +4529,25 @@ test('the safer ask failing twice stops Auto with the approver rule', { timeout:
     assert.equal(gate.first, 'Stop: The plan deletes real data.');
     assert.ok(Math.abs(gate.costUsd - 0.42) < 1e-9, 'every ask is paid for, the failed one too');
   } finally { await once.stop(); }
-  // Twice: two failures running are the existing dead end. A safer answer of stop is a failure too. Three asks: first, safer, safer.
-  const twice = await world({ ask: (task, n) => (n === 1 ? STOP_FIRST : n === 2 ? failure('It ended with an error.', 0.1) : { ok: true, costUsd: 0.1, answer: { decision: 'stop', answers: [], why: 'Still no.', risk: 'high' } }) });
+  // The last try left (the wait before it: auto-recover.test.js): the third failure running is the dead end, and a safer answer of stop is a failure too.
+  const twice = await world({ auto: LAST_TRY, ask: (task, n) => (n === 1 ? STOP_FIRST : { ok: true, costUsd: 0.1, answer: { decision: 'stop', answers: [], why: 'Still no.', risk: 'high' } }) });
   try {
     await twice.pass();
-    assert.equal(twice.asks.length, 3, 'one first ask, then only the safer question');
-    assert.deepEqual(twice.asks.map((a) => Boolean(a.task.safer)), [false, true, true]);
+    assert.equal(twice.asks.length, 2, 'one first ask, then only the safer question');
+    assert.deepEqual(twice.asks.map((a) => Boolean(a.task.safer)), [false, true]);
     assert.deepEqual(await twice.sends(), []);
     const rec = await twice.record();
     assert.equal(rec.stopped.rule, 'approver');
-    assert.equal(rec.stopped.reason, 'the Approver failed twice running (the decision must be go).');
+    assert.equal(rec.stopped.reason, 'the Approver failed three times running (the decision must be go).');
     assert.equal(rec.risky, 0, 'no risky call was made');
     const [stop] = await twice.autoLines('stop');
     assert.equal(stop.why, 'Stop: The plan deletes real data.', 'the stop line carries the Approver\'s own first words');
-    assert.ok(Math.abs(stop.costUsd - 0.4) < 1e-9, 'every ask is paid for');
+    assert.ok(Math.abs(stop.costUsd - 0.3) < 1e-9, 'every ask is paid for');
     assert.equal((await twice.told(1)).length, 1);
     await twice.pass();
-    assert.equal(twice.asks.length, 3, 'while stopped the pass does nothing');
+    assert.equal(twice.asks.length, 2, 'while stopped the pass does nothing');
   } finally { await twice.stop(); }
-  // On cards: the first failure is asked again at once (Task 13, fix round 1), with the same first answer; the second stops Auto.
+  // On cards: the first failure is asked again at once (Task 13, fix round 1), with the same first answer; so is the second, after the wait; the third stops Auto.
   // The other card, on a stopped job, is never asked about; neither card is answered.
   const outcomes = [];
   const cards = await world({ jobStatus: MID_REPLY, query: cardQuery([FETCH, { ...FETCH, input: { ...FETCH.input, url: 'https://example.org/y' } }], outcomes, { parallel: true }), ask: (_t, n) => (n % 2 === 1 ? { ok: true, costUsd: 0.1, answer: { decision: 'stop', why: 'Unrelated.', risk: 'medium' } } : failure('It ended with an error.', 0.1)) });
@@ -4531,8 +4556,8 @@ test('the safer ask failing twice stops Auto with the approver rule', { timeout:
     await cards.until(async () => (await cards.record()).stopped, 'Auto to stop');
     const rec = await cards.record();
     assert.equal(rec.stopped.rule, 'approver');
-    assert.equal(cards.asks.length, 3);
-    assert.deepEqual(cards.asks.map((a) => Boolean(a.task.safer)), [false, true, true]);
+    assert.equal(cards.asks.length, 4);
+    assert.deepEqual(cards.asks.map((a) => Boolean(a.task.safer)), [false, true, true, true]);
     assert.equal((await waiting(cards)).length, 2, 'both cards wait for the person');
     assert.deepEqual(outcomes, []);
   } finally { await clear(cards); await cards.stop(); }
@@ -5162,23 +5187,25 @@ function cardUnit({ ask = () => allow(), decide = null, record = {} } = {}) {
     pendingCard: () => (st.waits ? { ...card } : null), cardCtx: async () => ({ worktrees: [unitDir], featureDir: unitDir, cwd: unitDir }),
     state: { audit: async (l) => { st.lines.push({ at: new Date().toISOString(), ...l }); }, auditFor: async () => st.lines },
     notify: (n) => st.notes.push(n),
+    wait: async () => { st.waited = (st.waited ?? 0) + 1; }, // the five minutes before the third ask, over at once
   });
   return st;
 }
 const autoGone = () => Object.assign(new Error('Auto was switched off or stopped, or the job is being closed or restarted, before its answer went. Nothing was sent.'), { extra: { code: 'auto-gone' } });
 
-test('a card after one Approver failure is asked again at once; a second failure stops Auto and tells him', { timeout: 30_000 }, async () => {
-  // Two asks, both failing: the approver dead end, with its words.
+test('a card after one Approver failure is asked again at once, after two once more; a third failure stops Auto and tells him', { timeout: 30_000 }, async () => {
+  // Three asks, all failing: the approver dead end, with its words.
   const two = cardUnit({ ask: () => failure('It ended with an error.', 0.1) });
   await two.auto.onPermission(two.card);
-  assert.equal(two.asks, 2, 'asked again at once');
-  assert.deepEqual({ rule: two.rec().stopped?.rule, reason: two.rec().stopped?.reason, cardId: two.rec().stopped?.cardId }, { rule: 'approver', reason: 'the Approver failed twice running (It ended with an error).', cardId: 'c-fr1' });
+  assert.equal(two.asks, 3, 'asked again at once, and once more after the wait');
+  assert.equal(two.waited, 1);
+  assert.deepEqual({ rule: two.rec().stopped?.rule, reason: two.rec().stopped?.reason, cardId: two.rec().stopped?.cardId }, { rule: 'approver', reason: 'the Approver failed three times running (It ended with an error).', cardId: 'c-fr1' });
   assert.equal(two.lines.filter((l) => l.what === 'stop').length, 1, 'one stop line');
-  assert.deepEqual(two.notes.map((n) => [n.title, n.body]), [['Needs you: T', 'Auto stopped: the Approver failed twice running (It ended with an error).']]);
-  // A second look: the first answer is a stop, the safer ask fails twice. Three asks, the first answer on the stop line.
+  assert.deepEqual(two.notes.map((n) => [n.title, n.body]), [['Needs you: T', 'Auto stopped: the Approver failed three times running (It ended with an error).']]);
+  // A second look: the first answer is a stop, the safer ask fails three times. Four asks, the first answer on the stop line.
   const safer = cardUnit({ ask: (_t, n) => (n === 1 ? { ok: true, costUsd: 0.1, answer: { decision: 'stop', why: 'It looks unrelated.', risk: 'medium' } } : failure('It ended with an error.', 0.1)) });
   await safer.auto.onPermission(safer.card);
-  assert.equal(safer.asks, 3);
+  assert.equal(safer.asks, 4);
   const [stopLine] = safer.lines.filter((l) => l.what === 'stop');
   assert.equal(stopLine.rule, 'approver');
   assert.equal(stopLine.why, 'Stop: It looks unrelated.', 'the first answer is kept across the retry');
@@ -5238,7 +5265,7 @@ test('a refused decide stops Auto and tells him; auto-gone tells nothing', { tim
 test('no card is left on a job whose Auto is on and not stopped', { timeout: 30_000 }, async () => {
   const steer = (_t, _n, st) => { st.lines.push({ at: new Date(Date.now() + 5).toISOString(), action: 'steer', text: 'No.' }); return allow(); };
   const rows = [
-    ['one Approver failure, then another', { ask: () => failure() }, 'the Approver failed twice running (It ended with an error).'],
+    ['three Approver failures running', { ask: () => failure() }, 'the Approver failed three times running (It ended with an error).'],
     ['a throw while handling it', { ask: () => { throw new Error('boom'); } }, CARD_THREW],
     ['his steer', { ask: steer }, CARD_YOURS],
     ['a refused decide', { decide: () => { throw new Error('no'); } }, CARD_NOT_SENT],
@@ -5541,7 +5568,7 @@ test('two cards at once: Auto stops on the first, and the second is told as on a
     await new Promise((r) => setTimeout(r, 300));
     assert.deepEqual(w.notes.map((n) => n.title).sort(), ['Needs you: Visit audit columns', 'Visit audit columns'].sort());
     assert.match(w.notes.find((n) => n.title === 'Visit audit columns').body, /Permission: /);
-    assert.equal(w.asks.length, 2, 'only the first card was asked about');
+    assert.equal(w.asks.length, 3, 'only the first card was asked about');
     // He answers the first card: the stop clears, and the second card, still waiting, was already told. Nothing more is sent.
     await w.runner.handle({ type: 'allow', requestId: first.id }, { from: 'local' });
     await w.until(() => outcomes.length === 1, 'his answer');
@@ -6449,8 +6476,8 @@ async function savedRecord(w, fn) {
 const hoursAgo = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
 
 test('a job Auto stopped on an old gate is reminded four hours after the stop, not at once', { timeout: 60_000 }, async () => {
-  // The gate was raised 42 days ago; the Approver fails twice, so Auto stops on it now and tells him Needs you.
-  const w = await world({ ask: () => failure() });
+  // The gate was raised 42 days ago; the Approver's last try fails, so Auto stops on it now and tells him Needs you.
+  const w = await world({ auto: LAST_TRY, ask: () => failure() });
   const cardOf = async () => (await w.runner.read.features()).features.find((c) => c.slug === w.slug);
   try {
     await w.pass();
@@ -6541,6 +6568,30 @@ test('Nov 17: a failure that is not about the shape is said to the next ask in i
     assert.equal(w.asks[1].task.retry, 'It went over its $0.40 budget before it answered.');
     assert.equal((await w.sends()).length, 1);
     assert.ok(Math.abs((await w.autoLines('gate'))[0].costUsd - (APPROVER_BUDGET_USD + 0.12)) < 1e-9, 'the budget hit is paid for and counted as one try');
+  } finally { await w.stop(); }
+});
+
+test('hands-off: through the runner\'s own askForAuto, an ask that ends over its budget (a result, then a throw) is asked again on Opus with $1.50', { timeout: 30_000 }, async () => {
+  const seen = [];
+  const approverQuery = ({ prompt, options }) => {
+    seen.push({ prompt, model: options.model, maxBudgetUsd: options.maxBudgetUsd });
+    if (seen.length > 1) return approverResult({ decision: 'go', answers: ['1', '2'].map((id) => ({ id, choice: 'a', other: null, reason: 'The recommendation.' })), why: 'Fine.', risk: 'low' }, 0.9);
+    return (async function* () {
+      yield { type: 'result', subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 0.41 };
+      throw new Error('Claude Code returned an error result');
+    })();
+  };
+  const w = await world({ approverQuery });
+  try {
+    await w.pass();
+    assert.deepEqual(seen.map((s) => [s.model, s.maxBudgetUsd]), [[FABLE, APPROVER_BUDGET_USD], [OPUS, APPROVER_RETRY_BUDGET_USD]]);
+    assert.match(seen[1].prompt, /Your last answer could not be used: It went over its \$0\.40 budget before it answered\./);
+    assert.equal((await w.sends()).length, 1);
+    const [gate] = await w.autoLines('gate');
+    assert.equal(gate.model, 'Opus 5.5');
+    assert.ok(Math.abs(gate.costUsd - 1.31) < 1e-9);
+    const rec = await w.record();
+    assert.deepEqual([rec.failures, rec.retryAt, rec.stopped], [0, null, null]);
   } finally { await w.stop(); }
 });
 

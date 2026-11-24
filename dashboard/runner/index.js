@@ -2256,6 +2256,7 @@ export async function createRunner(config) {
 
   const auto = createAuto({
     read: autoJobs, update: updateAuto, state: { audit: auditAuto, auditFor: (...a) => state.auditFor(...a) }, notify: autoNotify, askApprover: askForAuto,
+    ...(typeof testHooks?.autoWait === 'function' ? { wait: testHooks.autoWait } : {}), // tests only: a card's five minutes before the third ask
     stopping: (slug, on) => { if (on) autoStopping.add(slug); else autoStopping.delete(slug); },
     decide: {
       gate: (kind, body, opts) => gateDecision(kind, body, opts),

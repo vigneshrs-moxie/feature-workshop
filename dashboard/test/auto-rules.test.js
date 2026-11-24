@@ -61,7 +61,8 @@ test('gate and job rules', () => {
   assert.deepEqual(job({ step: { stage: 'plan', count: 3 } }), { rule: 'loop', reason: 'the Plan step came back for approval three times without moving on.' });
   assert.equal(job({ step: { stage: 'plan', count: 2 } }), null);
   assert.equal(job({ step: { stage: 'implement', count: 1 } }), null, 'a new stage starts again');
-  assert.deepEqual(job({ failures: 2, problem: 'it timed out' }), { rule: 'approver', reason: 'the Approver failed twice running (it timed out).' });
+  assert.deepEqual(job({ failures: 3, problem: 'it timed out' }), { rule: 'approver', reason: 'the Approver failed three times running (it timed out).' });
+  assert.equal(job({ failures: 2 }), null, 'asked once more, after the wait');
   assert.equal(job({ failures: 1 }), null);
   assert.equal(job({ stageState: 'blocked' }).rule, 'blocked');
   assert.equal(job({ statusCard: { parked: true } }).rule, 'status');

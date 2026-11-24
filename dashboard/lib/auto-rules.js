@@ -189,12 +189,15 @@ function gateStop(input) {
 
 const stageLabel = (id) => STAGES.find((s) => s.id === id)?.label ?? String(id ?? 'this');
 
+/** Failed answers running that stop Auto: the Approver is asked again after the first, and once more after five minutes (runner/auto.js). */
+export const APPROVER_FAILURE_LIMIT = 3;
+
 function jobStop(j) {
   // No stop for migrations in the job's changes (Auto queue Task 11): Starbase applies them itself, only on Auto's own copy of
   // the database, and the crew still can't run one (a database card is refused). triggers is no longer read.
   // No stop for the level: Auto runs an L3 job to PR #1. AUTO_STOP_REASONS.level stays for old audit lines.
   if ((j.step?.count ?? 0) >= 3) return { rule: 'loop', reason: `the ${stageLabel(j.step.stage)} step came back for approval three times without moving on.` };
-  if ((j.failures ?? 0) >= 2) return { rule: 'approver', reason: `the Approver failed twice running (${j.problem ?? 'no usable answer'}).` };
+  if ((j.failures ?? 0) >= APPROVER_FAILURE_LIMIT) return { rule: 'approver', reason: `the Approver failed three times running (${j.problem ?? 'no usable answer'}).` };
   if (j.stageState === 'blocked') return stop('blocked');
   if (j.statusCard) return stop('status');
   return null;
