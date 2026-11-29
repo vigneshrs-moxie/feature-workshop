@@ -384,3 +384,23 @@ test('the shared checks checkout is cleaned when the job changes: nothing job A 
   assert.deepEqual(seen.map(([d, f, n]) => [d === w.A.dir ? 'A' : 'B', f, n]), [['A', false, false], ['A', true, true], ['B', false, false]], 'A\'s second run keeps its own; B finds none of it');
   void a2;
 });
+
+test('before each run, what an earlier run left in that checkout is ended: the job\'s checkout and the base\'s (third look, H)', async () => {
+  const ends = [];
+  const w = world();
+  const c = createAutoChecks({ run: async () => ({ code: 0, output: '' }), git: runGit, stateDir: w.p.stateDir, beforeRun: async (place) => { ends.push(place); } });
+  commit(w.one.worktree, 'x.txt', '1');
+  await c.look(w.A); await c.idle();
+  assert.ok(ends.length >= 1 && ends.every((x) => x.startsWith(`${fs.realpathSync(w.p.stateDir)}-checks/`)), ends.join(', '));
+  // A failing first look runs at the base too: its checkout is ended first as well.
+  const ends2 = [];
+  const failing = createAutoChecks({ run: async (call) => (call.argv.join(' ') === 'npm run check' ? FAIL('a.test.ts') : { code: 0, output: '' }), git: runGit, stateDir: w.p.stateDir, beforeRun: async (place) => { ends2.push(path.basename(place)); }, now: () => new Date() });
+  commit(w.one.worktree, 'y.txt', '2');
+  await failing.look(w.A); await failing.idle();
+  assert.ok(ends2.some((n) => n.startsWith('job-')) && ends2.some((n) => n.startsWith('base-')), ends2.join(', '));
+  // One that throws holds nothing up.
+  const throwing = createAutoChecks({ run: async () => ({ code: 0, output: '' }), git: runGit, stateDir: w.p.stateDir, beforeRun: async () => { throw new Error('no ps'); } });
+  commit(w.one.worktree, 'z.txt', '3');
+  await throwing.look(w.A); await throwing.idle();
+  assert.equal((await throwing.look(w.A)).state, 'green');
+});

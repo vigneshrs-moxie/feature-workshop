@@ -2602,6 +2602,8 @@ export async function createRunner(config) {
     // Where the branch left the org's main, as its level is judged; the record's base when git can't say.
     baseOf: async (job, w, sha) => { const main = await orgMainOf(w.worktree, w.gitCommonDir); return main ? git.mergeBase(w.worktree, sha, main) : null; },
     changed: () => { invalidate(); setTimeout(() => { auto.pass(); }, 300).unref?.(); },
+    // Before each run: what an earlier run left running in that checkout, or with its temp folder, is ended (third look, H).
+    beforeRun: async (place) => { if (process.platform === 'darwin') await (config.endLeftovers ?? endLeftovers)({ worktree: place, temp: makeLockTemp({ featureDir: place }) }); },
   });
   const auto = createAuto({
     read: autoJobs, update: updateAuto, state: { audit: auditAuto, auditFor: (...a) => state.auditFor(...a) }, notify: autoNotify, askApprover: askForAuto,

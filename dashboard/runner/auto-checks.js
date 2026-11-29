@@ -88,8 +88,10 @@ export async function commandsOf({ checks = [], app = null, sha, base, scriptsAt
  *   profileOf(job)   { checks, app, setup } of the repository's profile; a throw: it can't be read
  *   baseOf(job, workspace, sha)   the commit the branch started from; null or a throw: the record's own
  *   changed(dir)     a job's checks began or ended
+ *   beforeRun(place) before each run in a checkout of Starbase's: ends what an earlier run left running there (the runner's
+ *                    endLeftovers for that checkout and its temp folder, third look H); a throw is logged and holds nothing up
  */
-export function createAutoChecks({ run, git, stateDir, now = () => new Date(), profileOf = async () => ({}), baseOf = async () => null, changed = () => {} }) {
+export function createAutoChecks({ run, git, stateDir, now = () => new Date(), profileOf = async () => ({}), baseOf = async () => null, changed = () => {}, beforeRun = async () => {} }) {
   const file = path.join(stateDir, 'auto-checks.json');
   // green: `${dir}@${sha}` -> when; installed: a checkout's folder -> its lock file's blob; pushed: dir -> the commit Starbase
   // last pushed; counted: `${dir}@${sha}` -> a red of that commit was counted toward the three; waiting: dir -> the commit a
@@ -164,11 +166,17 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
     return end;
   }
 
+  /** What an earlier run left running in this checkout is ended first: a child that left its group could forge this run's result. */
+  async function ending(place) {
+    try { await beforeRun(place); } catch (err) { console.error(`auto checks: what ran before in ${path.basename(place)} could not be ended: ${err.message}`); }
+  }
+
   /** The names that failed, [] for none. In Starbase's own checkout of the commit. */
   async function check(job) {
     const { dir, sha, commands, gitCommonDir } = job;
     // One checkout per repository, reused by every job (the checks run one at a time); per-job ones are not made any more.
     const place = await checkout({ name: `job-${plainName(path.dirname(gitCommonDir))}-${hash(gitCommonDir)}`, sha, gitCommonDir });
+    await ending(place);
     await cleanFor(place, dir);
     const at = { ...job, worktree: place };
     const failed = [];
@@ -248,6 +256,7 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
   async function atBase({ base, gitCommonDir, sha, setup: setupFor = [] }, c, log) {
     if (!SHA.test(base ?? '') || base === sha) return null;
     const place = await checkout({ name: `base-${plainName(path.dirname(gitCommonDir))}-${hash(gitCommonDir)}`, sha: base, gitCommonDir });
+    await ending(place);
     const at = { dir: null, worktree: place, gitCommonDir, sha: base };
     const where = `, at the starting commit ${base.slice(0, 7)}`;
     for (const i of await installs(at, [c], log, where)) if (i.failed.length) throw new Error('npm ci failed there');
