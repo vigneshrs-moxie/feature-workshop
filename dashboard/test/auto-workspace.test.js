@@ -392,9 +392,10 @@ test('the page shows the repository, worktree, branch and base from the start, f
   await fs.writeFile(path.join(dir, 'status.json'), JSON.stringify({ schema_version: 2, slug: SLUG, title: 'x', stage: 'plan', stage_state: 'working', repo: { path: w.place(SLUG) }, branch: 'feature/other', worktree: w.repo, ticket: { key: 'ORBIT-526' }, updated_at: new Date().toISOString() }));
   j = await look();
   assert.deepEqual(facts(j), [w.repo, w.place(SLUG), BRANCH, w.base, false]);
-  // Yours again: the job's records come first, as for any job.
+  // Changed by the final fix wave (item 2): Auto off, it is still Starbase's record, never the folders status.json names
+  // (locked code could have written it to point Starbase's own git show at a folder of its making).
   await w.handle({ type: 'auto', slug: SLUG, on: false });
-  assert.equal((await look()).branch, 'feature/other');
+  assert.deepEqual(facts(await look()).slice(0, 3), [w.repo, w.place(SLUG), 'feature/other'], 'its branch name may come from status.json; never a folder');
 });
 
 test('a job whose worktree is gone, or whose record is not whole: its replies are refused in words, and never run in the main checkout', { skip, timeout: 60_000 }, async (t) => {
@@ -464,16 +465,20 @@ test('a restart of a job on another branch than its workspace\'s: that branch on
   await assert.rejects(w.handle({ type: 'restart', slug: SLUG, model: FABLE }), /already on the remote \(moxie\)/);
 });
 
-test('locateJob: your own choice wins; the workspace before status.json while locked, after it once Auto is off', { skip, timeout: 30_000 }, async (t) => {
+test('locateJob: your own choice wins; for a job that was ever locked, only the workspace, on or off: never status.json\'s folders', { skip, timeout: 30_000 }, async (t) => {
   const w = await world(t);
   const workspace = { repoPath: w.repo, worktree: '/w/place', branch: BRANCH, now: true };
   const at = async (clues) => { const l = await locateJob({ slug: SLUG, title: 'x', sessionCwds: [], knownRepos: [], ...clues }); return [l.path, l.branch, l.worktree, l.branchGuessed]; };
   assert.deepEqual(await at({ workspace }), [w.repo, BRANCH, '/w/place', false]);
   assert.deepEqual(await at({ workspace, statusBranch: 'feature/o', statusWorktree: '/o' }), [w.repo, BRANCH, '/w/place', false]);
   assert.deepEqual(await at({ workspace, override: { branch: 'mine' } }), [w.repo, 'mine', '/w/place', false]);
+  // Changed by the final fix wave (item 2): once Auto is off, status.json (which the lock could write) still names no folder.
   const off = { ...workspace, now: false };
-  assert.deepEqual(await at({ workspace: off, statusBranch: 'feature/o', statusWorktree: '/o' }), [w.repo, 'feature/o', '/o', false]);
+  assert.deepEqual(await at({ workspace: off, statusBranch: 'feature/o', statusWorktree: '/o', statusRepo: '/o' }), [w.repo, 'feature/o', '/w/place', false], 'a branch name, not a folder');
   assert.deepEqual(await at({ workspace: off }), [w.repo, BRANCH, '/w/place', false]);
+  assert.deepEqual(await at({ workspace: off, sessionCwds: ['/o'], wsText: 'worktree /o', specPath: '/o/spec.md', wsRepository: { path: '/o', branch: 'feature/o' } }), [w.repo, BRANCH, '/w/place', false]);
+  // A record that is not whole: no folder at all.
+  assert.deepEqual(await at({ workspace: { broken: true, now: true }, statusRepo: w.repo, statusWorktree: '/o', statusBranch: 'feature/o' }), [null, null, null, false]);
 });
 
 test('recentRepos: a locked job\'s session counts for its main checkout, not as a repository of its own', { skip, timeout: 30_000 }, async (t) => {

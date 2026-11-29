@@ -20,28 +20,43 @@ const WITH_HOOKS = new Set(['push', 'commit', 'merge', 'rebase', 'cherry-pick', 
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 const FETCH_ONLY = ['-c', 'fetch.unpackLimit=1', '-c', 'fetch.recurseSubmodules=false'];
 
-/** The git command in these arguments: the first word that is no option of git's own. */
-function commandOf(args) {
+// A diff can start programs too: a textconv driver or an external diff named in the repository's settings and picked by a
+// .gitattributes line, both of which a job's folder can hold (a bare repository made in its private folder, say). So every
+// show, diff and log Starbase runs gets --no-textconv --no-ext-diff, put straight after the command's name.
+const DIFFS = new Set(['show', 'diff', 'log', 'whatchanged', 'format-patch']);
+const NO_DIFF_PROGRAMS = ['--no-textconv', '--no-ext-diff'];
+
+/** Where the git command is in these arguments: the first word that is no option of git's own (-1 for none). */
+function commandAt(args) {
   for (let k = 0; k < args.length; k++) {
     const x = String(args[k]);
     if (x === '-C' || x === '-c' || x === '--git-dir' || x === '--work-tree' || x === '--namespace') k += 1;
-    else if (!x.startsWith('-')) return x;
+    else if (!x.startsWith('-')) return k;
   }
-  return '';
+  return -1;
 }
+/** The git command in these arguments, or ''. */
+const commandOf = (args) => { const k = commandAt(args); return k < 0 ? '' : String(args[k]); };
 const settingsFor = (args) => {
   const command = commandOf(args);
   return [...NO_FSMONITOR, ...(WITH_HOOKS.has(command) ? [] : NO_HOOKS), ...(command === 'fetch' ? FETCH_ONLY : [])];
 };
+/** The arguments with the settings first, and a show, diff or log told to start no diff program. */
+const argsFor = (args) => {
+  const k = commandAt(args);
+  const out = [...args];
+  if (k >= 0 && DIFFS.has(String(args[k]))) out.splice(k + 1, 0, ...NO_DIFF_PROGRAMS);
+  return [...settingsFor(args), ...out];
+};
 
 /** git through execFile (args, options, callback as execFile takes them), with core.fsmonitor off, and the hooks too unless the command is one of WITH_HOOKS. */
 export function execGit(args, options, callback) {
-  return execFile('git', [...settingsFor(args), ...args], options, callback);
+  return execFile('git', argsFor(args), options, callback);
 }
 
 /** git through execFileSync (args, options), as execGit: its stdout. */
 export function execGitSync(args, options) {
-  return execFileSync('git', [...settingsFor(args), ...args], options);
+  return execFileSync('git', argsFor(args), options);
 }
 
 /**

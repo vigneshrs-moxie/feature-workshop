@@ -265,3 +265,37 @@ test('every gh spawn Starbase makes carries noFsmonitorEnv', () => {
   const runner = helper.slice(helper.indexOf('export function ghRunner('), helper.indexOf('const defaultGh'));
   assert.match(runner, /execFile\([^\n]*env: noFsmonitorEnv\(/, 'ghRunner hands gh noFsmonitorEnv');
 });
+
+// A diff can start programs too: a textconv driver and an external diff named in the repository's settings and picked by a
+// .gitattributes line. Starbase's own show, diff and log start neither (final fix wave, item 2).
+test('Starbase\'s show, diff and log start no textconv or external diff program', { skip: onWindows }, async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'starbase-textconv-')));
+  const repo = path.join(root, 'repo');
+  const marker = path.join(root, 'diff-program-ran');
+  const prog = path.join(root, 'run.sh');
+  fs.writeFileSync(prog, `#!/bin/sh\ntouch '${marker}'\ncat "$1" 2>/dev/null\n`, { mode: 0o755 });
+  fs.mkdirSync(repo);
+  const g = (...a) => execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', repo, ...a], { stdio: 'pipe' }).toString();
+  g('init', '-q', '-b', 'main');
+  g('config', 'user.email', 't@example.invalid'); g('config', 'user.name', 'T');
+  fs.writeFileSync(path.join(repo, '.gitattributes'), '* diff=p\n');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  g('add', '.'); g('commit', '-qm', 'a');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'b\n');
+  g('commit', '-qam', 'b');
+  g('config', 'diff.p.textconv', prog);
+  g('config', 'diff.external', prog);
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'c\n');
+  // Plain git runs the program here: the setup bites.
+  execFileSync('git', ['-C', repo, 'show', 'HEAD'], { stdio: 'pipe' });
+  assert.ok(fs.existsSync(marker), 'plain git show starts the program');
+  fs.unlinkSync(marker);
+  const { show } = await import('../lib/git.js');
+  const one = await show(repo, g('rev-parse', 'HEAD').trim());
+  assert.match(one.patch ?? JSON.stringify(one), /-a\n\+b|\+b/);
+  await runGit(['-C', repo, 'diff']);
+  await runGit(['-C', repo, 'diff', 'HEAD~1', 'HEAD']);
+  await runGit(['-C', repo, 'log', '-p', '-2']);
+  execGitSync(['-C', repo, 'show', '--stat', 'HEAD']);
+  assert.equal(fs.existsSync(marker), false);
+});

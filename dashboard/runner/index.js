@@ -695,7 +695,8 @@ export async function createRunner(config) {
     // A folder restarted (lib/restart.js) holds a new job: the old job's session logs are not its own.
     const restartedAt = restartTimes(await state.auditAll());
     // The locked jobs' worktrees and branches: Starbase's own record of them, not a guess (lib/locate.js).
-    const workspaces = Object.fromEntries(Object.entries(saved).map(([k, v]) => [k, knownWorkspace(v?.auto)]).filter(([, w]) => w));
+    // A record that says locked but is not whole: { broken: true }, no folder at all (never status.json's instead).
+    const workspaces = Object.fromEntries(Object.entries(saved).map(([k, v]) => [k, knownWorkspace(v?.auto) ?? (saysLocked(v?.auto) ? { broken: true, now: true } : null)]).filter(([, w]) => w));
     const list = await loadFeatures({ featuresDir: FEATURES_DIR, sessionIndex, overrides, knownRepos: await repoList(), restartedAt, workspaces });
     // Jobs you marked done or dropped (kept in the dashboard's own state; the job's records are untouched).
     for (const f of list) f.closed = saved[f.dir]?.closed ?? null;

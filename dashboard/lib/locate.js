@@ -149,9 +149,12 @@ export function guessWords(f) {
  * clues: { slug, title, statusRepo, statusBranch, statusWorktree, wsRepository: {path, branch}, wsText,
  *          specPath, sessionCwds[], override: {repoPath, branch}, knownRepos[],
  *          workspace: {repoPath, worktree, branch, now} | null }
- * workspace: a locked job's, from Starbase's own record (lib/auto.js workspaceOf). While it is locked now (now: true) it
- * wins over everything the job writes, and only your own choice of repository or branch wins over it; once Auto is off
- * the job's records come first again, and it fills in what they don't say. It is never a guess.
+ * workspace: a job's that was ever locked, from Starbase's own record (lib/auto.js workspaceOf), on or off. It is the only
+ * place its repository and worktree come from (and its branch while locked; once Auto is off status.json's branch name comes
+ * first, a name and never a folder): nothing the job writes (status.json, workflow-status.md, the spec,
+ * its sessions' folders) is read for them, since locked code could write those to send Starbase's own git into a folder of
+ * its making (final review, escape 2). Only your own choice of repository or branch wins over it. A record that is not
+ * whole comes as { broken: true }: no folder at all. It is never a guess.
  * Returns { path, source, branch, branchSource, branchGuessed, worktree, checkoutBranch, branchExists }.
  * branchGuessed: the branch came from a name match in git or from a branch the workflow-status.md text only
  * mentions, not from your choice, status.json or the Repository field (false with no branch).
@@ -165,14 +168,20 @@ export async function locateJob(clues) {
     const root = await repoRootOf(candidate);
     return root ? { path: root, source } : null;
   };
+  if (ws) {
+    const repo = (await pick(clues.override?.repoPath, 'your choice')) ?? (ws.broken ? null : await pick(ws.repoPath, 'Starbase made its worktree'));
+    // The branch is a name, not a folder: once Auto is off, status.json's comes before the record's, as for any job.
+    const [branch, branchSource] = [[clues.override?.branch, 'your choice'], [ws.now || ws.broken ? null : clues.statusBranch, 'status.json'], [ws.broken ? null : ws.branch, 'Starbase made it']].find(([b]) => b) ?? [null, null];
+    const wts = repo ? await worktrees(repo.path) : [];
+    const branchExists = Boolean(repo && branch && (await localBranches(repo.path)).includes(branch));
+    return { path: repo?.path ?? null, source: repo?.source ?? null, branch, branchSource, branchGuessed: false, branchExists, worktree: ws.broken ? null : ws.worktree ?? null, checkoutBranch: wts.find((w) => w.path === repo?.path)?.branch ?? null, tried };
+  }
   let repo =
     (await pick(clues.override?.repoPath, 'your choice')) ??
-    (await pick(ws?.now ? ws.repoPath : null, 'Starbase made its worktree')) ??
     (await pick(clues.statusRepo, 'status.json')) ??
     (await pick(clues.statusWorktree, 'status.json worktree')) ??
     (await pick(clues.wsRepository?.path, 'workflow-status.md')) ??
     (await pick(clues.specPath, 'the spec’s location')) ??
-    (await pick(ws?.repoPath, 'Starbase made its worktree')) ??
     null;
   if (!repo) {
     for (const p of pathsIn(clues.wsText)) {
@@ -207,7 +216,7 @@ export async function locateJob(clues) {
     const w = words(b).filter((x) => !skip.has(x));
     return w.filter((x) => slugWords.has(x)).length >= 2;
   };
-  const told = [[clues.override?.branch, 'your choice'], [ws?.now ? ws.branch : null, 'Starbase made it'], [clues.statusBranch, 'status.json'], [ws?.branch, 'Starbase made it']].find(([b]) => b);
+  const told = [[clues.override?.branch, 'your choice'], [clues.statusBranch, 'status.json']].find(([b]) => b);
   let branch = told?.[0] ?? null;
   let branchSource = told?.[1] ?? null;
   let branchGuessed = false;
@@ -254,7 +263,7 @@ export async function locateJob(clues) {
     const wts = await worktrees(repo.path);
     checkoutBranch = wts.find((w) => w.path === repo.path)?.branch ?? null;
     const wt = branch ? wts.find((w) => w.branch === branch) : null;
-    worktree = (ws?.now ? ws.worktree : null) ?? clues.statusWorktree ?? ws?.worktree ?? (wt && wt.path !== repo.path ? wt.path : null);
+    worktree = clues.statusWorktree ?? (wt && wt.path !== repo.path ? wt.path : null);
   }
   return { path: repo?.path ?? null, source: repo?.source ?? null, branch, branchSource, branchGuessed, branchExists, worktree, checkoutBranch, tried };
 }

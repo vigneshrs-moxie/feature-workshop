@@ -567,6 +567,8 @@ export async function loadFeatures({ featuresDir, sessionIndex, now = Date.now()
     f.repoPath = f.locate.path ?? f.repoPath;
     f.branch = f.locate.branch ?? f.branch;
     f.worktree = f.locate.worktree ?? f.worktree;
+    // A job that was ever locked: its folders are Starbase's record only (locateJob), never the ones its status.json names.
+    if (workspaces[f.dir]) Object.assign(f, { repoPath: f.locate.path, worktree: f.locate.worktree, statusRepo: null, statusWorktree: null });
     // The review walkthrough page for the job's branch (the review-walkthrough skill), if one was built.
     // None for a branch only guessed (ownBranch): the page built for it may be another job's.
     f.walkthrough = await walkthroughInfo({ ...f, branch: ownBranch(f) });
