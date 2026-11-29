@@ -56,7 +56,7 @@ import { autoHas, groupCards, laneFor } from '../lib/snapshot.js';
 import { FINISH_LINES, FINISH_LINE_INFO, finishLineReached } from '../lib/finish.js';
 import { NUDGE_IDS, nudgesFor } from '../lib/nudges.js';
 import { buildThread, pageThread } from '../lib/thread.js';
-import { DECISIONS_FILE, autoLines, briefNames, decisionLog, decisionRows, localDay, orbitCopy, writeDecisionsFile } from '../lib/decisions.js';
+import { DECISIONS_FILE, autoLines, briefNames, decisionLog, decisionRows, localDay, orbitCopy, writeDecisionsFile, writeRepoCopy } from '../lib/decisions.js';
 import { typicalRuns } from '../lib/run-typical.js';
 import { proofStamp } from '../lib/proof.js';
 import { suggestLevel, changedPaths, diffSummary } from '../lib/levels.js';
@@ -120,7 +120,9 @@ import { commentKey, itemSummary, lookAt, noteFeedback, readFeedback } from '../
 import { ReviewRefused, createReviewRounds, gitRead, readRounds } from '../lib/review-round.js';
 import { ACTION_NUDGE, prLines, readDue, tellMerges as tellMergesFor, unpushedOf } from '../lib/pr-lines.js';
 import { makeLock } from '../lib/locked-session.js';
-import { BuildQueue, buildLine, buildProfile, busyPorts, runBuild } from '../lib/build-lock.js';
+import { BuildQueue, buildLine, buildProfile, busyPorts, runBuild, runLocked } from '../lib/build-lock.js';
+import { makeLockTemp } from '../lib/auto-lock.js';
+import { createAutoChecks } from './auto-checks.js';
 import { WriteRefused, createGhWrite, yes as ghYes } from '../lib/gh-write.js';
 import { askMessage, checkMessage, createPrComments, fixMessage, markCheck, markPosted, markRows, readKept } from '../lib/pr-comments.js';
 import { createSiteLink, siteTokenStore } from './site-link.js';
@@ -2470,6 +2472,23 @@ export async function createRunner(config) {
     const w = waitingMessages.get(dir);
     return flushing.has(dir) || Boolean(w && !w.toBox) || Boolean(limits.heldFor(dir));
   }
+  // Never past red: a locked job's checks before PR #1, run by Starbase under the job's build profile (runner/auto-checks.js).
+  const autoChecks = createAutoChecks({
+    git: git.runGit, stateDir: state.dir,
+    run: async ({ dir, worktree, gitCommonDir, cwd, argv, env: more, build, timeout }) => {
+      const temp = makeLockTemp({ featureDir: dir ?? worktree }); // the starting commit's worktree has its own
+      const profile = () => buildProfileFor({ worktree, gitCommonDir, temp });
+      return (build ? runBuild : runLocked)({ cwd, argv, env: more, places: { worktree, temp }, queue: build ? buildQueue : null, profile, timeout });
+    },
+    profileOf: async (job) => {
+      const hit = local.registry ? await local.registry.profileFor(path.dirname(workspaceOf(job.auto).gitCommonDir)).catch(() => null) : null;
+      const profile = hit?.ok ? hit.profile : null;
+      return { checks: profile?.checks ?? [], app: profile?.tryIt?.app ?? null };
+    },
+    // Where the branch left the org's main, as its level is judged; the record's base when git can't say.
+    baseOf: async (job, w, sha) => { const main = await orgMainOf(w.worktree, w.gitCommonDir); return main ? git.mergeBase(w.worktree, sha, main) : null; },
+    changed: () => { invalidate(); setTimeout(() => { auto.pass(); }, 300).unref?.(); },
+  });
   const auto = createAuto({
     read: autoJobs, update: updateAuto, state: { audit: auditAuto, auditFor: (...a) => state.auditFor(...a) }, notify: autoNotify, askApprover: askForAuto,
     ...(typeof testHooks?.autoWait === 'function' ? { wait: testHooks.autoWait } : {}), // tests only: a card's five minutes before the third ask
@@ -2522,6 +2541,14 @@ export async function createRunner(config) {
     },
     // The Foreman suggests L1, L2 or L3 above the job's level: applied before the gate is answered (raise only).
     recording: (job) => local_.evidence.recordingState(job.slug), // how its recording stands, for the go-ahead to PR #1
+    checks: autoChecks,
+    // Green checks: the job's decisions file, then its copy in the worktree (a ticket's job only); the crew commits it.
+    decisions: async (job) => {
+      const f = await jobOf(job.slug);
+      await writeDecisions(f);
+      const r = await writeRepoCopy({ jobDir: f.dir, worktree: workspaceOf(f.auto ?? job.auto).worktree });
+      if (!r.ok && r.code !== 'no-ticket') console.warn(`Auto: the decisions file of ${f.slug} was not written into its worktree: ${r.reason}`);
+    },
     raiseLevel: async (job, level) => {
       const f = await featureBySlug(job.slug);
       if (f) await setLevelAutomatically(f, level, { how: 'chose', note: `Level set to L${level} automatically (Foreman L${level}; the higher one wins).`, rules: null, foreman: level });

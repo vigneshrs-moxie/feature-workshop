@@ -21,6 +21,9 @@
 //   state               audit() and auditFor()
 //   notify(n)           one notification { level, title, body, slug, key }
 //   stopping(slug, on)  Auto is about to write (on) or has finished writing (off) a stop and its notice: the job is not told "waiting" meanwhile
+//   checks              runner/auto-checks.js: look(job) -> { state: 'off' | 'dirty' | 'queued' | 'running' | 'green' | 'red', sha, failed },
+//                       again(dir, sha) once a red commit has been acted on; none given: no checks (a job with no workspace record never has them)
+//   decisions(job)      write the job's decisions file into its worktree (green checks, before the go-ahead to PR #1); a throw is logged
 //   recording(job)      how the job's recording stands: { state: 'off' | 'none' | 'queued' | 'running' | 'done' | 'failed',
 //                       passed, total, reason } (runner/evidence.js recordingState)
 //   now()               a Date, for tests
@@ -46,10 +49,16 @@
 // opens PR #1 waits while the job's recording is queued or running, at most RECORDING_WAIT_MS, and its note says how it went
 // (readyForPr1, lib/auto-log.js recordingLine).
 //
+// Never past red (hands-off Auto, section 2): before that, for a job with a locked workspace, Starbase runs its checks on the
+// worktree's commit (runner/auto-checks.js). While they run the go-ahead waits, as for a recording, and nobody is told. Red:
+// Carry on with the names of what failed, and the third red in a job stops Auto. Changes not committed: Carry on "commit
+// your work first", with nothing run. Green: Starbase writes the job's decisions file into the worktree, then the go-ahead
+// goes as before.
+//
 // Everything Auto writes is an audit line { action: 'auto', what, stage, asked, chose, why, ... } and
 // nothing reaches the Foreman but through decide.gate, decide.carryOn and decide.resume, each by 'auto'.
 
-import { AUTO_CARDS_PER_REPLY, AUTO_MARK, AUTO_REFUSALS_PER_REPLY, CARRY_ON_KIND, CARRY_ON_LIMIT, CUT_OFF_LIMIT, OWN_SENDS, REFUSED_RULES, YOURS_NOW, blockedOnLine, blockedWhy, carryOnText, decidedSinceCarryOn, endedSince, finishBody, hisWordsLast, oneLine, refuseNote, refuseReason, wroteWhileWaiting } from '../lib/auto.js';
+import { AUTO_CARDS_PER_REPLY, AUTO_MARK, AUTO_REFUSALS_PER_REPLY, CARRY_ON_KIND, CARRY_ON_LIMIT, CUT_OFF_LIMIT, OWN_SENDS, REFUSED_RULES, YOURS_NOW, blockedOnLine, blockedWhy, carryOnText, decidedSinceCarryOn, endedSince, finishBody, hisWordsLast, oneLine, refuseNote, refuseReason, saysLocked, wroteWhileWaiting } from '../lib/auto.js';
 import { APPROVER_FAILURE_LIMIT, AUTO_STOP_REASONS, HIDDEN_PROGRAM_REASON, OUTSIDE_REASONS, autoVerdict, fixedStop, plainPushCard, pr1StepGate, refusedAsWritten, refusedOutright } from '../lib/auto-rules.js';
 import { APPROVER_RETRY_BUDGET_USD, APPROVER_RETRY_WAIT_MS, approverBudget, approverCut, approverModelFor, approverModelName, approverPaths, approverRoots, callPreview, checkAnswer } from '../lib/approver.js';
 import { DECIDING_KINDS } from '../lib/gate.js';
@@ -106,6 +115,15 @@ const STUCK_MS = 10 * 60_000;
 const CARD_RETRY_MS = 60_000;
 /** Why a Carry on is sent to a job nothing moves. */
 const IDLE_WHY = 'Nothing has run on this job for ten minutes and no step waits.';
+/** Why a Carry on is sent before PR #1: the checks Starbase ran on the branch failed, or there is work not committed. */
+const CHECKS_WHY = 'Before PR #1, Starbase ran the checks on the branch\'s last commit. Fix what failed, commit it, then raise the step again.';
+const DIRTY_WHY = 'Commit your work first: the worktree has changes that are not in a commit, and Starbase checks only what is committed before PR #1.';
+const STILL_DIRTY = 'the worktree still had changes that were not committed after a second Carry on, so it needs you.';
+/** The third red in a job stops Auto: the names, cut. */
+const redStop = (failed) => {
+  const names = (failed ?? []).join(', ').replace(/\s+/g, ' ');
+  return { rule: 'loop', reason: `the checks failed three times (${names.length > 300 ? `${names.slice(0, 299)}…` : names || 'no name'}).` };
+};
 /** A card's answer (or refusal) that could not be sent while the card still waits (attendCard). */
 const NOT_SENT = Symbol('not sent');
 const CARRIED_TOO_OFTEN = { rule: 'loop', reason: 'Auto has carried this job on six times, so it needs you.' };
@@ -131,7 +149,7 @@ export const RECORDING_WAIT_MS = 30 * 60_000;
 /** A stage after PR #1: nothing of Auto's own accord goes there. An unknown stage is not. */
 const pastPr1 = (stage) => STAGE_IDS.indexOf(stage) > STAGE_IDS.indexOf('pr1');
 
-export function createAuto({ read, update, decide, askApprover, mark = async () => null, pendingCard = () => null, cardCtx = async () => null, recording = async () => ({ state: 'off' }), raiseLevel = async () => {}, changed = () => {}, freed = () => {}, left = () => {}, state, notify = () => {}, stopping = () => {}, now = () => new Date(), wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref?.(); }) }) {
+export function createAuto({ read, update, decide, askApprover, mark = async () => null, pendingCard = () => null, cardCtx = async () => null, checks = null, decisions = async () => {}, recording = async () => ({ state: 'off' }), raiseLevel = async () => {}, changed = () => {}, freed = () => {}, left = () => {}, state, notify = () => {}, stopping = () => {}, now = () => new Date(), wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref?.(); }) }) {
   let running = null;
   let again = false;
   // An answer the Approver gave that could not be sent "not now" is kept for that job and brief and sent
@@ -153,6 +171,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
   const recordingFrom = new Map(); // dir -> { since, at }
   const pr1Notes = new Map(); // dir -> { brief, notes }
   let waitingRecording = new Set(); // dir
+  const decided = new Map(); // dir -> the green commit whose decisions file was written
 
   /** One pass at a time; a request during one runs once after it. */
   function pass() {
@@ -195,6 +214,8 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
       recordingFrom.delete(job.dir);
       return { ok: true, notes: [] };
     }
+    const red = await checksFirst(job, gate);
+    if (red) return red;
     let made;
     try { made = await recording(job); } catch { made = { state: 'none', reason: 'Starbase could not read how it went' }; }
     if (made?.state === 'queued' || made?.state === 'running') {
@@ -207,6 +228,34 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     }
     const line = recordingLine(made);
     return { ok: true, notes: line ? [line] : [] };
+  }
+
+  /**
+   * The checks before PR #1, for a job with a workspace record: null when the go-ahead may go on (no checks, or green), else
+   * { wait: 'checks' } while they run, or { ok: false } once Carry on went (or Auto stopped). A look that throws stops Auto.
+   */
+  async function checksFirst(job, gate) {
+    if (!checks || !saysLocked(job.auto)) return null;
+    let c;
+    try { c = await checks.look(job); } catch (err) {
+      await stop(job, { rule: 'blocked', reason: `Starbase could not run the checks before PR #1 (${oneLine(err?.message).replace(/\.$/, '') || 'no reason given'}), so it needs you.` });
+      return { ok: false };
+    }
+    if (c?.state === 'off') return null;
+    if (c?.state === 'green') {
+      if (decided.get(job.dir) !== c.sha) {
+        try { await decisions(job); } catch (err) { console.error(`auto decisions (${job.slug}):`, err.message); }
+        decided.set(job.dir, c.sha);
+      }
+      return null;
+    }
+    if (c?.state === 'queued' || c?.state === 'running') return { wait: 'checks' };
+    if (c?.state === 'red') {
+      if (await carryOn(job, needOf.red(gate, c.failed))) checks.again(job.dir, c.sha);
+      return { ok: false };
+    }
+    if (c?.state === 'dirty') { await carryOn(job, needOf.dirty(gate)); return { ok: false }; }
+    return { wait: 'checks' };
   }
 
   async function failedOnGate(job, err) {
@@ -412,7 +461,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     // The go-ahead that opens PR #1 waits for what must be ready first; a later pass looks again. After "you wrote while
     // waiting", so a job he wrote to stops at once. No stuck time is counted (the gate is there) and nobody is told.
     const ready = await readyForPr1(job, gate);
-    if (!ready.ok) { waitingNow.add(job.dir); return null; }
+    if (!ready.ok) { if (ready.wait) waitingNow.add(job.dir); return null; }
     pr1Notes.set(job.dir, { brief: gate.briefNumber, notes: ready.notes });
     // The first brief suggests a stack (Auto queue, Task 12): the ticket is too big for Auto. After every fixed stop and "you
     // wrote while waiting", straight before the Approver is asked: set aside once, on brief 1 only, and never after he has acted
@@ -492,6 +541,9 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
       const why = blockedWhy(job.blockedOn);
       return { key: 'carry-on:blocked', why, hit: stopFor(job, {}, null, { blockedOn: blockedOnLine(job.blockedOn) }), still: (j) => j.stageState === 'blocked' && !asks(gateOf(j)), spent: (c) => c.here > 0 };
     },
+    // Before PR #1 (checksFirst): while the same step waits. The third red in the job stops; changes still not committed after a second Carry on at the same mark stop.
+    red: (gate, failed) => ({ key: 'carry-on:checks', why: CHECKS_WHY, failed, red: true, hit: redStop(failed), still: (j) => gateOf(j)?.briefNumber === gate.briefNumber, spent: (c) => c.red >= 2 }),
+    dirty: (gate) => ({ key: 'carry-on:dirty', why: DIRTY_WHY, hit: { rule: 'blocked', reason: STILL_DIRTY }, still: (j) => gateOf(j)?.briefNumber === gate.briefNumber, spent: (c) => c.here > 1 }),
     idle: () => ({ key: 'carry-on:idle', why: IDLE_WHY, hit: { rule: 'blocked', reason: IDLE }, still: isIdle, spent: (c) => c.idle || c.here > 0, idle: true }),
   };
 
@@ -524,9 +576,10 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     const sameStage = counted !== null && counted.stage === job.stage;
     // A mark that can't be read says nothing is new.
     const nothingNew = sameStage && (at === null || counted.mark === null || counted.mark === at);
-    const here = { here: nothingNew ? counted.here : 0, idle: sameStage && counted.idle === true };
+    const here = { here: nothingNew ? counted.here : 0, idle: sameStage && counted.idle === true, red: counted?.red ?? 0 };
     if (need.spent(here)) return stopHere(need.hit);
-    const next = { total: total + 1, stage: job.stage ?? null, mark: at, here: here.here + 1, idle: here.idle || need.idle === true };
+    const red = here.red + (need.red === true ? 1 : 0);
+    const next = { total: total + 1, stage: job.stage ?? null, mark: at, here: here.here + 1, idle: here.idle || need.idle === true, ...(red ? { red } : {}) };
     let reserved = false;
     await update(job.dir, (prev) => {
       if (prev?.on !== true || prev.stopped) return null;
@@ -535,7 +588,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     });
     if (!reserved) return false;
     try {
-      await decide.carryOn(job, carryOnText({ why: need.why }));
+      await decide.carryOn(job, carryOnText({ why: need.why, failed: need.failed ?? null }));
     } catch (err) {
       const went = (ls) => ls.filter((l) => l.action === 'send' && l.kind === CARRY_ON_KIND).length;
       // Something failed after the message itself had gone: it stays counted.
