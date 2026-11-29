@@ -5,7 +5,8 @@
 //
 //   1. the job's branch is read from git's own files: a plain commit (a loose file of one line, or packed-refs), never a link
 //      or a ref that names another, and the recorded base must be in its history (a rebase onto a newer main keeps it there);
-//   2. the old folder is renamed aside into Starbase's state folder, <stateDir>/locked-leftovers/<slug>-<time>/folder, and the
+//   2. the old folder is renamed aside into Starbase's state folder (its .git file renamed to .git-locked, so no git runs there:
+//      copy files out of it to recover work that was not committed, never run git in it), <stateDir>/locked-leftovers/<slug>-<time>/folder, and the
 //      worktree's git record (.git/worktrees/<id>, with its HEAD, index and any rebase, merge or sequencer state) goes with
 //      it, as git-record. Nothing is deleted; no link is followed (a rename moves the name, never what it points at); the
 //      state folder is on the same volume, or the rename fails and nothing moved;
@@ -152,6 +153,10 @@ export async function freshWorktree({ workspace, stateDir, slug, now = new Date(
   try {
     if (folder) { fs.renameSync(worktree, path.join(aside, 'folder')); moved.push([worktree, path.join(aside, 'folder')]); }
     if (record) { fs.renameSync(gitDir, path.join(aside, 'git-record')); moved.push([gitDir, path.join(aside, 'git-record')]); }
+    // The old folder's .git file still names the record the fresh worktree takes over: renamed, so no git runs there by
+    // accident (second fix wave, C). A rename moves the name, never what a link points at.
+    const pointer = path.join(aside, 'folder', '.git');
+    if (folder && lstat(pointer)) { fs.renameSync(pointer, path.join(aside, 'folder', '.git-locked')); moved.push([pointer, path.join(aside, 'folder', '.git-locked')]); }
   } catch (err) {
     putBack();
     fail(`The job's worktree could not be moved aside (${err?.code === 'EXDEV' ? 'Starbase\'s state folder is on another disk' : said(err)}).`);

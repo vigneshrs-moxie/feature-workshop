@@ -71,6 +71,10 @@ test('the planted hook, program, rebase and HEAD at main all go aside; the fresh
   assert.ok(fs.existsSync(path.join(out.aside, 'folder', '.husky', '_', 'pre-commit')));
   assert.ok(fs.existsSync(path.join(out.aside, 'git-record', 'rebase-merge', 'git-rebase-todo')));
   assert.equal(fs.readFileSync(path.join(out.aside, 'git-record', 'HEAD'), 'utf8'), 'ref: refs/heads/main\n');
+  // No git runs in the old folder by accident: its .git file is .git-locked now (second fix wave, C).
+  assert.equal(fs.existsSync(path.join(out.aside, 'folder', '.git')), false);
+  assert.match(fs.readFileSync(path.join(out.aside, 'folder', '.git-locked'), 'utf8'), /^gitdir: /);
+  assert.throws(() => execFileSync('git', ['-C', path.join(out.aside, 'folder'), 'rev-parse', '--git-dir'], { stdio: 'pipe', env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(out.aside) } }), 'not a git folder');
   // git knows one worktree at the place, the fresh one, and the next commit there goes on the job's branch.
   assert.equal(w.g(w.repo, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l === `worktree ${w.worktree}`).length, 1);
   fs.writeFileSync(path.join(w.worktree, 'more.txt'), 'x\n');
@@ -130,6 +134,7 @@ test('a fresh worktree that can\'t be made puts the old folder and its record ba
   };
   await assert.rejects(w.swap({ git: failing }), /could not be made .*made up.*back in place/);
   assert.ok(fs.existsSync(path.join(w.worktree, 'node_modules', '.bin', 'lint-staged')));
+  assert.ok(fs.lstatSync(path.join(w.worktree, '.git')).isFile(), 'its .git file is back too');
   assert.ok(fs.existsSync(path.join(w.gitDir, 'rebase-merge')));
 });
 
