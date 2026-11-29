@@ -159,6 +159,11 @@ export function WorkflowSettings({ children }: { children?: ReactNode }) {
             Run Auto jobs in a locked workspace
           </label>
           <p className="muted settings-note-under">Commands run inside the job’s own folder; only pushes and pull requests leave it. Applies to jobs started from now on.</p>
+          <label className="check">
+            <Choice type="checkbox" checked={w.autoLockRecord === true} onChange={(e) => void save({ autoLockRecord: e.currentTarget.checked }, 'auto-lock')} />
+            Record evidence in locked Auto jobs
+          </label>
+          <p className="muted settings-note-under">Off: nothing is recorded, and Starbase never copies your settings file into the job’s folder.</p>
         </SettingGroup>
         <SettingGroup className="workflow-choice" disabled={busy} setting="auto-effort" title="Auto effort" saved={<Saved tick={saved.tick('auto-effort')} />}>
           <Segmented<AutoEffort>

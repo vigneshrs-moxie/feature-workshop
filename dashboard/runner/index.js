@@ -4363,11 +4363,12 @@ export async function createRunner(config) {
         let w = body.workflow;
         if (!w || typeof w !== 'object' || Array.isArray(w)) throw new HttpError(400, 'The workflow settings must be an object.');
         const keys = Object.keys(w);
-        for (const k of keys) if (!['finishLine', 'wireframes', 'clarify', 'autoLevel', 'countClaudeCode', 'inboxSuggest', 'autoStart', 'autoLock', 'autoEffort'].includes(k)) throw new HttpError(400, `Unknown workflow setting: ${String(k).slice(0, 40)}.`);
-        if (!keys.length) throw new HttpError(400, 'Send a workflow setting to change: finishLine, wireframes, clarify, autoLevel, inboxSuggest, autoStart, autoLock, autoEffort or countClaudeCode.');
+        for (const k of keys) if (!['finishLine', 'wireframes', 'clarify', 'autoLevel', 'countClaudeCode', 'inboxSuggest', 'autoStart', 'autoLock', 'autoLockRecord', 'autoEffort'].includes(k)) throw new HttpError(400, `Unknown workflow setting: ${String(k).slice(0, 40)}.`);
+        if (!keys.length) throw new HttpError(400, 'Send a workflow setting to change: finishLine, wireframes, clarify, autoLevel, inboxSuggest, autoStart, autoLock, autoLockRecord, autoEffort or countClaudeCode.');
         if (w.autoLevel !== undefined && typeof w.autoLevel !== 'boolean') throw new HttpError(400, 'Choose the level for me: on or off.');
         if (w.inboxSuggest !== undefined && typeof w.inboxSuggest !== 'boolean') throw new HttpError(400, 'Suggest what to start next: on or off.');
         if (w.autoLock !== undefined && typeof w.autoLock !== 'boolean') throw new HttpError(400, 'Run Auto jobs in a locked workspace: on or off.');
+        if (w.autoLockRecord !== undefined && typeof w.autoLockRecord !== 'boolean') throw new HttpError(400, 'Record evidence in locked Auto jobs: on or off.');
         if (w.autoEffort !== undefined && !AUTO_EFFORTS.includes(w.autoEffort)) throw new HttpError(400, 'Auto effort: Low, Medium or High.');
         if (w.autoStart !== undefined) {
           const a = w.autoStart;
@@ -4833,7 +4834,7 @@ export async function createRunner(config) {
     /** Settings → Repos (site/routes-repos.js): the registry's list, add, remove and check. On a first start the list is seeded from the recent repositories. */
     // A repository added or forgotten is a settings change: the site link offers the website's Start form the new list.
     repos: ((door) => ({ ...door, add: async (x) => afterRepoChange(await door.add(x)), remove: async (p) => afterRepoChange(await door.remove(p)) }))(reposDoor(local.registry, { recent: () => repoList() })),
-    evidence: (await import('./evidence.js')).evidenceRunner({ jobs: features, local, state, events, on, demo: DEMO, env, onAutoDbProblem }), // evidence at the test stage: runner/evidence.js, site/routes-evidence.js
+    evidence: (await import('./evidence.js')).evidenceRunner({ jobs: features, local, state, events, on, demo: DEMO, env, onAutoDbProblem, lockedRecording: async () => (await state.getSettings()).workflow.autoLockRecord === true }), // evidence at the test stage: runner/evidence.js, site/routes-evidence.js
     /** Pasted pictures for pin notes (Task 17): saved in the job's own folder (lib/pictures.js, site/routes-pictures.js). */
     pictures: {
       save: async (slug, bytes) => savePicture((await jobOf(slug)).dir, bytes),

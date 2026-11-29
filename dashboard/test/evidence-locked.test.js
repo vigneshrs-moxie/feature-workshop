@@ -58,7 +58,7 @@ const tries = {
 };
 const ALLOWED = { worktree: 'done', tmp: 'done', ownHome: 'done', inRun: 'done' };
 
-function world({ locked = true, tries = true } = {}) {
+function world({ locked = true, tries = true, lockedRecording } = {}) {
   const p = places({ name: 'evidence-locked-' });
   const j = p.jobs[0];
   const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
@@ -88,7 +88,7 @@ fs.writeFileSync(config.reporter.find((r) => r[0] === 'json')[1].outputFile, fs.
   const local = new LocalRunner({ state, registry: { profileFor: async () => ({ ok: true, profile, file: path.join(p.main, 'starbase.md'), source: 'repo' }) } });
   const runs = [];
   const door = evidenceRunner({
-    jobs: async () => [f], local, state: { dir: p.stateDir, audit: async () => {} }, events: { emit: () => {} }, on: () => {}, env: { STARBASE_PLAYWRIGHT: path.join(tools, 'pw.mjs') }, home: p.home, ownPorts: () => [4478],
+    jobs: async () => [f], local, state: { dir: p.stateDir, audit: async () => {} }, events: { emit: () => {} }, on: () => {}, env: { STARBASE_PLAYWRIGHT: path.join(tools, 'pw.mjs') }, home: p.home, ownPorts: () => [4478], ...(lockedRecording ? { lockedRecording } : {}),
     spawnFn: (file, args, o) => { runs.push({ file, args, env: o.env }); return spawn(file, args, o); },
   });
   const said = (name) => JSON.parse(fs.readFileSync(path.join(j.worktree, name), 'utf8'));
@@ -142,6 +142,20 @@ test('no recording where the lock can\'t be made: a record that is not whole, an
     assert.equal(w.runs.length, 0);
     assert.match((await w.door.view(w.f.slug)).problem.message, why, 'and the Test step says why');
   }
+});
+
+test('"Record evidence in locked Auto jobs" off: nothing of a locked job is recorded or copied, and the go-ahead hears why', only, async () => {
+  for (const setting of [async () => false, async () => { throw new Error('unreadable'); }]) {
+    const w = world({ tries: false, lockedRecording: setting });
+    await assert.rejects(record(w), /Recording is off for Auto jobs in a locked workspace \(Settings, Workflow\)/);
+    assert.equal(w.runs.length, 0);
+    assert.deepEqual(fs.readdirSync(path.join(w.j.worktree, 'app')).sort(), ['dev.mjs', 'package.json'], 'no settings file was copied');
+    assert.deepEqual(await w.door.recordingState(w.f.slug), { state: 'none', reason: 'off for locked jobs' });
+  }
+  const on = world({ tries: false, lockedRecording: async () => true });
+  assert.notDeepEqual(await on.door.recordingState(on.f.slug), { state: 'none', reason: 'off for locked jobs' });
+  const unlocked = world({ locked: false, tries: false, lockedRecording: async () => false });
+  assert.notDeepEqual(await unlocked.door.recordingState(unlocked.f.slug), { state: 'none', reason: 'off for locked jobs' });
 });
 
 test('an app that was started without the file rules is never used for a locked job\'s recording', only, async () => {

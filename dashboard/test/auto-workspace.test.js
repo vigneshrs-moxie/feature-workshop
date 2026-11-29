@@ -218,6 +218,11 @@ test('the setting: on unless turned off, only true or false', { skip, timeout: 3
   await assert.rejects(w.handle({ type: 'settings', workflow: { autoLock: 'no' } }), /locked workspace: on or off/);
   await w.handle({ type: 'settings', workflow: { autoLock: false } });
   assert.equal((await w.runner.read.meta({})).settings.workflow.autoLock, false);
+  // Recording in a locked job: off unless turned on.
+  assert.equal((await w.runner.read.meta({})).settings.workflow.autoLockRecord, false);
+  await assert.rejects(w.handle({ type: 'settings', workflow: { autoLockRecord: 'yes' } }), /Record evidence in locked Auto jobs: on or off/);
+  await w.handle({ type: 'settings', workflow: { autoLockRecord: true } });
+  assert.equal((await w.runner.read.meta({})).settings.workflow.autoLockRecord, true);
 });
 
 test('a failure to make it fails the start in words and leaves nothing recorded; the next try takes up what is there', { skip, timeout: 60_000 }, async (t) => {

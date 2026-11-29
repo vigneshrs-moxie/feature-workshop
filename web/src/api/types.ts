@@ -563,6 +563,8 @@ export interface WorkflowSettings {
   autoStart?: AutoStartSetting;
   /** Run Auto jobs in a locked workspace (dashboard/lib/auto-worktree.js), from a job's start on. On unless turned off. */
   autoLock?: boolean;
+  /** Record evidence in locked Auto jobs (dashboard/runner/evidence.js). Off unless turned on; off, the settings file is never copied into the job. */
+  autoLockRecord?: boolean;
   /** Auto effort: how hard Auto jobs think. Medium unless set. */
   autoEffort?: AutoEffort;
   /** Sections of stacks that build at once, across every stack (1 to 20; absent: the default, 3). Saved by POST /api/stacks/cap. */

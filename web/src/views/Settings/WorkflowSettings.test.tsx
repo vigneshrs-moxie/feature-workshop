@@ -130,6 +130,17 @@ describe('Settings → Workflow', () => {
     expect(box).not.toBeChecked();
   });
 
+  it('Record evidence in locked Auto jobs: off unless turned on, its words, saves autoLockRecord', async () => {
+    const { post, store } = setup({ policy: 'hands-off', workflow: { finishLine: 'pr1-merged' } });
+    const group = screen.getByRole('group', { name: 'Auto workspace' });
+    const box = within(group).getByRole('checkbox', { name: 'Record evidence in locked Auto jobs' });
+    expect(box).not.toBeChecked();
+    expect(group).toHaveTextContent('Off: nothing is recorded, and Starbase never copies your settings file into the job’s folder.');
+    fireEvent.click(box);
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/api/settings', { workflow: { autoLockRecord: true } }));
+    await waitFor(() => expect(store.getState().meta?.settings?.workflow?.autoLockRecord).toBe(true));
+  });
+
   it('Auto effort: Low, Medium or High, Medium unless set, saved on its own', async () => {
     const { post, store } = setup({ policy: 'hands-off', workflow: { finishLine: 'pr1-merged' } });
     const group = screen.getByRole('radiogroup', { name: 'Auto effort' });

@@ -18,6 +18,8 @@
 // stopped for it (AUTO_TRY_IT_RUNNING). No saved original yet: the Test step says it waits
 // (AUTO_DB_WAITING) and it looks again. A recording put off like that is still made after the job
 // has moved on past Test (stillOwed). A migration that fails goes to the Foreman (onAutoDbProblem).
+// A locked job is recorded only while Settings, Workflow, "Record evidence in locked Auto jobs" is on (lockedRecording; off by
+// default, and then nothing of it is recorded and its settings file is never copied): lockedOff below.
 // A locked job's (lib/auto.js workspaceOf, while its Auto is on) has the file rules in that sandbox too, for its
 // app, its migrate scripts and its specs (lib/build-lock.js recordingRules): lockedFiles below.
 // Its Playwright run starts inside the sandbox its app runs in (lib/db-door.js): a spec is the job's
@@ -80,6 +82,9 @@ import { lockedNow, workspaceOf } from '../lib/auto.js';
 import { makeLockTemp } from '../lib/auto-lock.js';
 import { busyPorts, recordingEnv } from '../lib/build-lock.js';
 import { STAGE_IDS } from '../lib/stages.js';
+
+/** Why a locked job's recording is not made while Settings, Workflow, "Record evidence in locked Auto jobs" is off. */
+const LOCKED_OFF = 'Recording is off for Auto jobs in a locked workspace (Settings, Workflow), so nothing was recorded.';
 
 const require = createRequire(import.meta.url);
 const SERVER_WAIT_MS = 180_000;
@@ -245,7 +250,7 @@ function runShell(command, { cwd, timeoutMs = 15_000 } = {}) {
  * at the command it is given). home: the person's home folder. ownPorts(): Starbase's own ports, which
  * a locked job's app and specs never reach (4477 always), as any port that listens before it.
  */
-export function evidenceRunner({ jobs, local, state, events, on, demo = false, env = process.env, onAutoDbProblem = () => {}, autoTimes = AUTO_DB_TIMES, spawnFn = spawn, home = os.homedir(), ownPorts = () => [] }) {
+export function evidenceRunner({ jobs, local, state, events, on, demo = false, env = process.env, onAutoDbProblem = () => {}, autoTimes = AUTO_DB_TIMES, spawnFn = spawn, home = os.homedir(), ownPorts = () => [], lockedRecording = async () => true }) {
   const recording = new Set(); // slugs being recorded now
   const problems = new Map(); // slug -> { commit, message, fix, at }: the last recording that couldn't finish
   const progress = new Map(); // slug -> the recording's progress by line (lib/evidence.js), while Playwright runs
@@ -477,6 +482,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
   async function lockedFiles(f) {
     const record = ((await jobs().catch(() => [])).find((x) => x.slug === f.slug) ?? f).auto ?? null;
     if (!lockedNow(record)) return null;
+    if (await lockedOff(f)) throw new EvidenceError(409, LOCKED_OFF, { code: 'locked-off' });
     try {
       const w = workspaceOf(record);
       if (!f.worktree || fs.realpathSync(f.worktree) !== fs.realpathSync(w.worktree)) throw new Error('its worktree is not the one Starbase made');
@@ -643,6 +649,12 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
 
   let looking = false;
   let again = false;
+  /** A locked job while "Record evidence in locked Auto jobs" is off (Settings, Workflow): nothing of it is recorded. A setting that can't be read is off. */
+  async function lockedOff(f) {
+    const record = ((await jobs().catch(() => [])).find((x) => x.slug === f.slug) ?? f).auto ?? null;
+    return lockedNow(record) && (await lockedRecording().catch(() => false)) !== true;
+  }
+
   async function lookForReady() {
     if (looking) { again = true; return; }
     looking = true;
@@ -652,6 +664,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
         for (const f of await jobs()) {
           if (f.closed || recording.has(f.slug)) continue;
           if (f.stage !== 'test' && !(await stillOwed(f))) continue;
+          if (await lockedOff(f)) continue;
           const ready = await readyToRecord(f).catch(() => null);
           if (!ready || tried.has(`${f.slug}@${ready.commit}`)) continue;
           const wasAuto = await isAuto(f);
@@ -692,6 +705,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
     async recordingState(slug) {
       const f = await jobOf(slug);
       if (!evidenceWanted(f.options).on) return { state: 'off' };
+      if (!recording.has(f.slug) && await lockedOff(f)) return { state: 'none', reason: 'off for locked jobs' };
       if (recording.has(f.slug)) return { state: begun.has(f.slug) ? 'running' : 'queued' };
       if (telling.has(f.slug)) return { state: 'queued' };
       const commit = await reportCommit(f.dir);
