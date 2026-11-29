@@ -433,8 +433,12 @@ test('a job started again: its worktree and branch are moved aside as today, the
   assert.equal(res.slug, SLUG);
   assert.match(res.worktreeAside, new RegExp(`${SLUG}\\.\\d{4}-`));
   assert.match(res.backupBranch, /^backup\/feature\/orbit-526-status-filter-/);
-  assert.equal(w.seen.at(-1).options.cwd, w.repo, 'a restart leaves Auto off: not locked, as today');
-  assert.equal(w.recordOf(SLUG), null);
+  // Changed by the third look (G): a restart leaves Auto off, but the job ran locked, so the new one starts locked too, in a
+  // fresh worktree at the same place, with nothing of Auto's.
+  assert.equal(w.seen.at(-1).options.cwd, w.place(SLUG));
+  assert.equal(w.seen.at(-1).options.sandbox?.enabled, true);
+  assert.deepEqual([w.recordOf(SLUG).on, w.recordOf(SLUG).locked, w.recordOf(SLUG).worktree, typeof w.recordOf(SLUG).cleaned], [false, true, w.place(SLUG), 'string']);
+  assert.equal(w.optionsOf(SLUG).locked, true);
   // The start of a restart with Auto on (its folder moved aside first, as the restart does).
   const dir = path.join(w.dirs.features, SLUG);
   await fs.rename(dir, path.join(w.dirs.features, '.restarted', 'by-hand'));

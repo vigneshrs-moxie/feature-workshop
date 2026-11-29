@@ -3727,7 +3727,8 @@ export async function createRunner(config) {
   const HANDLERS = {
     // POST /api/jobs: a new job.
     // `internal` is only ever passed by Auto start and the restart (never from a request): { autoStart: { tag } } turns Auto
-    // on by that tag; { restartOf: featureDir } is the job a restart starts again, whose name the new job keeps.
+    // on by that tag; { restartOf: featureDir } is the job a restart starts again, whose name the new job keeps, and
+    // lockedBefore: true when that job was ever locked: the new one starts locked too, whatever Auto says (third look, G).
     async start(body, internal = {}) {
       const description = str(body.description, 600).replace(/\s+/g, ' ').trim();
       if (description.length < 4) throw new HttpError(400, 'Describe the job in a few words.');
@@ -3837,7 +3838,9 @@ export async function createRunner(config) {
         // The locked workspace, before anything of the job is written: a new session of a job that starts in Auto. Never a
         // continued conversation's (its session is kept by the folder it ran in). A failure is the start's, and the next
         // try takes up the worktree that is there.
-        const lock = inAuto && !sessionId && await locksNewJobs() ? await makeWorkspace({ repo: repo.path, slug, featureDir, branch }) : null;
+        const inherits = internal.lockedBefore === true;
+        if (inherits && (!lockedStarts || sessionId)) throw new HttpError(409, `This job ran in a locked workspace, and ${PRODUCT} can't start it again in one here, so it was not started again unlocked.`, { code: 'no-workspace' });
+        const lock = (inherits || (inAuto && await locksNewJobs())) && !sessionId ? await makeWorkspace({ repo: repo.path, slug, featureDir, branch }) : null;
         if (lock) cwd = lock.workspace.worktree;
         // The folder, before anything is written for it, and only if nobody else has made it since its name was picked (a
         // terminal's /feature, another copy of Starbase): theirs is never written in. A restart's is its own (lib/restart.js).
@@ -3855,6 +3858,12 @@ export async function createRunner(config) {
         // Auto's permission mode, and options.json says so with the record's time. Auto runs at every level.
         if (inAuto) {
           autoOn = autoRecord(null, { on: true, ...(internal.autoStart ? { by: 'tag', tag: internal.autoStart.tag } : { by: 'you' }), lock: lock?.workspace ?? null });
+          await state.setSession(featureDir, { auto: autoOn });
+          autoWritten = true;
+        } else if (inherits && lock) {
+          // Started again from a job that ran locked, with Auto off: the lock, and nothing of Auto's. Its worktree is fresh,
+          // so it needs no swap (cleaned).
+          autoOn = { ...autoRecord(null, { on: false }), locked: true, ...lock.workspace, cleaned: new Date().toISOString() };
           await state.setSession(featureDir, { auto: autoOn });
           autoWritten = true;
         }
@@ -4271,7 +4280,7 @@ export async function createRunner(config) {
                 invalidate();
               };
             },
-            start: async (startBody) => { invalidate(); return HANDLERS.start(startBody, { restartOf: f.dir }); },
+            start: async (startBody) => { invalidate(); return HANDLERS.start(startBody, { restartOf: f.dir, lockedBefore: saysLocked(f.auto) }); },
           });
         } catch (err) {
           // A refusal or a failure (put back, or part way) is on the record too, with what it says.
