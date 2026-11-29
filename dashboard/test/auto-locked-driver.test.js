@@ -292,6 +292,21 @@ test('rule 3b: a stopped line the person allows still runs inside the lock, or n
 
 // ---------- rule 3c: network git and gh ----------
 
+test('Never past red: the driver\'s pushGate is the push\'s gate, with the run and the commit', { skip }, async () => {
+  const { job: same } = world(); // every world's job is on the same branch
+  const asked = [];
+  const w = world({ calls: [{ id: 'push', input: { command: `git push origin ${same.branch}` } }], over: { pushGate: async (what) => { asked.push(what); return what.kind === 'push' ? 'the checks Starbase ran on abc1234 failed: a.test.ts' : null; } } });
+  w.answerCards('allow');
+  const got = await run(w);
+  assert.match(fs.readFileSync(/'([^']*out-[^']*)'/.exec(got('push').input.command)[1], 'utf8'), /Starbase did not run this: the checks Starbase ran on abc1234 failed: a\.test\.ts/);
+  assert.deepEqual(w.ran.filter((x) => x[1] === 'push'), []);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].kind, 'push');
+  assert.match(asked[0].commit, /^[0-9a-f]{40}$/);
+  assert.equal(asked[0].run.featureDir, w.job.featureDir);
+});
+
+
 test('rule 3c: a push goes the whole road on the line as written; allowed, Starbase runs it and the call shows what it said', { skip }, async () => {
   const command = (j) => `git push -u origin ${j.branch} 2>&1 | tail -3 && git status`;
   const { job } = world(); // every world's job is on the same branch

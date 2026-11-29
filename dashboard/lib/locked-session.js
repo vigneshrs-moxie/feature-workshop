@@ -42,7 +42,7 @@ import { TOKEN_ENV } from './orbit.js';
 
 const LOCK_TIMEOUT = 30_000;
 /** The PreToolUse hook's own time limit, in seconds: past it Claude Code does not run the call. Nothing is run in the hook, only judged. */
-const HOOK_SECONDS = 600;
+const HOOK_SECONDS = 45 * 60; // a push may wait for its commit's checks, up to 40 minutes (Never past red)
 export const CHECK_FAILED = 'Auto could not check this step, so it did not run.';
 
 const isObject = (x) => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
@@ -417,6 +417,7 @@ const deny = (message) => ({ behavior: 'deny', message });
  *   alarm(words)    a file may have landed outside: the reply ends and Auto stops
  *   build           { line(command, { cwd, worktree, featureDir }) -> { … } | { refused } | null, run(line, { run, places, temp, signal })
  *                   -> { code, output, timedOut } }, or null: a build runs in the lock as it is
+ *   gate            runOutside's gate: a locked job's push and gh pr create wait for green checks (Never past red), or null
  *   outside         runOutside (the tests hand in one)
  */
 export class LockedCalls {
@@ -425,8 +426,8 @@ export class LockedCalls {
   // An edit's call id -> the look right before it.
   #before = new Map();
 
-  constructor({ lock, run, port = null, check, rules, autoStop, refused = async () => {}, ran = async () => {}, alarm = async () => {}, build = null, outside = runOutside }) {
-    Object.assign(this, { lock, run, port, check, rules, autoStop, refused, ran, alarm, build, outside });
+  constructor({ lock, run, port = null, check, rules, autoStop, refused = async () => {}, ran = async () => {}, alarm = async () => {}, build = null, gate = null, outside = runOutside }) {
+    Object.assign(this, { lock, run, port, check, rules, autoStop, refused, ran, alarm, build, gate, outside });
   }
 
   /** The job's own folders, as written and as they really are. */
@@ -584,7 +585,7 @@ export class LockedCalls {
   async #outside(input, { steps, rest }, reason, where) {
     const { places, forkRemote, forkOwner, orgRepo, branch, emptyDir, bodyDir, exec } = this.lock;
     let done = null;
-    try { done = await this.outside({ steps, places, forkRemote, forkOwner, orgRepo, branch, emptyDir, bodyDir, ...(exec ? { exec } : {}) }); } catch { return deny('Starbase could not run this line to its end. Look at what it did before you run it again.'); }
+    try { done = await this.outside({ steps, places, forkRemote, forkOwner, orgRepo, branch, emptyDir, bodyDir, gate: this.gate, ...(exec ? { exec } : {}) }); } catch { return deny('Starbase could not run this line to its end. Look at what it did before you run it again.'); }
     if (!done.refused) await this.#ran(input, where, done.code, reason ?? 'Allowed on its card.');
     return this.#show(input, done, (outputFile) => insideLine({ outputFile, code: done.code, rest }));
   }

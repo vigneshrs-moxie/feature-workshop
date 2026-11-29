@@ -488,7 +488,11 @@ function apiArguments({ options, words, given, orgRepo, branch }) {
  *               text is copied there, and removed when its step has ended
  *   exec        (file, args, { cwd, env, timeout }) -> { code, stdout, output }; the tests hand in one
  */
-export async function runOutside({ steps, places, exec = runProgram, forkRemote, forkOwner, orgRepo, branch, emptyDir, bodyDir }) {
+/**
+ * gate (a locked job's, Never past red): gate({ kind: 'push', commit }) before a push and gate({ kind: 'pr' }) before gh pr create
+ * resolve null to go on or the reason it is refused; gate({ kind: 'pushed', commit }) after a push went. A gate that throws refuses.
+ */
+export async function runOutside({ steps, places, exec = runProgram, forkRemote, forkOwner, orgRepo, branch, emptyDir, bodyDir, gate = null }) {
   const copied = [];
   const remove = (files) => { for (const f of files) { try { fs.rmSync(f, { force: true }); } catch { /* still in a folder of Starbase's alone */ } } };
   try {
@@ -497,6 +501,12 @@ export async function runOutside({ steps, places, exec = runProgram, forkRemote,
     if (typeof emptyDir !== 'string' || !path.isAbsolute(emptyDir) || !fs.lstatSync(emptyDir).isDirectory() || fs.readdirSync(emptyDir).length) refuse('Starbase\'s empty folder is not empty');
     for (const r of [places.worktree, places.featureDir]) if (inRoot(fs.realpathSync.native(emptyDir), fs.realpathSync.native(r))) refuse('Starbase\'s empty folder is the job\'s');
     if (!Array.isArray(steps) || !steps.length) refuse('there is nothing to run');
+    const gated = async (what) => {
+      if (!gate) return;
+      let no;
+      try { no = await gate(what); } catch { refuse('the checks before it could not be looked at'); }
+      if (no) refuse(String(no));
+    };
     const env = outsideEnv({ home: places.home });
     // git works on the repository itself: no index, no HEAD, no folder of the job's. gh is told everything, and starts no git.
     const gitEnv = { ...env, GIT_DIR: places.gitCommonDir, GIT_WORK_TREE: emptyDir, GIT_INDEX_FILE: path.join(path.dirname(emptyDir), 'no-index') };
@@ -517,7 +527,9 @@ export async function runOutside({ steps, places, exec = runProgram, forkRemote,
       if (step.program === 'gh') {
         const copies = [];
         copied.push(copies);
-        ready.push({ file: GH, args: ghArguments(step, { places, forkOwner, orgRepo, branch, emptyDir, bodyDir, copies }), env: ghEnv, copies });
+        const args = ghArguments(step, { places, forkOwner, orgRepo, branch, emptyDir, bodyDir, copies });
+        if (args[0] === 'pr' && args[1] === 'create') await gated({ kind: 'pr' });
+        ready.push({ file: GH, args, env: ghEnv, copies });
         continue;
       }
       const [sub, ...args] = step.program === 'git' ? step.args : [];
@@ -541,7 +553,8 @@ export async function runOutside({ steps, places, exec = runProgram, forkRemote,
         if (more !== undefined || !own.includes(from) || ![branch, `refs/heads/${branch}`].includes(to)) refuse(`a job pushes its own branch, ${branch}`);
         const commit = branchCommit(places, branch, { asHead: from === 'HEAD' });
         if ((await answer(['cat-file', '-t', commit], `${branch}'s commit can't be read`)).trim() !== 'commit') refuse(`${branch} is not at a commit`);
-        ready.push({ file: GIT, args: ['push', '--no-recurse-submodules', '--no-follow-tags', ...given, '--', remote, `${commit}:refs/heads/${branch}`], env: gitEnv });
+        await gated({ kind: 'push', commit });
+        ready.push({ after: { kind: 'pushed', commit }, file: GIT, args: ['push', '--no-recurse-submodules', '--no-follow-tags', ...given, '--', remote, `${commit}:refs/heads/${branch}`], env: gitEnv });
       } else refuse('only git fetch, git push, git ls-remote and gh are run for a job');
     }
     let output = '';
@@ -551,6 +564,7 @@ export async function runOutside({ steps, places, exec = runProgram, forkRemote,
       output += done.output;
       if (output.length > OUTPUT_MAX) output = `${output.slice(0, OUTPUT_MAX)}\n(The output is cut here.)\n`;
       if (done.code !== 0) return { code: Number.isInteger(done.code) ? done.code : 1, output };
+      if (r.after && gate) { try { await gate(r.after); } catch { /* it went: what is kept of it is only for the next look */ } }
     }
     return { code: 0, output };
   } catch (err) {

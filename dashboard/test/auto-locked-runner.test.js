@@ -259,3 +259,34 @@ test('sessions.json: damaged, it is kept aside; not readable now, it stays where
   assert.deepEqual(await s.allSessions(), { '/f': { auto: { locked: true } } }, 'the next call reads again');
   assert.deepEqual(await new State(path.join(dir, 'nowhere')).allSessions(), {});
 });
+
+// ---------- never past red: the push gate, with one real check under the lock (Task 10, review C1) ----------
+
+test('a locked job\'s push waits for its commit\'s checks, run under the lock in Starbase\'s own checkout: red refuses and counts, green pushes; PR #1 only from a green pushed commit', only, async (t) => {
+  const w = await world(t);
+  await w.start();
+  await w.idle();
+  const place = path.join(w.root, SLUG);
+  const gate = (what) => w.driver.pushGate({ run: { featureDir: w.dir }, ...what });
+  const commit = (file, text) => { fsSync.writeFileSync(path.join(place, file), text); w.g(place, 'add', '.'); w.g(place, 'commit', '-qm', file); return w.g(place, 'rev-parse', 'HEAD'); };
+  assert.match(await gate({ kind: 'pr' }), /PR #1 is opened only from a commit whose checks passed/);
+  // Red: named, counted toward the three, and the job's worktree untouched by the run.
+  const red = commit('package.json', JSON.stringify({ scripts: { check: 'node -e "console.log(\' FAIL  a.test.ts\'); require(\'fs\').writeFileSync(\'made.txt\', \'x\'); process.exit(1)"' } }));
+  assert.equal(await gate({ kind: 'push', commit: red }), `the checks Starbase ran on ${red.slice(0, 7)} failed: a.test.ts. Fix them, commit, and push again`);
+  assert.equal(w.record().carry.red, 1);
+  assert.deepEqual(w.record().carry.failed, ['a.test.ts']);
+  await gate({ kind: 'push', commit: red });
+  assert.equal(w.record().carry.red, 1, 'the same red commit counts once');
+  assert.equal(fsSync.existsSync(path.join(place, 'made.txt')), false, 'run in Starbase\'s checkout, not the worktree');
+  assert.match(fsSync.readFileSync(path.join(w.dir, 'checks', `${red.slice(0, 7)}.log`), 'utf8'), /FAIL {2}a\.test\.ts/);
+  // Green: pushed; then PR #1 may be opened.
+  const green = commit('package.json', JSON.stringify({ scripts: { check: 'node -e "process.exit(0)"' } }));
+  assert.equal(await gate({ kind: 'push', commit: green }), null);
+  assert.match(await gate({ kind: 'pr' }), /PR #1 is opened only/, 'not pushed yet');
+  await gate({ kind: 'pushed', commit: green });
+  assert.equal(await gate({ kind: 'pr' }), null);
+  // No checks at all: not green, and Auto stops once.
+  const none = commit('package.json', '{}');
+  assert.equal(await gate({ kind: 'push', commit: none }), 'Starbase found no checks to run for this repository');
+  assert.equal(w.record().stopped?.reason, 'Starbase found no checks to run for this repository, so it needs you.');
+});

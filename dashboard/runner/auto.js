@@ -122,7 +122,7 @@ const DIRTY_WHY = 'Commit your work first: the worktree has changes that are not
 export const NO_CHECKS = 'Starbase found no checks to run for this repository, so it needs you.';
 const STILL_DIRTY = 'the worktree still had changes that were not committed after a second Carry on, so it needs you.';
 /** The third red in a job stops Auto: the names, cut. */
-const redStop = (failed) => {
+export const redStop = (failed) => {
   const names = (failed ?? []).join(', ').replace(/\s+/g, ' ');
   return { rule: 'loop', reason: `the checks failed three times (${names.length > 300 ? `${names.slice(0, 299)}…` : names || 'no name'}).` };
 };

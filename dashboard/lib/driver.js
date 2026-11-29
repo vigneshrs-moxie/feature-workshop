@@ -174,7 +174,7 @@ export class Driver extends EventEmitter {
    * queryFn: the SDK's query() (injectable for tests).
    * state: State instance. projectsDir: where Claude Code keeps session logs.
    */
-  constructor({ queryFn, state, projectsDir, cliPath = null, policy = null, modeFor = null, cover = null, autoCtx = null, apiPort = null, settingsFor = null, envFor = null, placeOf = null, sessionFor = null, lockOf = null, build = null, locks = jobLock, statusWatch = watchStatusFile, statusRetries = STATUS_RETRIES, ticketKeyFor = ticketKeyOf, feedbackSession = null, ownedFor = sectionOwnership }) {
+  constructor({ queryFn, state, projectsDir, cliPath = null, policy = null, modeFor = null, cover = null, autoCtx = null, apiPort = null, settingsFor = null, envFor = null, placeOf = null, sessionFor = null, lockOf = null, build = null, pushGate = null, locks = jobLock, statusWatch = watchStatusFile, statusRetries = STATUS_RETRIES, ticketKeyFor = ticketKeyOf, feedbackSession = null, ownedFor = sectionOwnership }) {
     super();
     this.apiPort = apiPort; // the port Starbase is served on: the starbase-api hard line
     // Stacks: ownedFor(featureDir) -> { section, owns, worktree, jobDir } for a section's job, else null.
@@ -221,6 +221,8 @@ export class Driver extends EventEmitter {
     // runs a locked job's build ({ line, run }, LockedCalls), or null.
     this.lockOf = lockOf;
     this.build = build;
+    // pushGate({ run, kind, commit }): a locked job's push and gh pr create, held to green checks (runner/index.js, runOutside's gate).
+    this.pushGate = pushGate;
     this.state = state;
     this.projectsDir = projectsDir;
     this.cliPath = cliPath;
@@ -477,7 +479,7 @@ export class Driver extends EventEmitter {
     run.cwd = lock.places.worktree;
     run.additionalDirectories = lock.additionalDirectories;
     run.locked = new LockedCalls({
-      lock, run, port: this.apiPort, check: run.orgPushCheck, build: this.build,
+      lock, run, port: this.apiPort, check: run.orgPushCheck, build: this.build, gate: this.pushGate ? (what) => this.pushGate({ run, ...what }) : null,
       rules: (call) => (typeof this.autoCtx === 'function' ? this.autoCtx(run, call) : null),
       autoStop: (tool, input, hard, cwd) => this.#autoStop(run, tool, input, hard, cwd),
       refused: (input, verdict, where) => this.#recordRefusal(run, where.toolName, input ?? {}, verdict, where.id, where.agentID),

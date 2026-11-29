@@ -431,3 +431,31 @@ test('the output is cut at 200 KB, and a program that can\'t be started says so'
   const real = await runOutside({ ...s.opts, exec: undefined, steps: [{ program: 'git', args: ['fetch', 'nowhere'], cwd: '/' }] });
   assert.deepEqual([real.code, real.output], [2, 'Starbase did not run this: the repository has no remote nowhere.\n']);
 });
+
+test('Never past red: the gate holds a push to its commit and gh pr create, is told what went, and refuses when it throws', only, async () => {
+  const s = job();
+  const sha = s.commit('one');
+  const asked = [];
+  let answer = null;
+  const gate = async (what) => { asked.push(what); if (answer instanceof Error) throw answer; return what.kind === 'pushed' ? 'ignored' : answer; };
+  answer = 'the checks Starbase ran on abc1234 failed: a.test.ts. Fix them, commit, and push again';
+  const red = await s.run('git push origin HEAD', { gate });
+  assert.equal(red.code, 2);
+  assert.match(red.output, /^Starbase did not run this: the checks Starbase ran on abc1234 failed: a\.test\.ts\./);
+  assert.equal(tip(s.fork, s.j.branch), null);
+  assert.deepEqual(asked, [{ kind: 'push', commit: sha }]);
+  answer = new Error('x');
+  assert.match((await s.run('git push origin HEAD', { gate })).output, /the checks before it could not be looked at/);
+  answer = null;
+  asked.length = 0;
+  assert.equal((await s.run('git push origin HEAD', { gate })).code, 0);
+  assert.equal(tip(s.fork, s.j.branch), sha);
+  assert.deepEqual(asked, [{ kind: 'push', commit: sha }, { kind: 'pushed', commit: sha }]);
+  answer = 'PR #1 is opened only from a commit whose checks passed';
+  const pr = await s.run(`gh pr create --base main --title T --body B`, { gate });
+  assert.match(pr.output, /PR #1 is opened only from a commit whose checks passed/);
+  assert.deepEqual(ranGh(s), []);
+  assert.equal((await s.run('gh pr view 3', { gate })).code, 0, 'only pr create is held');
+  answer = null;
+  assert.equal((await s.run(`gh pr create --base main --title T --body B`, { gate })).code, 0);
+});
