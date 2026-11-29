@@ -44,6 +44,37 @@ test('the job\'s leftovers are ended, a stubborn one by SIGKILL; a process that 
   assert.ok(alive(notJobs) && alive(notJobsEither), 'what is not the job\'s still runs');
 });
 
+/** A fake ps and lsof over the given lists: the whole list, or, with -p, that process's own line and folder. */
+const fakeExec = (listed, again = null) => async (file, args) => {
+  const at = args.indexOf('-p');
+  const text = file.endsWith('lsof') ? listed.lsof : listed.ps;
+  if (at < 0) return text;
+  const pid = args[at + 1];
+  if (again?.[file.endsWith('lsof') ? 'lsof' : 'ps']?.[pid] !== undefined) return again[file.endsWith('lsof') ? 'lsof' : 'ps'][pid];
+  if (file.endsWith('lsof')) { const lines = text.split('\n'); const k = lines.indexOf(`p${pid}`); return k < 0 ? '' : lines.slice(k, k + 3).join('\n'); }
+  return text.split('\n').filter((l) => l.trim().split(/\s+/)[0] === pid).join('\n');
+};
+
+test('a line forged into the process list never ends someone else\'s process: each is looked at again on its own first (third look, I)', async () => {
+  const worktree = '/w/job';
+  const temp = '/private/tmp/sb-12345678';
+  // The person's shell (pid 777, a terminal, in his home) is named by a forged line (a newline in a job process's arguments).
+  const listed = {
+    lsof: ['p5151', 'fcwd', `n${worktree}`].join('\n'),
+    ps: [`5151 1 ?? node x`, `777 1 ?? forged ${temp}/x`].join('\n'),
+  };
+  const again = { ps: { 777: '777 1 ttys002 -zsh' }, lsof: { 777: 'p777\nfcwd\nn/Users/me' } };
+  const sent = [];
+  const out = await endLeftovers({ worktree, temp, wait: 10, exec: fakeExec(listed, again), kill: (pid, sig) => { if (sig === 0) throw new Error('gone'); sent.push([pid, sig]); } });
+  assert.deepEqual(out.ended.map((p) => p.pid), [5151]);
+  assert.deepEqual(out.left, [{ pid: 777, why: 'no longer the job\'s' }]);
+  assert.ok(!sent.some(([pid]) => pid === 777));
+  // Gone between the two looks: left alone too.
+  const gone = await endLeftovers({ worktree, temp, wait: 10, exec: fakeExec(listed, { ps: { 5151: '' }, lsof: { 5151: '' } }), kill: (pid, sig) => { if (sig === 0) throw new Error('gone'); sent.push(['gone', pid, sig]); } });
+  assert.ok(!sent.some(([x, pid]) => x === 'gone' && pid === 5151));
+  assert.ok(gone.left.some((p) => p.pid === 5151));
+});
+
 test('never Starbase\'s own process or its parents, nor a terminal\'s process in the worktree; a list that can\'t be read ends nothing', async () => {
   const me = process.pid;
   const parent = process.ppid;
@@ -54,7 +85,7 @@ test('never Starbase\'s own process or its parents, nor a terminal\'s process in
     ps: [`${me} ${parent} ?? node starbase TMPDIR=${temp}`, `${parent} 1 ?? launchd-child`, `4242 1 ?? node x`, `4343 1 ttys001 -zsh`, `4444 1 ?? npm`, `4545 1 ?? env TMPDIR=${temp}`].join('\n'),
   };
   const sent = [];
-  const exec = async (file) => (file.endsWith('lsof') ? listed.lsof : listed.ps);
+  const exec = fakeExec(listed);
   const out = await endLeftovers({ worktree, temp, wait: 10, exec, kill: (pid, sig) => { if (sig === 0) throw new Error('gone'); sent.push([pid, sig]); } });
   assert.deepEqual(out.ended.map((p) => p.pid).sort(), [4242, 4444, 4545]);
   assert.deepEqual(out.left, [{ pid: 4343, why: 'a terminal' }]);

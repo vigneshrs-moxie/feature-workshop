@@ -236,14 +236,33 @@ export async function endLeftovers({ worktree, temp, wait = 5000, exec = run1, k
       else if (line.startsWith('n') && pid !== null) cwds.set(pid, line.slice(1));
     }
   } catch { out.problem = 'the working folders could not be listed'; }
+  /** 'job', 'terminal' (in the worktree, with a terminal: the person's) or null, by the same rule each time. */
+  const verdict = (p, cwd) => {
+    const byTemp = temps.some((t) => insideOf(cwd, t) || names(p.command, t));
+    const byTree = trees.some((t) => insideOf(cwd, t));
+    return byTemp || (byTree && p.tty === '??') ? 'job' : byTree ? 'terminal' : null;
+  };
   const pick = new Map();
   for (const p of procs.values()) {
     if (mine.has(p.pid)) continue;
-    const cwd = cwds.get(p.pid) ?? '';
-    const byTemp = temps.some((t) => insideOf(cwd, t) || names(p.command, t));
-    const byTree = trees.some((t) => insideOf(cwd, t));
-    if (byTemp || (byTree && p.tty === '??')) pick.set(p.pid, p);
-    else if (byTree) out.left.push({ pid: p.pid, why: 'a terminal' });
+    const v = verdict(p, cwds.get(p.pid) ?? '');
+    if (v === 'job') pick.set(p.pid, p);
+    else if (v === 'terminal') out.left.push({ pid: p.pid, why: 'a terminal' });
+  }
+  // Each one is looked at again on its own (third look, I): a second ps -p and its working folder by lsof, so a line a hostile
+  // process forged into the list (a newline in its arguments) never ends someone else's process. One that no longer matches,
+  // or is gone, is left alone.
+  for (const p of [...pick.values()]) {
+    let again = null;
+    try {
+      const line = (await exec(PS, ['-E', '-ww', '-o', 'pid=,ppid=,tty=,command=', '-p', String(p.pid)])).split('\n')[0] ?? '';
+      const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s?(.*)$/.exec(line);
+      if (m && Number(m[1]) === p.pid) again = { pid: p.pid, ppid: Number(m[2]), tty: m[3], command: m[4] };
+    } catch { again = null; }
+    let cwd = '';
+    try { cwd = (await exec(LSOF, ['-a', '-d', 'cwd', '-p', String(p.pid), '-Fpn'])).split('\n').find((l) => l.startsWith('n'))?.slice(1) ?? ''; } catch { cwd = ''; }
+    if (!again || verdict(again, cwd) !== 'job') { pick.delete(p.pid); out.left.push({ pid: p.pid, why: 'no longer the job\'s' }); continue; }
+    pick.set(p.pid, again);
   }
   // Processes the job's lsof found that ps did not list (gone meanwhile, or another user's) are not touched.
   for (const p of pick.values()) { try { kill(p.pid, 'SIGTERM'); out.ended.push({ pid: p.pid, command: p.command.slice(0, 200), killed: false }); } catch { /* gone */ } }
