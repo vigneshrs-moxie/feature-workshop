@@ -2,8 +2,8 @@
 // the job's own build profile (lib/build-lock.js), before the go-ahead that opens PR #1 (runner/auto.js) and before it pushes
 // that commit (forPush, through the locked session's push step). This file runs nothing but what `run` runs for it.
 //
-// - One job at a time, in the order asked. A commit's checks run in a checkout Starbase owns, detached at that commit
-//   (<stateDir>-checks/job-…), never in the job's worktree: what the job's own background commands do there, or what the
+// - One job at a time, in the order asked. A commit's checks run in a checkout Starbase owns, one per repository and reused by
+//   every job (<stateDir>-checks/job-<repository>-<hash>), detached at that commit, never in the job's worktree: what the job's own background commands do there, or what the
 //   checks change, touches neither. `npm ci` runs there first in each folder a command works in, only when that folder's
 //   package-lock.json changed since it last ran there or node_modules is missing. In the lock npm runs no install scripts
 //   (npm 11 asks for each, and the answers are in the person's own npm settings), so the profile's own `setup` lines run
@@ -166,7 +166,8 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
   /** The names that failed, [] for none. In Starbase's own checkout of the commit. */
   async function check(job) {
     const { dir, sha, commands, gitCommonDir } = job;
-    const place = await checkout({ name: `job-${plainName(dir)}-${hash(dir)}`, sha, gitCommonDir });
+    // One checkout per repository, reused by every job (the checks run one at a time); per-job ones are not made any more.
+    const place = await checkout({ name: `job-${plainName(path.dirname(gitCommonDir))}-${hash(gitCommonDir)}`, sha, gitCommonDir });
     const at = { ...job, worktree: place };
     const failed = [];
     const log = [`Checks of ${sha}, ${now().toISOString()}`];

@@ -47,7 +47,8 @@ const FAIL = (...names) => ({ code: 1, output: names.map((n) => ` FAIL  ${n}`).j
 
 test('not a locked job: off, nothing is run', async () => {
   const w = world();
-  for (const auto of [null, { on: true }, { ...w.A.auto, on: false }]) assert.deepEqual(await w.c.look({ dir: w.A.dir, auto }), { state: 'off' });
+  // Changed by the final fix wave (item 1): a locked job whose Auto is off is off here once its worktree was swapped (cleaned).
+  for (const auto of [null, { on: true }, { ...w.A.auto, on: false, cleaned: '2026-11-28T10:00:00.000Z' }]) assert.deepEqual(await w.c.look({ dir: w.A.dir, auto }), { state: 'off' });
   await assert.rejects(w.c.look({ dir: w.A.dir, auto: { on: true, locked: true } }), /not whole/);
   assert.deepEqual(w.calls, []);
 });
@@ -319,4 +320,17 @@ test('after npm ci: the profile\'s setup lines, every time; with none, prisma\'s
   commit(bad.one.worktree, 'x.txt', '1');
   assert.deepEqual((await bad.settle()).failed, ['setup']);
   assert.equal(bad.calls.some((c) => c[1] === 'npm run check'), false);
+});
+
+test('one checks checkout per repository, reused by every job (final fix wave, item 9)', async () => {
+  const w = world();
+  commit(w.one.worktree, 'x.txt', '1');
+  commit(w.two.worktree, 'z.txt', '2');
+  await w.settle(w.c, w.A);
+  await w.settle(w.c, w.B);
+  const used = [...new Set(w.places)];
+  assert.equal(used.length, 1, used.join(', '));
+  assert.ok(used[0].startsWith(`${fs.realpathSync(w.p.stateDir)}-checks/job-`));
+  assert.ok(!used[0].includes(path.basename(w.A.dir)) && !used[0].includes(path.basename(w.B.dir)), 'named by the repository, not a job');
+  assert.deepEqual(fs.readdirSync(`${fs.realpathSync(w.p.stateDir)}-checks`).filter((n) => n.startsWith('job-')), [path.basename(used[0])]);
 });
