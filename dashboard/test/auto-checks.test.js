@@ -365,3 +365,22 @@ test('a commit that differs from a green one of its past only in the decisions f
   await w2.c.idle();
   void green;
 });
+
+test('the shared checks checkout is cleaned when the job changes: nothing job A left is there for job B, and npm ci runs again (second fix wave, E)', async () => {
+  const seen = [];
+  const w = world({ answers: { 'npm run check': (call) => {
+    const job = call.dir;
+    seen.push([job, fs.existsSync(path.join(call.worktree, 'left-by-a.txt')), fs.existsSync(path.join(call.worktree, 'node_modules', 'x.js'))]);
+    if (job === w.A.dir) { fs.writeFileSync(path.join(call.worktree, 'left-by-a.txt'), 'x'); fs.mkdirSync(path.join(call.worktree, 'node_modules'), { recursive: true }); fs.writeFileSync(path.join(call.worktree, 'node_modules', 'x.js'), 'x'); }
+    return { code: 0, output: '', timedOut: false };
+  } } });
+  fs.writeFileSync(path.join(w.main, '.gitignore'), 'node_modules/\n');
+  commit(w.one.worktree, 'x.txt', '1');
+  commit(w.two.worktree, 'z.txt', '2');
+  await w.settle(w.c, w.A);
+  const a2 = commit(w.one.worktree, 'x2.txt', '1');
+  await w.settle(w.c, w.A);
+  await w.settle(w.c, w.B);
+  assert.deepEqual(seen.map(([d, f, n]) => [d === w.A.dir ? 'A' : 'B', f, n]), [['A', false, false], ['A', true, true], ['B', false, false]], 'A\'s second run keeps its own; B finds none of it');
+  void a2;
+});

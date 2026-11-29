@@ -95,7 +95,8 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
   // last pushed; counted: `${dir}@${sha}` -> a red of that commit was counted toward the three; waiting: dir -> the commit a
   // refused push waits on (runner/auto.js sends the message once its checks end); wrote: dir -> [{ rel, hash }], the files
   // Starbase itself wrote into the worktree (the decisions copy), which are no uncommitted work of the crew's.
-  const KINDS = ['green', 'installed', 'pushed', 'counted', 'waiting', 'wrote'];
+  // owner: a checks checkout's folder -> the job whose checks ran there last (a new job's run cleans it first).
+  const KINDS = ['green', 'installed', 'pushed', 'counted', 'waiting', 'wrote', 'owner'];
   let saved = Object.fromEntries(KINDS.map((k) => [k, {}]));
   try {
     const s = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -168,6 +169,7 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
     const { dir, sha, commands, gitCommonDir } = job;
     // One checkout per repository, reused by every job (the checks run one at a time); per-job ones are not made any more.
     const place = await checkout({ name: `job-${plainName(path.dirname(gitCommonDir))}-${hash(gitCommonDir)}`, sha, gitCommonDir });
+    await cleanFor(place, dir);
     const at = { ...job, worktree: place };
     const failed = [];
     const log = [`Checks of ${sha}, ${now().toISOString()}`];
@@ -253,6 +255,19 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
     const r = await once(at, c, log, where);
     if (r.code === 0 || r.refused || r.timedOut) return null;
     return r;
+  }
+
+  /**
+   * The shared checks checkout, when another job's checks ran there last (second fix wave, E): every untracked and ignored
+   * file goes (git clean -ffdx, hooks and fsmonitor off; a link is removed, never followed), and npm ci runs again for this
+   * job. What a job's checks left (node_modules, a config, a planted program) never reaches another job's checks.
+   */
+  async function cleanFor(place, dir) {
+    if (saved.owner[place] === dir) return;
+    await git(['-C', place, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', 'clean', '-ffdxq'], GIT_CHECKOUT);
+    for (const k of Object.keys(saved.installed)) if (inside(k, place)) delete saved.installed[k];
+    put('owner', place, dir);
+    await keep();
   }
 
   /** A checkout of Starbase's own, detached at the commit, with no hooks. No job can write it. Reused under the same name. */
