@@ -172,7 +172,7 @@ export async function createRunner(config) {
   // Whether the installed /feature skill knows levels (read only; Settings warns when it doesn't),
   // and whether /bugfix is installed: a bug job's Foreman is then /bugfix (conductorFor).
   const skill = skillChecker(SKILLS_DIR);
-  let skillNow = { installed: false, levels: false, bugfix: false, path: skill.path };
+  let skillNow = { installed: false, levels: false, locked: false, bugfix: false, path: skill.path };
   const checkSkill = async () => (skillNow = await skill.check());
   // The command that starts or resumes a job's Foreman: /bugfix for a bug job once that skill is installed.
   const conductorFor = (kind) => (kind === 'bug' && skillNow.bugfix ? '/bugfix' : '/feature');
@@ -552,7 +552,8 @@ export async function createRunner(config) {
   // Whether new Auto jobs are locked, and the gh that makes the org branch. macOS only: elsewhere today's road. The demo
   // and the tests touch no GitHub, so there a job is locked only when the runner is handed config.lockedStarts ({ gh, platform }).
   const lockedStarts = config.lockedStarts ?? (DEMO ? null : { platform: process.platform, gh: git.ghRunner(env.STARBASE_GH || 'gh', { timeout: 60_000 }) });
-  const locksNewJobs = async () => lockedStarts?.platform === 'darwin' && (await state.getSettings()).workflow.autoLock !== false;
+  // The installed skills must know the locked workspace too (lib/skill-check.js hasLockRule): with older ones a job runs as today.
+  const locksNewJobs = async () => lockedStarts?.platform === 'darwin' && (await state.getSettings()).workflow.autoLock !== false && (await checkSkill()).locked === true;
   /** Makes a new job's worktree, branch and org branch (lib/auto-worktree.js). A failure is the start's, in words. */
   async function makeWorkspace({ repo, slug, featureDir, branch }) {
     let made;

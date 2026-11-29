@@ -22,6 +22,9 @@ async function world(t) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sb-locked-runner-')));
   const dirs = Object.fromEntries(['claude', 'features', 'projects', 'agents', 'skills', 'state'].map((n) => [n, path.join(root, n)]));
   for (const d of Object.values(dirs)) await fs.mkdir(d, { recursive: true });
+  // The installed skills know the locked workspace (lib/skill-check.js hasLockRule): without it no job is locked.
+  await fs.mkdir(path.join(dirs.skills, 'feature'), { recursive: true });
+  await fs.writeFile(path.join(dirs.skills, 'feature', 'job-options.md'), '## Levels\n\n| Level | Stages |\n|---|---|\n\n## Auto (`auto`)\n\n8. When options.json also says "locked": true, the job runs in a locked workspace.\n');
   const org = path.join(root, 'org.git');
   const repo = path.join(root, 'orbit');
   const g = (dir, ...a) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-C', dir, ...a], { stdio: 'pipe' }).toString().trim();
@@ -374,4 +377,14 @@ test('a swap that fails keeps the job locked and tells the owner once', only, as
   await w.idle();
   assert.equal(w.seen[1].sandbox?.enabled, true);
   assert.equal(w.notes.filter((n) => /could not clean/.test(JSON.stringify(n))).length, 1, 'told once');
+});
+
+test('with skills too old for a locked workspace, a new Auto job is not locked and runs as today (final fix wave, item 8)', only, async (t) => {
+  const w = await world(t);
+  await fs.writeFile(path.join(w.dirs.skills, 'feature', 'job-options.md'), '## Auto (`auto`)\n\n1. Auto answers gates.\n');
+  await w.start();
+  await w.idle();
+  assert.equal(saysLocked(w.record()), false);
+  assert.equal('sandbox' in w.seen[0], false);
+  assert.equal(fsSync.existsSync(path.join(w.root, SLUG)), false, 'no worktree made by Starbase');
 });

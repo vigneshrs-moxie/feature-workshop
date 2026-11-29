@@ -2,6 +2,10 @@
 // and gate-card chip lines into a job's options and replies; a skill from before levels doesn't know
 // them (it reads `flow`, so L0 runs like L1, and it ignores chip lines it doesn't recognise).
 //
+// Also whether the skills know the locked workspace (hands-off Auto, final fix wave item 8): rule 8 of job-options.md's Auto
+// section, the one that says what to do when options.json says "locked": true. A new Auto job is locked only when it is there
+// (runner/index.js locksNewJobs); older skills would make their own worktree and run into refusal after refusal.
+//
 // Also whether the bug-fix conductor is installed (<skills dir>/bugfix/SKILL.md): a Bug fix job then
 // starts with /bugfix instead of /feature (runner/index.js).
 //
@@ -19,11 +23,21 @@ export function hasLevelsTable(text) {
   return /^#{2,3}\s+Levels\b/m.test(text) && /^\|\s*Level\s*\|/m.test(text);
 }
 
+/** Whether a job-options.md's Auto section has the locked workspace's rule: a numbered rule that names "locked": true. */
+export function hasLockRule(text) {
+  const start = /^#{2}\s+Auto\b.*$/m.exec(String(text ?? ''));
+  if (!start) return false;
+  const rest = String(text).slice(start.index + start[0].length);
+  const end = rest.search(/^#{2}\s/m);
+  return /^\s*\d+\.\s.*"locked": true/m.test(end < 0 ? rest : rest.slice(0, end));
+}
+
 /**
  * A checker for one skills folder. check() resolves to
- *   { installed, levels, bugfix, path }:
+ *   { installed, levels, locked, bugfix, path }:
  *   installed: job-options.md is there and readable as a plain file (or a link to one, as install.sh makes);
  *   levels: it has the Levels table (false when it isn't installed);
+ *   locked: its Auto section has the locked workspace's rule (hasLockRule; false when it isn't installed);
  *   bugfix: <skills dir>/bugfix/SKILL.md is there (the /bugfix conductor);
  *   path: the file it reads.
  */
@@ -40,16 +54,16 @@ export function skillChecker(skillsDir) {
       try { bugfix = (await fsp.stat(bugfixFile)).isFile(); } catch { bugfix = false; }
       if (!st || !st.isFile()) {
         cache = null;
-        return { installed: false, levels: false, bugfix, path: file };
+        return { installed: false, levels: false, locked: false, bugfix, path: file };
       }
       const key = `${st.mtimeMs}:${st.size}:${bugfix}`;
       if (cache?.key === key) return cache.result;
       let result;
       try {
         const text = await fsp.readFile(file, 'utf8');
-        result = { installed: true, levels: hasLevelsTable(text), bugfix, path: file };
+        result = { installed: true, levels: hasLevelsTable(text), locked: hasLockRule(text), bugfix, path: file };
       } catch {
-        result = { installed: false, levels: false, bugfix, path: file };
+        result = { installed: false, levels: false, locked: false, bugfix, path: file };
       }
       cache = { key, result };
       return result;

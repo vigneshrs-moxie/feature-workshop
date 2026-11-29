@@ -1003,6 +1003,8 @@ export interface SkillStatus {
   levels: boolean;
   /** The /bugfix conductor is installed (a Bug fix job starts with it). Older dashboards omit it. */
   bugfix?: boolean;
+  /** The skills know the locked workspace (rule 8 of the Auto section): a new Auto job is locked only then. Older dashboards omit it. */
+  locked?: boolean;
   path: string;
 }
 

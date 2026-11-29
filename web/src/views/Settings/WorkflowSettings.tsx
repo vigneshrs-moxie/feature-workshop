@@ -159,6 +159,9 @@ export function WorkflowSettings({ children }: { children?: ReactNode }) {
             Run Auto jobs in a locked workspace
           </label>
           <p className="muted settings-note-under">Commands run inside the job’s own folder; only pushes and pull requests leave it. Applies to jobs started from now on.</p>
+          {w.autoLock !== false && meta?.skill && meta.skill.locked !== true ? (
+            <p className="perm-warn settings-note-under" role="note">The installed workflow skills are too old for a locked workspace. Until they are updated, new Auto jobs run as before, unlocked.</p>
+          ) : null}
           <label className="check">
             <Choice type="checkbox" checked={w.autoLockRecord === true} onChange={(e) => void save({ autoLockRecord: e.currentTarget.checked }, 'auto-lock')} />
             Record evidence in locked Auto jobs

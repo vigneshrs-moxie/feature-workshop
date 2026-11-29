@@ -130,6 +130,22 @@ describe('Settings → Workflow', () => {
     expect(box).not.toBeChecked();
   });
 
+  it('Auto workspace: with skills too old for a locked workspace, the toggle says so (final fix wave, item 8)', () => {
+    const show = (skill: Meta['skill']) => {
+      const store: Store = createStore();
+      store.dispatch({ type: 'snapshot', snapshot: snapshot({ meta: { token: 't', settings: { policy: 'hands-off', workflow: { finishLine: 'pr1-merged' } }, finishLines: FINISH_LINES, skill } }) });
+      const api = { post: vi.fn(), get: vi.fn(async () => ({})) } as unknown as ApiClient;
+      const view = render(<WorkshopContext.Provider value={{ store, api }}><WorkflowSettings /></WorkshopContext.Provider>);
+      const text = screen.getByRole('group', { name: 'Auto workspace' }).textContent;
+      view.unmount();
+      return text;
+    };
+    const words = 'The installed workflow skills are too old for a locked workspace.';
+    expect(show({ installed: true, levels: true, locked: false, path: '/s/feature/job-options.md' })).toContain(words);
+    expect(show({ installed: false, levels: false, locked: false, path: '/s/feature/job-options.md' })).toContain(words);
+    expect(show({ installed: true, levels: true, locked: true, path: '/s/feature/job-options.md' })).not.toContain(words);
+  });
+
   it('Record evidence in locked Auto jobs: off unless turned on, its words, saves autoLockRecord', async () => {
     const { post, store } = setup({ policy: 'hands-off', workflow: { finishLine: 'pr1-merged' } });
     const group = screen.getByRole('group', { name: 'Auto workspace' });

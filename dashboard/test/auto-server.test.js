@@ -67,6 +67,11 @@ async function world({ ask = (task) => goodAnswer(task), auto = autoRecord(null,
   // layout(root): the folders by another plan (a home folder with .claude/feature-work and Projects/<repo> in it).
   const dirs = layout ? layout(root) : Object.fromEntries(['claude', 'features', 'projects', 'agents', 'skills', 'state', 'repo'].map((n) => [n, path.join(root, n)]));
   for (const d of Object.values(dirs)) await fs.mkdir(d, { recursive: true });
+  // With lockedStarts, the installed skills know the locked workspace (lib/skill-check.js hasLockRule): without it no job is locked.
+  if (lockedStarts) {
+    await fs.mkdir(path.join(dirs.skills, 'feature'), { recursive: true });
+    await fs.writeFile(path.join(dirs.skills, 'feature', 'job-options.md'), '## Auto (`auto`)\n\n8. When options.json also says "locked": true, the job runs in a locked workspace.\n');
+  }
   const git = (...a) => execFileSync('git', ['-C', dirs.repo, '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { stdio: 'pipe' });
   git('init', '-q', '-b', 'main');
   await fs.writeFile(path.join(dirs.repo, 'README.md'), 'hi\n');

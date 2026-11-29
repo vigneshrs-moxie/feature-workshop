@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { hasLevelsTable, skillChecker } from '../lib/skill-check.js';
+import { hasLevelsTable, hasLockRule, skillChecker } from '../lib/skill-check.js';
 
 const OLD = '# Job options\n\n## Fields\n| Field | Meaning |\n|---|---|\n| `flow` | quick, small, large or auto |\n';
 const NEW = `${OLD}\n## Levels\n\n| Level | Stages | Review lenses | Models |\n|---|---|---|---|\n| L0 Tweak | one build | none | Opus; Sonnet build |\n`;
@@ -30,7 +30,7 @@ test('skill check: an installed skill from before levels reports levels false', 
   const dir = await skillsDir(OLD);
   try {
     const r = await skillChecker(dir).check();
-    assert.deepEqual(r, { installed: true, levels: false, bugfix: false, path: path.join(dir, 'feature', 'job-options.md') });
+    assert.deepEqual(r, { installed: true, levels: false, locked: false, bugfix: false, path: path.join(dir, 'feature', 'job-options.md') }); // locked: the final fix wave, item 8
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
@@ -81,5 +81,21 @@ test('skill check: bugfix is true only when the /bugfix conductor is installed n
     assert.equal(r.levels, true, 'the feature answer is unchanged');
     const none = await skillChecker(await skillsDir(null)).check();
     assert.equal(none.bugfix, false, 'nothing installed: no bugfix either');
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+const AUTO = '## Auto (`auto`)\n\n1. Auto answers gates.\n8. When options.json also says "locked": true, the job runs in a locked workspace.\n\n## Fable second looks\n';
+test('skill check: locked is true only when the Auto section has the locked workspace\'s rule (final fix wave, item 8)', async () => {
+  assert.equal(hasLockRule(`${NEW}\n${AUTO}`), true);
+  assert.equal(hasLockRule(NEW), false);
+  assert.equal(hasLockRule('## Auto (`auto`)\n\n1. Auto answers gates.\n\n## Other\n8. When options.json says "locked": true, x.\n'), false, 'in another section it does not count');
+  assert.equal(hasLockRule('## Auto (`auto`)\n\nIt says "locked": true somewhere, not as a rule.\n'), false, 'only a numbered rule');
+  assert.equal(hasLockRule(null), false);
+  const dir = await skillsDir(NEW);
+  try {
+    const check = skillChecker(dir);
+    assert.equal((await check.check()).locked, false);
+    await fs.writeFile(path.join(dir, 'feature', 'job-options.md'), `${NEW}\n${AUTO}`);
+    assert.equal((await check.check()).locked, true);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });

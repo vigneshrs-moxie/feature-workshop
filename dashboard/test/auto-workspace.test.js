@@ -47,6 +47,9 @@ async function world(t, { platform = 'darwin', lockedStarts = undefined, orgRemo
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sb-workspace-')));
   const dirs = Object.fromEntries(['claude', 'features', 'projects', 'agents', 'skills', 'state'].map((n) => [n, path.join(root, n)]));
   for (const d of Object.values(dirs)) await fs.mkdir(d, { recursive: true });
+  // The installed skills know the locked workspace (lib/skill-check.js hasLockRule): without it no job is locked.
+  await fs.mkdir(path.join(dirs.skills, 'feature'), { recursive: true });
+  await fs.writeFile(path.join(dirs.skills, 'feature', 'job-options.md'), '## Levels\n\n| Level | Stages |\n|---|---|\n\n## Auto (`auto`)\n\n8. When options.json also says "locked": true, the job runs in a locked workspace.\n');
   const org = path.join(root, 'org.git');
   const repo = path.join(root, 'orbit');
   const g = (dir, ...a) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-C', dir, ...a], { stdio: 'pipe' }).toString().trim();
