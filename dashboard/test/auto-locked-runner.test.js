@@ -344,7 +344,15 @@ test('when Auto ends, the worktree is swapped for a fresh one on the branch: wha
   await fs.mkdir(path.join(rec.gitDir, 'rebase-merge'));
   await fs.writeFile(path.join(rec.gitDir, 'rebase-merge', 'git-rebase-todo'), 'exec touch /tmp/never\n');
   await fs.writeFile(path.join(rec.gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+  // A process the lock left running, out of the reply's group (second fix wave, A): ended before the swap.
+  const { spawn } = await import('node:child_process');
+  const left = spawn('/bin/sh', ['-c', 'sleep 300'], { cwd: place, detached: true, stdio: 'ignore', env: { PATH: '/usr/bin:/bin' } });
+  t.after(() => { try { process.kill(left.pid, 'SIGKILL'); } catch { /* gone */ } });
+  await new Promise((r) => setTimeout(r, 200));
   await w.handle({ type: 'auto', slug: SLUG, on: false });
+  await w.until(() => { try { process.kill(left.pid, 0); return false; } catch { return true; } }, 'the leftover process to end');
+  const line = JSON.parse(`[${fsSync.readFileSync(path.join(w.dirs.state, 'audit.jsonl'), 'utf8').trim().split('\n').join(',')}]`).findLast((l) => l.action === 'auto-unlocked');
+  assert.ok(line.ended.some((p) => p.pid === left.pid), 'listed in the audit line');
   const after = w.record();
   assert.match(after.cleaned, /^\d{4}-/);
   assert.equal(path.dirname(after.leftovers), path.join(w.dirs.state, 'locked-leftovers'));

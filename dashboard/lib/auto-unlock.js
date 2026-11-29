@@ -17,9 +17,18 @@
 // said `git worktree prune`, the record is moved aside instead: prune would delete it (and every other stale record the person
 // has), and the record is the only place a commit made on a detached HEAD is still named.
 //
+// Before the swap, endLeftovers ends what the lock left running (second fix wave, A): a child that left the reply's process
+// group (setsid, nohup) keeps the lock's old profile for life, and that profile could write the fresh worktree, its record and
+// the private folder. A process of this user is the job's when its working folder is inside the job's lock temp folder, or
+// inside its worktree and it has no terminal (a terminal's shell there is the person's, and is left and listed), or its
+// environment names the lock temp folder (macOS's procargs2, read through ps -E). SIGTERM, then SIGKILL after five seconds;
+// never Starbase's own process or its parents. This is best effort: a process that changed folder and cleared its
+// environment is not found, and a list that can't be read ends nothing.
+//
 // Anything that can't be told is a throw, in words for the person, and the caller keeps the job locked. When the fresh
 // worktree can't be made, what was moved is put back if it can be (the old folder, then its record), so the job is as it was.
 
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -173,4 +182,64 @@ export async function freshWorktree({ workspace, stateDir, slug, now = new Date(
   if ((await run(worktree, ['rev-parse', 'HEAD']).catch(() => '')).trim() !== tip) fail(`The fresh worktree at ${worktree} is not at the branch's commit.`);
   if ((await run(worktree, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=all']).catch(() => 'x')).trim() !== '') fail(`The fresh worktree at ${worktree} has more in it than the checkout.`);
   return { aside, tip, gitDir: newGitDir };
+}
+
+// ---------- the leftover processes (second fix wave, A) ----------
+
+const LSOF = '/usr/sbin/lsof';
+const PS = '/bin/ps';
+const run1 = (file, args) => new Promise((resolve, reject) => {
+  execFile(file, args, { timeout: 20_000, maxBuffer: 32 * 1024 * 1024, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' } }, (err, stdout) => {
+    if (err && !String(stdout ?? '').trim()) reject(err); else resolve(String(stdout ?? ''));
+  });
+});
+const insideOf = (p, dir) => p === dir || p.startsWith(`${dir}/`);
+/** Does this text name the folder (followed by its end, a slash, a space, a colon or a quote)? */
+const names = (text, dir) => { for (let i = text.indexOf(dir); i >= 0; i = text.indexOf(dir, i + 1)) { const next = text[i + dir.length]; if (next === undefined || /[/\s:'"]/.test(next)) return true; } return false; };
+
+/**
+ * Ends the job's leftover processes (see the top of this file). in: worktree, temp (the job's lock temp folder), wait (ms before
+ * SIGKILL), exec(file, args) -> stdout and kill(pid, signal) for tests. out: { ended: [{ pid, command, killed }], left: [{ pid,
+ * why }], problem? }.
+ */
+export async function endLeftovers({ worktree, temp, wait = 5000, exec = run1, kill = (pid, sig) => process.kill(pid, sig), uid = process.getuid?.() ?? null } = {}) {
+  const out = { ended: [], left: [] };
+  if (typeof worktree !== 'string' || typeof temp !== 'string' || !path.isAbsolute(worktree) || !path.isAbsolute(temp) || uid === null) return { ...out, problem: 'the job\'s folders are not known' };
+  const spell = (d) => [...new Set([d, d.replace(/^\/private\//, '/'), d.startsWith('/private/') ? d : `/private${d}`])];
+  const temps = spell(temp);
+  const trees = spell(worktree);
+  let list;
+  try { list = await exec(PS, ['-E', '-ww', '-x', '-o', 'pid=,ppid=,tty=,command=', '-U', String(uid)]); } catch { return { ...out, problem: 'the processes could not be listed' }; }
+  const procs = new Map();
+  for (const line of list.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s?(.*)$/.exec(line);
+    if (m) procs.set(Number(m[1]), { pid: Number(m[1]), ppid: Number(m[2]), tty: m[3], command: m[4] });
+  }
+  // Starbase's own process and every parent of it: never.
+  const mine = new Set([process.pid, process.ppid, 0, 1]);
+  for (let p = process.pid, i = 0; i < 64 && procs.has(p); i++) { p = procs.get(p).ppid; mine.add(p); }
+  const cwds = new Map();
+  try {
+    let pid = null;
+    for (const line of (await exec(LSOF, ['-a', '-d', 'cwd', '-u', String(uid), '-Fpn'])).split('\n')) {
+      if (line.startsWith('p')) pid = Number(line.slice(1));
+      else if (line.startsWith('n') && pid !== null) cwds.set(pid, line.slice(1));
+    }
+  } catch { out.problem = 'the working folders could not be listed'; }
+  const pick = new Map();
+  for (const p of procs.values()) {
+    if (mine.has(p.pid)) continue;
+    const cwd = cwds.get(p.pid) ?? '';
+    const byTemp = temps.some((t) => insideOf(cwd, t) || names(p.command, t));
+    const byTree = trees.some((t) => insideOf(cwd, t));
+    if (byTemp || (byTree && p.tty === '??')) pick.set(p.pid, p);
+    else if (byTree) out.left.push({ pid: p.pid, why: 'a terminal' });
+  }
+  // Processes the job's lsof found that ps did not list (gone meanwhile, or another user's) are not touched.
+  for (const p of pick.values()) { try { kill(p.pid, 'SIGTERM'); out.ended.push({ pid: p.pid, command: p.command.slice(0, 200), killed: false }); } catch { /* gone */ } }
+  const isAlive = (pid) => { try { kill(pid, 0); return true; } catch { return false; } };
+  const until = Date.now() + wait;
+  while (out.ended.some((p) => isAlive(p.pid)) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+  for (const p of out.ended) if (isAlive(p.pid)) { try { kill(p.pid, 'SIGKILL'); p.killed = true; } catch { /* gone */ } }
+  return out;
 }

@@ -64,7 +64,7 @@ import { checkDiff, chooseLevel, ownLevelStands } from '../lib/auto-level.js';
 import { crewAgents, effortOf } from '../lib/auto-effort.js';
 import { AUTO_MARK, CARRY_ON_KIND, LOCKED_OFF, autoAllowed, autoCardView, autoOption, autoRecord, isWorking, lockedNow, needsUnlock, pausedByYou, saysLocked, workspaceOf, wroteWhileWaiting } from '../lib/auto.js';
 import { makeAutoWorktree } from '../lib/auto-worktree.js';
-import { freshWorktree } from '../lib/auto-unlock.js';
+import { endLeftovers, freshWorktree } from '../lib/auto-unlock.js';
 import { NO_CHECKS, createAuto } from './auto.js';
 import { askApprover as askApproverLib, approverOptions, setApproverStateDir, approverEnv } from '../lib/approver.js';
 import { NAME_PROBLEM, NAME_TIMEOUT_MS, ownName, suggestName, validName } from '../lib/branch-name.js';
@@ -2408,9 +2408,14 @@ export async function createRunner(config) {
         try {
           const w = workspaceOf(rec);
           await local.stopServerAndWait(slug).catch(() => {}); // Try it's app runs from that folder
+          // What the lock left running is ended first (best effort, lib/auto-unlock.js endLeftovers): it could still write here.
+          let leftovers = { ended: [], left: [] };
+          if (process.platform === 'darwin') {
+            try { leftovers = await (config.endLeftovers ?? endLeftovers)({ worktree: w.worktree, temp: makeLockTemp({ featureDir: dir }) }); } catch (err) { leftovers = { ended: [], left: [], problem: err.message }; }
+          }
           const out = await freshWorktree({ workspace: w, stateDir: state.dir, slug, now: new Date(at) });
           await state.setSession(dir, { auto: { ...rec, cleaned: at, leftovers: out.aside, ...(out.gitDir ? { gitDir: out.gitDir } : {}), cleanFailed: null } });
-          await state.audit({ action: 'auto-unlocked', featureDir: dir, slug, leftovers: out.aside, tip: out.tip });
+          await state.audit({ action: 'auto-unlocked', featureDir: dir, slug, leftovers: out.aside, tip: out.tip, ended: leftovers.ended.map((p) => ({ pid: p.pid, command: p.command, killed: p.killed })), left: leftovers.left, ...(leftovers.problem ? { endProblem: leftovers.problem } : {}) });
           autoGitCache.delete(`worktrees\u0000${path.dirname(w.gitCommonDir)}`);
           return { ok: true };
         } catch (err) {
