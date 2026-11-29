@@ -5,7 +5,10 @@
 // - One job at a time, in the order asked. A commit's checks run in a checkout Starbase owns, detached at that commit
 //   (<stateDir>-checks/job-…), never in the job's worktree: what the job's own background commands do there, or what the
 //   checks change, touches neither. `npm ci` runs there first in each folder a command works in, only when that folder's
-//   package-lock.json changed since it last ran there or node_modules is missing.
+//   package-lock.json changed since it last ran there or node_modules is missing. In the lock npm runs no install scripts
+//   (npm 11 asks for each, and the answers are in the person's own npm settings), so the profile's own `setup` lines run
+//   next, every time (a changed schema needs its client made again); with none, `npx --no-install prisma generate` in each
+//   such folder whose package.json depends on prisma. One that fails is red, named "setup", and nothing after it runs.
 // - A command that fails is run once more on the same commit, and only what fails both times is named, as many times as it
 //   failed both times. A failure that the branch's starting commit has too is left out, name by name and count by count: the
 //   same command is run there, in another checkout of Starbase's own, only then. What can't be run there leaves nothing out,
@@ -40,6 +43,7 @@ const KEPT = 200;
 const GIT_READ = { timeout: 60_000 };
 const GIT_CHECKOUT = { timeout: 10 * 60_000 };
 const NPM_CI = 'npm ci';
+const SETUP = 'setup';
 const SHA = /^[0-9a-f]{40}$/;
 const inside = (p, dir) => p === dir || p.startsWith(`${dir}${path.sep}`);
 
@@ -81,7 +85,7 @@ export async function commandsOf({ checks = [], app = null, sha, base, scriptsAt
  *   run(call)        one command in its lock: { code, output, timedOut, refused }. call: { dir (the job's folder; null at the
  *                    starting commit), worktree (Starbase's checkout), gitCommonDir, cwd, argv, env, build, timeout }
  *   git(args, opts)  lib/git.js runGit's: { stdout }
- *   profileOf(job)   { checks, app } of the repository's profile; a throw: it can't be read
+ *   profileOf(job)   { checks, app, setup } of the repository's profile; a throw: it can't be read
  *   baseOf(job, workspace, sha)   the commit the branch started from; null or a throw: the record's own
  *   changed(dir)     a job's checks began or ended
  */
@@ -124,7 +128,7 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
   }
 
   /** Queue a commit's checks, once. Resolves when they have ended. */
-  function start({ dir, base, commands, sha, gitCommonDir }) {
+  function start({ dir, base, commands, setup = [], sha, gitCommonDir }) {
     const key = `${dir}@${sha}`;
     if (ends.has(key)) return ends.get(key);
     asked.set(key, 'queued');
@@ -133,7 +137,7 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
       asked.set(key, 'running');
       changed(dir);
       let out = null;
-      try { out = await check({ dir, base, commands, sha, gitCommonDir }); } catch (err) { console.error(`auto checks (${path.basename(dir)}):`, err.message); out = [`the checks could not be run (${String(err.message).replace(/\s+/g, ' ').slice(0, 160)})`]; }
+      try { out = await check({ dir, base, commands, setup, sha, gitCommonDir }); } catch (err) { console.error(`auto checks (${path.basename(dir)}):`, err.message); out = [`the checks could not be run (${String(err.message).replace(/\s+/g, ' ').slice(0, 160)})`]; }
       if (out.length === 0) { put('green', key, now().toISOString()); await keep(); } else reds.set(dir, { sha, failed: out.slice(0, FAILED_MAX) });
       asked.delete(key);
       ends.delete(key);
@@ -153,6 +157,9 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
     const log = [`Checks of ${sha}, ${now().toISOString()}`];
     for (const install of await installs(at, commands, log)) {
       if (install.failed.length) { failed.push(...install.failed); writeLog(dir, sha, `${log.join('\n')}\n`); return [...new Set(failed)]; } // nothing after it can be told
+    }
+    for (const c of job.setup ?? []) {
+      if (await twice(at, c, log)) { writeLog(dir, sha, `${log.join('\n')}\n`); return [SETUP]; }
     }
     for (const c of commands) {
       const red = await twice(at, c, log);
@@ -220,12 +227,13 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
   }
 
   /** The command's counts and totals at the starting commit, or null when they can't be told. */
-  async function atBase({ base, gitCommonDir, sha }, c, log) {
+  async function atBase({ base, gitCommonDir, sha, setup: setupFor = [] }, c, log) {
     if (!SHA.test(base ?? '') || base === sha) return null;
     const place = await checkout({ name: `base-${plainName(path.dirname(gitCommonDir))}-${hash(gitCommonDir)}`, sha: base, gitCommonDir });
     const at = { dir: null, worktree: place, gitCommonDir, sha: base };
     const where = `, at the starting commit ${base.slice(0, 7)}`;
     for (const i of await installs(at, [c], log, where)) if (i.failed.length) throw new Error('npm ci failed there');
+    for (const s of setupFor) if ((await once(at, s, log, where)).code !== 0) throw new Error('its setup failed there');
     const r = await once(at, c, log, where);
     if (r.code === 0 || r.refused || r.timedOut) return null;
     return r;
@@ -260,14 +268,27 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
     } catch (err) { console.error(`auto checks (${path.basename(dir)}): the log was not written: ${err.message}`); }
   }
 
-  async function scriptsAt(main, sha, rel) {
+  /** One part of a commit's package.json ('scripts', 'dependencies', …): {} for none. */
+  async function packageAt(main, sha, rel, part) {
     try {
-      const s = JSON.parse(await said(['-C', main, 'show', `${sha}:${path.posix.join(rel, 'package.json')}`]))?.scripts;
-      return s && typeof s === 'object' ? s : {};
+      const s = JSON.parse(await said(['-C', main, 'show', `${sha}:${path.posix.join(rel, 'package.json')}`]))?.[part];
+      return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
     } catch (err) {
       if (/does not exist|exists on disk, but not in/.test(`${err?.stderr ?? ''}${err?.message ?? ''}`)) return {};
       throw err;
     }
+  }
+  const scriptsAt = (main, sha, rel) => packageAt(main, sha, rel, 'scripts');
+
+  /** What makes a fresh install usable, run after npm ci: the profile's setup lines, else prisma's client where it is used. */
+  async function setupOf({ setup = [], commands, main, sha }) {
+    if (setup?.length) return setup.map((line) => ({ name: SETUP, rel: '.', installIn: cdOf(line), argv: ['/bin/sh', '-c', line], build: false }));
+    const out = [];
+    for (const rel of [...new Set(commands.map((c) => c.installIn ?? c.rel))]) {
+      const deps = { ...await packageAt(main, sha, rel, 'dependencies'), ...await packageAt(main, sha, rel, 'devDependencies') };
+      if (typeof deps.prisma === 'string' || typeof deps['@prisma/client'] === 'string') out.push({ name: SETUP, rel, argv: ['npx', '--no-install', 'prisma', 'generate'], build: false });
+    }
+    return out;
   }
 
   /** What one commit of a locked job needs: its workspace, the base, the commands. Throws what can't be told. */
@@ -275,9 +296,10 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
     const w = workspaceOf(job.auto);
     const from = await baseOf(job, w, sha).catch(() => null);
     const base = SHA.test(from ?? '') ? from : w.base;
-    const { checks = [], app = null } = await profileOf(job) ?? {};
-    const commands = await commandsOf({ checks, app, sha, base, scriptsAt: (at, rel) => scriptsAt(path.dirname(w.gitCommonDir), at, rel) });
-    return { dir: job.dir, gitCommonDir: w.gitCommonDir, base, commands, sha };
+    const { checks = [], app = null, setup = [] } = await profileOf(job) ?? {};
+    const main = path.dirname(w.gitCommonDir);
+    const commands = await commandsOf({ checks, app, sha, base, scriptsAt: (at, rel) => scriptsAt(main, at, rel) });
+    return { dir: job.dir, gitCommonDir: w.gitCommonDir, base, commands, setup: await setupOf({ setup, commands, main, sha }), sha };
   }
 
   /**

@@ -2484,7 +2484,7 @@ export async function createRunner(config) {
       const hit = local.registry ? await local.registry.profileFor(path.dirname(workspaceOf(job.auto).gitCommonDir)) : null;
       if (hit && !hit.ok) throw new Error('the repository\'s profile could not be read'); // none at all: the repository's root
       const profile = hit?.profile ?? null;
-      return { checks: profile?.checks ?? [], app: profile?.tryIt?.app ?? null };
+      return { checks: profile?.checks ?? [], app: profile?.tryIt?.app ?? null, setup: profile?.setup ?? [] };
     },
     // Where the branch left the org's main, as its level is judged; the record's base when git can't say.
     baseOf: async (job, w, sha) => { const main = await orgMainOf(w.worktree, w.gitCommonDir); return main ? git.mergeBase(w.worktree, sha, main) : null; },

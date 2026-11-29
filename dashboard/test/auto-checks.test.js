@@ -12,7 +12,7 @@ import { git, places } from './helpers/lock-places.js';
 const commit = (wt, name, text, msg = 'c') => { fs.writeFileSync(path.join(wt, name), text); git(wt, 'add', '.'); git(wt, 'commit', '-qm', msg); return git(wt, 'rev-parse', 'HEAD').trim(); };
 
 /** answers: name -> [results in order] or a function(call, at) ; a call's name is its argv joined; at: 'job' or 'base'. */
-function world({ answers = {}, checks = null } = {}) {
+function world({ answers = {}, checks = null, setup = [] } = {}) {
   const p = places({ name: 'checks-' });
   const main = p.main ?? p.mainCheckout;
   const [one, two] = p.jobs ?? [p.one, p.two];
@@ -36,7 +36,7 @@ function world({ answers = {}, checks = null } = {}) {
     return { code: 0, output: '', timedOut: false, ...(Array.isArray(a) ? a[Math.min(k, a.length - 1)] : {}) };
   };
   const ended = [];
-  const make = () => createAutoChecks({ run, git: runGit, stateDir: p.stateDir, now: () => new Date('2026-11-24T10:00:00Z'), profileOf: async () => ({ checks: checks ?? [], app: null }), changed: (d) => ended.push(d) });
+  const make = () => createAutoChecks({ run, git: runGit, stateDir: p.stateDir, now: () => new Date('2026-11-24T10:00:00Z'), profileOf: async () => ({ checks: checks ?? [], app: null, setup }), changed: (d) => ended.push(d) });
   const c = make();
   const A = jobOf(one);
   const B = jobOf(two);
@@ -269,4 +269,20 @@ test('the saved file keeps the last 200 of each kind', async () => {
   assert.equal(Object.keys(kept).length, 200);
   assert.equal(kept['/jobs/j0'], undefined);
   assert.equal(kept['/jobs/j204'], sha);
+});
+
+test('after npm ci: the profile\'s setup lines, every time; with none, prisma\'s client where it is used; a failed one is "setup"', async () => {
+  const w = world({ checks: ['cd app && npm run check'], setup: ['cd app && npm install', 'cd app && npx prisma generate'] });
+  fs.mkdirSync(path.join(w.one.worktree, 'app'));
+  commit(w.one.worktree, 'app/package-lock.json', '{}');
+  assert.equal((await w.settle()).state, 'green');
+  assert.deepEqual(w.calls.map((c) => c[1]), ['npm ci', '/bin/sh -c cd app && npm install', '/bin/sh -c cd app && npx prisma generate', '/bin/sh -c cd app && npm run check']);
+  const p = world();
+  commit(p.one.worktree, 'package.json', JSON.stringify({ scripts: { check: 'x' }, devDependencies: { prisma: '6' } }));
+  await p.settle();
+  assert.deepEqual(p.calls.map((c) => c[1]), ['npx --no-install prisma generate', 'npm run check', 'npm run build'], 'the build: the starting commit has it');
+  const bad = world({ setup: ['npx prisma generate'], answers: { '/bin/sh -c npx prisma generate': [{ code: 1, output: 'no engine' }] } });
+  commit(bad.one.worktree, 'x.txt', '1');
+  assert.deepEqual((await bad.settle()).failed, ['setup']);
+  assert.equal(bad.calls.some((c) => c[1] === 'npm run check'), false);
 });
