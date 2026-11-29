@@ -128,6 +128,21 @@ function childEnv(extra = {}) {
   return { ...env, NO_COLOR: '1', FORCE_COLOR: '0', CI: env.CI ?? '', ...extra };
 }
 
+/**
+ * Try it for a job that ran in the locked workspace (second fix wave, B): its commands and its app run with no package
+ * scripts on install (npm_config_ignore_scripts) and git running no hooks (core.hooksPath=/dev/null, added after any git
+ * settings the environment already has). {} for any other job. A closed job is not locked any more, but it ran locked, so
+ * the same holds.
+ */
+export function everLockedEnv(f, base = process.env) {
+  const a = f?.auto;
+  const locked = Boolean(a) && ((a.locked ?? false) !== false || ['worktree', 'branch', 'base', 'gitDir', 'gitCommonDir'].some((k) => (a[k] ?? null) !== null));
+  if (!locked) return {};
+  const count = Number.parseInt(base.GIT_CONFIG_COUNT ?? '', 10);
+  const n = Number.isInteger(count) && count > 0 ? count : 0;
+  return { npm_config_ignore_scripts: 'true', GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: 'core.hooksPath', [`GIT_CONFIG_VALUE_${n}`]: '/dev/null' };
+}
+
 // Kill a process and everything it started (dev servers start helpers of their own).
 // On Windows (no process groups) taskkill /T stops the whole tree (lib/platform.js).
 function killTree(child, signal = 'SIGTERM') {
@@ -571,7 +586,7 @@ export class LocalRunner extends EventEmitter {
     // The profile's command, or the app's dev script (only on this computer for a Next.js app: with
     // the sign-in skip on, the app must not be reachable from the network).
     const command = devCommand(w.tryIt, w.app.scripts.dev, port);
-    const base = this.#ownEnv({ PORT: String(port), HOSTNAME: '127.0.0.1', HOST: '127.0.0.1' }, files);
+    const base = this.#ownEnv({ PORT: String(port), HOSTNAME: '127.0.0.1', HOST: '127.0.0.1', ...everLockedEnv(f) }, files);
     // On Auto's database: refused (nothing starts) where this computer has no sandbox or a settings file can't be read.
     let fence = autoEnv ? await this.#autoFence(autoEnv, await this.#autoGate(w, (m) => new Error(m)), base, { files }) : null;
     // An Auto recording's app that names no database: the same gate, then the sandbox alone, with port 5432
@@ -683,7 +698,7 @@ export class LocalRunner extends EventEmitter {
     command = String(command ?? '').trim();
     if (!command) throw new Error('Type a command first.');
     const cwd = where === 'root' || !w.app ? w.root : w.app.dir;
-    return { command, cwd, label };
+    return { command, cwd, label, env: everLockedEnv(f) };
   }
 
   stopCommand(slug) {
@@ -697,7 +712,7 @@ export class LocalRunner extends EventEmitter {
   }
 
   // One command, streamed into the job's output box. Resolves when it ends.
-  #exec(slug, { command, cwd, label = null }) {
+  #exec(slug, { command, cwd, label = null, env = {} }) {
     const slot = this.#slot(slug);
     const cmd = { id: Date.now().toString(36), output: '', label, command, cwd, status: 'running', startedAt: new Date().toISOString(), endedAt: null, exitCode: null, stoppable: true, stopRequested: false };
     slot.cmd = cmd;
@@ -712,7 +727,7 @@ export class LocalRunner extends EventEmitter {
     }
     return new Promise((resolve) => {
       const shell = shellFor(command);
-      const child = spawn(shell.file, shell.args, { cwd, env: childEnv(), ...shell.options, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(shell.file, shell.args, { cwd, env: childEnv(env), ...shell.options, stdio: ['ignore', 'pipe', 'pipe'] });
       cmd.child = child;
       const onData = (buf) => write(String(buf).replace(ANSI, ''));
       child.stdout.on('data', onData);
@@ -1272,6 +1287,8 @@ export class LocalRunner extends EventEmitter {
     const port = w.app ? await this.portFor(f.slug) : null;
     return {
       ...base, available: true, root: w.root, branch: f.branch,
+      // The job ran in the locked workspace: the panel says once that Try it runs its code on this computer.
+      ...(Object.keys(everLockedEnv(f)).length ? { everLocked: true } : {}),
       app: w.app ? { dir: w.app.dir, rel: w.app.rel || '.' } : null,
       port, url: port ? fillPattern(w.tryIt.url, { port }) : null,
       // The repository's profile ({ name, github, file, source }) or null: the page then says it has none yet.

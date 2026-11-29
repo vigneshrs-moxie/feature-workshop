@@ -35,6 +35,18 @@ describe('Try it', () => {
     expect(screen.getByRole('button', { name: 'Run the tests' })).toBeInTheDocument();
   });
 
+  it('a job that ran in the locked workspace: the panel says once that Try it runs its code on this computer', async () => {
+    setup({ ...VIEW, everLocked: true });
+    expect(await screen.findByRole('button', { name: '▶ Try it' })).toBeInTheDocument();
+    expect(screen.getAllByText('This job ran in a locked workspace. Try it runs its code on your computer.')).toHaveLength(1);
+  });
+
+  it('a job that never ran locked: no such note', async () => {
+    setup();
+    expect(await screen.findByRole('button', { name: '▶ Try it' })).toBeInTheDocument();
+    expect(screen.queryByText(/ran in a locked workspace/)).toBeNull();
+  });
+
   it('Try it with database changes missing asks first; starting without switching skips the switch', async () => {
     const { post } = setup();
     fireEvent.click(await screen.findByRole('button', { name: '▶ Try it' }));

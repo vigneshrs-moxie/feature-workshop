@@ -141,3 +141,15 @@ test('plainBranchTip: a loose ref, a packed one, and nothing for what is not pla
   assert.equal(plainBranchTip(w.gitCommonDir, BRANCH), w.base);
   assert.equal(plainBranchTip(w.gitCommonDir, 'feature/none'), null);
 });
+
+test('tracked files that git is told to ignore (a hook forced into husky\'s folder) are named, so the job stays locked (second fix wave, B)', { skip }, async () => {
+  const w = world();
+  fs.mkdirSync(path.join(w.worktree, '.husky', '_'), { recursive: true });
+  fs.writeFileSync(path.join(w.worktree, '.husky', '_', 'pre-commit'), '#!/bin/sh\necho planted\n', { mode: 0o755 });
+  w.g(w.worktree, 'add', '-f', '.husky/_/pre-commit');
+  w.g(w.worktree, 'commit', '-qm', 'forced');
+  const out = await w.swap();
+  assert.deepEqual(out.ignoredTracked, ['.husky/_/pre-commit']);
+  const clean = world();
+  assert.deepEqual((await clean.swap()).ignoredTracked, []);
+});

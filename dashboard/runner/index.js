@@ -2414,13 +2414,19 @@ export async function createRunner(config) {
             try { leftovers = await (config.endLeftovers ?? endLeftovers)({ worktree: w.worktree, temp: makeLockTemp({ featureDir: dir }) }); } catch (err) { leftovers = { ended: [], left: [], problem: err.message }; }
           }
           const out = await freshWorktree({ workspace: w, stateDir: state.dir, slug, now: new Date(at) });
+          if (out.ignoredTracked?.length) {
+            // Swapped, but the branch itself holds files git is told to ignore: they could run on the person's computer.
+            const names = out.ignoredTracked.slice(0, 5).join(', ');
+            await state.setSession(dir, { auto: { ...rec, leftovers: out.aside, ...(out.gitDir ? { gitDir: out.gitDir } : {}) } });
+            throw new Error(`its branch holds files that git is told to ignore (${names}${out.ignoredTracked.length > 5 ? ', …' : ''}), and they could run on your computer.`);
+          }
           await state.setSession(dir, { auto: { ...rec, cleaned: at, leftovers: out.aside, ...(out.gitDir ? { gitDir: out.gitDir } : {}), cleanFailed: null } });
           await state.audit({ action: 'auto-unlocked', featureDir: dir, slug, leftovers: out.aside, tip: out.tip, ended: leftovers.ended.map((p) => ({ pid: p.pid, command: p.command, killed: p.killed })), left: leftovers.left, ...(leftovers.problem ? { endProblem: leftovers.problem } : {}) });
           autoGitCache.delete(`worktrees\u0000${path.dirname(w.gitCommonDir)}`);
           return { ok: true };
         } catch (err) {
           const why = String(err?.message ?? err).replace(/\s+/g, ' ').trim().slice(0, 400) || 'no reason given.';
-          await state.setSession(dir, { auto: { ...rec, cleanFailed: { at, why } } });
+          await state.setSession(dir, { auto: { ...((await state.sessionFor(dir))?.auto ?? rec), cleanFailed: { at, why } } });
           await state.audit({ action: 'auto-unlock-failed', featureDir: dir, slug, why });
           tell({ level: 'needs', title: knownTitle.get(dir) ?? slug, body: `${UNLOCK_FAILED} ${why}`, slug, key: `auto-unlock-failed:${slug}:${at}` });
           return { ok: false, why };

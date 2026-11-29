@@ -64,3 +64,32 @@ test('local: finds the app folder, gives each job its own port, refuses unignore
   assert.equal((await local.where({ ...guessed, statusWorktree: wt })).root, wt, 'status.json naming it is a record, not a guess');
   await fs.rm(root, { recursive: true, force: true });
 });
+
+// Second fix wave, B: Try it on a job that ran in the locked workspace runs no package scripts on install and no git hooks,
+// and its panel is told so.
+test('Try it on a job that ran locked: npm runs no install scripts and git no hooks, in its commands; the panel says it ran locked', { skip: process.platform === 'win32' }, async () => {
+  const { everLockedEnv } = await import('../lib/local.js');
+  const locked = { auto: { on: false, locked: true, worktree: '/w', branch: 'feature/x', base: 'a'.repeat(40), gitDir: '/r/.git/worktrees/w', gitCommonDir: '/r/.git' } };
+  assert.deepEqual(everLockedEnv(locked, {}), { npm_config_ignore_scripts: 'true', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null' });
+  assert.deepEqual(everLockedEnv(locked, { GIT_CONFIG_COUNT: '2' }).GIT_CONFIG_KEY_2, 'core.hooksPath', 'after the ones already there');
+  for (const f of [{}, { auto: null }, { auto: { on: true } }]) assert.deepEqual(everLockedEnv(f), {});
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'workshop-local-locked-')));
+  const wt = path.join(root, 'wt');
+  await fs.mkdir(path.join(wt, 'app'), { recursive: true });
+  await fs.writeFile(path.join(wt, 'app', 'package.json'), JSON.stringify({ scripts: { dev: 'next dev' } }));
+  execFileSync('git', ['-C', wt, 'init', '-q']);
+  const hooks = path.join(root, 'hooks');
+  await fs.mkdir(hooks);
+  const marker = path.join(root, 'hook-ran');
+  await fs.writeFile(path.join(hooks, 'pre-commit'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+  execFileSync('git', ['-C', wt, 'config', 'core.hooksPath', hooks]);
+  const local = new LocalRunner({ state: new State(path.join(root, 'state')) });
+  const f = { slug: 'lx', title: 'X', worktree: wt, repoPath: wt, branch: 'feature/x', ...locked };
+  assert.equal((await local.view(f)).everLocked, true);
+  assert.equal((await local.view({ ...f, auto: null })).everLocked, undefined);
+  const r = await local.runCommand(f, { command: 'echo "ignore=$npm_config_ignore_scripts" && git -c user.name=T -c user.email=t@e -c commit.gpgsign=false commit -q --allow-empty -m x', where: 'root' });
+  assert.equal(r.ok, true);
+  assert.equal(await fs.access(marker).then(() => true, () => false), false, 'no hook ran');
+  const out = (await local.view(f)).cmd.output;
+  assert.match(out, /ignore=true/);
+});

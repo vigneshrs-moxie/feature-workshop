@@ -30,6 +30,8 @@ interface LocalView {
   /** The repository's profile (Settings → Repos), or null when it has none: Try it then guesses as it always did. */
   profile?: { name: string; github?: string | null; file?: string | null; source?: 'repo' | 'registry' | null } | null;
   profileErrors?: string[];
+  /** The job ran in the locked workspace: its installs run no package scripts and its git no hooks here, and the panel says so once. */
+  everLocked?: boolean;
   db?: {
     available: boolean; reason?: string; busy?: boolean; gone?: boolean; name?: string;
     missing: string[]; extra: string[]; connections?: number;
@@ -196,6 +198,7 @@ export function TryTab({ slug, active, startOnOpen = false }: { slug: string; ac
   return (
     <div className="try-tab">
       {v.demo && <p className="try-note is-info">Demo mode: the buttons show what would happen; nothing runs.</p>}
+      {v.everLocked && <p className="try-note is-info" role="note">This job ran in a locked workspace. Try it runs its code on your computer.</p>}
       {v.profile === null && (
         <p className="try-note is-info" role="note">This repository has no profile yet: <a href={settingsHref('repos')}>Settings → Repos</a>.{v.profileErrors?.length ? ` Its profile has ${v.profileErrors.length === 1 ? 'a problem' : 'problems'}: ${v.profileErrors.join(' ')}` : ''}</p>
       )}

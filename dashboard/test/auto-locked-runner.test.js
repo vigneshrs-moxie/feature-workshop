@@ -407,3 +407,22 @@ test('with skills too old for a locked workspace, a new Auto job is not locked a
   assert.equal('sandbox' in w.seen[0], false);
   assert.equal(fsSync.existsSync(path.join(w.root, SLUG)), false, 'no worktree made by Starbase');
 });
+
+test('a branch that holds files git is told to ignore keeps the job locked after the swap, told once (second fix wave, B)', only, async (t) => {
+  const w = await world(t);
+  await fs.writeFile(path.join(w.repo, '.gitignore'), 'node_modules/\n');
+  await w.start();
+  await w.idle();
+  const rec = w.record();
+  await fs.writeFile(path.join(rec.worktree, '.gitignore'), 'node_modules/\n');
+  await fs.mkdir(path.join(rec.worktree, 'node_modules', '.bin'), { recursive: true });
+  await fs.writeFile(path.join(rec.worktree, 'node_modules', '.bin', 'next'), '#!/bin/sh\n');
+  w.g(rec.worktree, 'add', '-f', '.gitignore', 'node_modules/.bin/next');
+  w.g(rec.worktree, 'commit', '-qm', 'forced');
+  await w.handle({ type: 'auto', slug: SLUG, on: false });
+  const after = w.record();
+  assert.equal(after.cleaned, undefined);
+  assert.match(after.cleanFailed.why, /git is told to ignore \(node_modules\/\.bin\/next\)/);
+  assert.ok(after.leftovers, 'the old folder went aside all the same');
+  await w.until(() => w.notes.some((n) => /stays locked: its branch holds files that git is told to ignore/.test(JSON.stringify(n))), 'the notice');
+});

@@ -115,7 +115,8 @@ function said(err) {
  *   stateDir    Starbase's state folder (the leftovers go in it)        slug   the job's name, for the folder's name
  *   now         a Date                                                  git    lib/git.js runGit
  * out: { aside (the folder that keeps the old worktree and its record), tip (the branch's commit), gitDir (the new record;
- * null with gone: true when the folder was gone and nothing was made) }.
+ * null with gone: true when the folder was gone and nothing was made), ignoredTracked (tracked files git is told to ignore:
+ * any keeps the job locked) }.
  * Throws an Error whose message is for a person.
  */
 export async function freshWorktree({ workspace, stateDir, slug, now = new Date(), git = runGit }) {
@@ -181,7 +182,11 @@ export async function freshWorktree({ workspace, stateDir, slug, now = new Date(
   if ((await run(worktree, ['symbolic-ref', 'HEAD']).catch(() => '')).trim() !== `refs/heads/${branch}`) fail(`The fresh worktree at ${worktree} is not on the branch ${branch}.`);
   if ((await run(worktree, ['rev-parse', 'HEAD']).catch(() => '')).trim() !== tip) fail(`The fresh worktree at ${worktree} is not at the branch's commit.`);
   if ((await run(worktree, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=all']).catch(() => 'x')).trim() !== '') fail(`The fresh worktree at ${worktree} has more in it than the checkout.`);
-  return { aside, tip, gitDir: newGitDir };
+  // Tracked files that git is told to ignore (a hook forced into husky's folder, a program into node_modules): the caller keeps
+  // the job locked when there are any (second fix wave, B). A list that can't be read counts as one.
+  let ignoredTracked;
+  try { ignoredTracked = (await run(worktree, ['ls-files', '-ci', '--exclude-standard', '-z'])).split('\0').filter(Boolean); } catch { ignoredTracked = ['(git could not list them)']; }
+  return { aside, tip, gitDir: newGitDir, ignoredTracked };
 }
 
 // ---------- the leftover processes (second fix wave, A) ----------
