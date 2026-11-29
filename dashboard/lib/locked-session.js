@@ -221,7 +221,7 @@ export function makeLock({ workspace, mainCheckout, featureDir, stateDir, home, 
     env: { ...lockedEnv(withoutSwitches(env), { temp }), ...Object.fromEntries(parts.keepEnv.filter((n) => typeof env?.[n] === 'string' && env[n]).map((n) => [n, env[n]])) },
     prefix: insidePrefix({ temp }), temp, emptyDir, bodyDir: ownFolder(path.join(fs.realpathSync.native(stateDir), 'lock-bodies')),
     places: { worktree, featureDir, gitDir, gitCommonDir, home }, additionalDirectories, branch, forkRemote, forkOwner, orgRepo,
-    mcpServers: parts.mcpServers, settings: parts.settings, skillsDir,
+    mcpServers: parts.mcpServers, settings: parts.settings, skillsDir, readRoots: (readRoots ?? []).filter(isAbsolute),
   };
 }
 
@@ -336,6 +336,32 @@ export function writeTarget(file, { worktree, featureDir, temp }) {
 
 /** The file an edit tool names. */
 const editFile = (toolName, input) => (toolName === 'NotebookEdit' ? input?.notebook_path : input?.file_path);
+
+// ---------- what a locked job reads and writes with Claude Code's own tools ----------
+// These tools run outside the lock, so the lock's read list does not bound them: they are bounded here. A read tool reads only
+// inside the job's own folders (its worktree, its private folder, its lock's temp folder, the skills and agents, and this
+// session's own tool-results), by real path, with macOS's other spellings of the same place (/System/Volumes/Data/…) folded
+// first; an edit tool writes only a plain file of the worktree or the private folder (writeTarget 'inside'). Anything else is
+// refused in words, with no card: no Approver judges a read of a secret or a write outside.
+
+/** The read tools, and the field that names where each reads (none given: the session's folder). */
+const READ_TOOLS = Object.freeze({ Read: 'file_path', NotebookRead: 'notebook_path', Grep: 'path', Glob: 'path', LS: 'path' });
+export const READS_OWN = 'A locked job reads only its own folders.';
+export const WRITES_OWN = 'A locked job writes only plain files of its own worktree and private folder.';
+const DATA_VOLUME = '/System/Volumes/Data';
+
+/** A place as it really is: the real path (of its deepest folder that is there, with the rest), the data volume's spelling folded; null when it can't be told. */
+export function realPlace(p) {
+  if (typeof p !== 'string' || !path.isAbsolute(p) || /[\u0000-\u001f\u007f]/.test(p)) return null;
+  let at = null;
+  try { at = fs.realpathSync.native(p); } catch (err) {
+    if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return null;
+    try { at = landing(path.resolve(p)); } catch { return null; }
+  }
+  for (let i = 0; i < 4 && (fold(at) === fold(DATA_VOLUME) || fold(at).startsWith(`${fold(DATA_VOLUME)}/`)); i++) at = at.slice(DATA_VOLUME.length) || '/';
+  if (/^\/\.vol(\/|$)/i.test(at)) return null; // a place by its disk's numbers: not to be told
+  return at;
+}
 
 /**
  * Where an edit's file is now, for the look before it and the look after: where it lands, the folders it goes through as they are
@@ -460,10 +486,42 @@ export class LockedCalls {
     return { continue: false, stopReason: LANDED_OUTSIDE };
   }
 
+  /** Where a read tool may read: the job's own folders, as they really are. */
+  #readRoots() {
+    const { worktree, featureDir, home } = this.lock.places;
+    const sid = typeof this.run?.sessionId === 'string' && /^[\w-]{1,100}$/.test(this.run.sessionId) ? this.run.sessionId : null;
+    const results = sid && isAbsolute(home) ? path.join(home, '.claude', 'projects', worktree.replace(/[^A-Za-z0-9]/g, '-'), sid, 'tool-results') : null;
+    return [worktree, featureDir, this.lock.temp, this.lock.skillsDir, ...(Array.isArray(this.lock.readRoots) ? this.lock.readRoots : []), results]
+      .filter(isAbsolute).map((r) => realPlace(r)).filter(Boolean);
+  }
+
+  /** Why a read or edit tool is refused for where it reads or writes; null when it may go on (today's road then judges it). */
+  #place(toolName, input, cwd) {
+    if (EDIT_TOOLS.has(toolName)) {
+      const where = writeTarget(editFile(toolName, input), { ...this.lock.places, temp: this.lock.temp });
+      return where === 'inside' ? null : WRITES_OWN;
+    }
+    if (!Object.hasOwn(READ_TOOLS, toolName)) return null;
+    const field = input?.[READ_TOOLS[toolName]];
+    if (field !== undefined && field !== null && (typeof field !== 'string' || !field)) return READS_OWN;
+    const at = field ?? cwd ?? this.lock.places.worktree;
+    if (typeof at !== 'string' || (!path.isAbsolute(at) && !isAbsolute(cwd))) return READS_OWN;
+    // A pattern that climbs or starts at the top reads outside whatever folder it is given.
+    for (const pattern of [toolName === 'Glob' ? input?.pattern : null, toolName === 'Grep' ? input?.glob : null]) {
+      if (pattern !== null && pattern !== undefined && (typeof pattern !== 'string' || pattern.startsWith('/') || pattern.startsWith('~') || pattern.split(/[/\\]/).includes('..'))) return READS_OWN;
+    }
+    const real = realPlace(path.resolve(isAbsolute(cwd) ? cwd : '/', at));
+    if (!real) return READS_OWN;
+    return this.#readRoots().some((r) => fold(real) === fold(r) || under(real, r)) ? null : READS_OWN;
+  }
+
   /** What this file answers itself about a tool that is not Bash: { deny }, { allow: true }, or null. */
-  #own(toolName, input) {
+  #own(toolName, input, cwd = null) {
     const closed = closedTool(toolName, input);
     if (closed) return { deny: closed };
+    let kept = null;
+    try { kept = this.#place(toolName, input, cwd); } catch { kept = READ_TOOLS[toolName] ? READS_OWN : EDIT_TOOLS.has(toolName) ? WRITES_OWN : null; }
+    if (kept) return { deny: kept };
     // A background task of this reply's own may be stopped; a skill that is installed only loads its text.
     if (/^(TaskStop|KillShell|KillBash)$/.test(toolName)) {
       const id = input?.task_id ?? input?.shell_id;
@@ -521,16 +579,14 @@ export class LockedCalls {
   async hook(toolName, input, { hard = null, cwd, id = null, agentID = null } = {}) {
     const no = async (line, why) => ({ answer: null, hook: { permissionDecision: 'deny', permissionDecisionReason: await this.#refuse(input, { line, why }, { toolName, id, agentID }) } });
     if (toolName !== 'Bash') {
-      const own = this.#own(toolName, input);
+      const own = this.#own(toolName, input, cwd);
       if (own?.deny) return no('locked', own.deny);
       if (own?.allow) return { answer: null, hook: { permissionDecision: 'allow' } };
       const answer = (await this.autoStop(toolName, input, hard, cwd)) ?? null;
       if (answer || !EDIT_TOOLS.has(toolName)) return { answer };
-      const where = writeTarget(editFile(toolName, input), { ...this.lock.places, temp: this.lock.temp });
-      if (where === 'inside') this.#look(toolName, input, id);
-      if (where === 'inside') return { answer: null, hook: { permissionDecision: 'allow' } };
-      if (where === 'temp') return no('locked', 'That is a locked workspace\'s temp folder, which is Starbase\'s own. Write in the job\'s worktree or its private folder.');
-      return { answer: where === 'odd' ? { rule: null, ask: true, why: 'a file of the job\'s that is not a plain one of its own', reason: 'Auto can\'t tell where this would be written, so it needs an answer.' } : null };
+      // An edit that reaches here writes a plain file of the job's own (#place): no card.
+      this.#look(toolName, input, id);
+      return { answer: null, hook: { permissionDecision: 'allow' } };
     }
     const j = await this.#judged(input?.command, cwd);
     if (j.kind === 'refused') return no(j.line, j.why);
@@ -558,7 +614,7 @@ export class LockedCalls {
     const id = opts.toolUseID ?? null;
     const where = { toolName, id, agentID: opts.agentID ?? null };
     if (toolName !== 'Bash') {
-      const own = this.#own(toolName, input);
+      const own = this.#own(toolName, input, kept?.cwd ?? null);
       if (own?.deny) return deny(await this.#refuse(input, { line: 'locked', why: own.deny }, where));
       if (own?.allow) return allow(input);
       const r = await today(input, kept);

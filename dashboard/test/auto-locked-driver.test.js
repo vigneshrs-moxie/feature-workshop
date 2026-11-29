@@ -217,7 +217,8 @@ test('rule 1: locked to the reply\'s end: Auto switched off meanwhile changes no
   const got = await run(w);
   assert.equal((await w.state.sessionFor(w.job.featureDir)).auto.on, false);
   for (const id of ['a', 'b']) assert.ok(got(id).input.command.startsWith(PREFIX), id);
-  assert.deepEqual([got('c').how, w.cards[0]?.hookStop?.rule], ['denied', 'outside'], 'Auto\'s rules hold to its end too');
+  // Changed by the final fix wave (item 3): the write outside is refused in words before any card.
+  assert.deepEqual([got('c').how, got('c').message, w.cards.length], ['denied', 'A locked job writes only plain files of its own worktree and private folder.', 0], 'Auto\'s rules hold to its end too');
 });
 
 // ---------- rule 3: Bash inside ----------
@@ -499,8 +500,9 @@ test('rule 5: Write and Edit in the job\'s own folders need no card; links, seco
   w.answerCards('deny');
   const got = await run(w);
   for (const [id] of sets.inside) for (const x of [id, `${id}-worker`]) assert.deepEqual([got(x).how, got(x).asked], ['ran', undefined], x);
-  for (const [id] of [...sets.ask, ...sets.stop]) for (const x of [id, `${id}-worker`]) assert.deepEqual([got(x).how, got(x).asked], ['denied', true], x);
-  assert.equal(w.cards.length, 2 * (sets.ask.length + sets.stop.length), 'never the routine list\'s, though it would allow them');
+  // Changed by the final fix wave (item 3): an edit that is not a plain file of the job's own is refused in words, with no card.
+  for (const [id] of [...sets.ask, ...sets.stop]) for (const x of [id, `${id}-worker`]) assert.deepEqual([got(x).how, got(x).asked], ['denied', undefined], x);
+  assert.equal(w.cards.length, 0, 'never the routine list\'s, though it would allow them, and no card');
   assert.equal(got('w').input.file_path, path.join(w.job.worktree, 'src', 'new.ts'), 'as it was');
 });
 /** The same fake query over this world's folders, with other calls. */
@@ -534,7 +536,7 @@ test('rule 5: a locked job\'s temp folder is refused, a place today\'s rules all
   w.driver.on('permission', (c) => setTimeout(() => w.driver.decide(c.id, { decision: 'allow-run' }), 2));
   const got = await run(w);
   assert.deepEqual([got('temp').how, got('temp').asked, got('scratch').how], ['denied', undefined, 'denied']);
-  assert.deepEqual([got('tmp').how, got('tmp').asked], ['ran', true]);
+  assert.deepEqual([got('tmp').how, got('tmp').asked], ['denied', undefined], 'changed by the final fix wave (item 3): no card for a write outside');
   assert.deepEqual([got('read').how, got('read').permissions], ['ran', null]);
   assert.equal(w.cards.find((c) => c.toolName === 'WebFetch').canAllowForRun, false);
   const c = new LockedCalls({ lock: w.lock, run: {}, check: async (v) => v, rules: async () => w.ctx, autoStop: async () => null });
@@ -776,4 +778,49 @@ test('the input of a locked call is made from nothing', () => {
   assert.deepEqual(insideInput({ run_in_background: true }, 'y', { background: false }), { command: 'y' });
   for (const bad of [null, undefined, {}, { timeout: -1 }, { timeout: Infinity }, { run_in_background: 1 }]) assert.deepEqual(insideInput(bad, 'y'), { command: 'y' });
   assert.equal(lockedOptions(world().lock, { hooks: {} }).permissionMode, 'default');
+});
+
+// ---------- final fix wave, item 3: Claude Code's own read and edit tools stay in the job's folders ----------
+
+test('item 3: Read, Grep, Glob, LS and NotebookRead read only the job\'s own folders, by real path, other spellings folded; anything else is refused with no card', { skip: process.platform !== 'darwin' }, async () => {
+  const w = world({ policy: { auto: true, reason: 'Reading only.' } });
+  const sid = 'session-1';
+  const results = path.join(w.p.home, '.claude', 'projects', w.job.worktree.replace(/[^A-Za-z0-9]/g, '-'), sid, 'tool-results');
+  fs.mkdirSync(results, { recursive: true });
+  fs.writeFileSync(path.join(results, 'r.txt'), 'x');
+  const other = path.join(w.p.home, '.claude', 'projects', w.job.worktree.replace(/[^A-Za-z0-9]/g, '-'), 'another-session', 'tool-results');
+  fs.mkdirSync(other, { recursive: true });
+  fs.writeFileSync(path.join(w.job.worktree, 'ok.txt'), 'x');
+  fs.mkdirSync(path.join(w.lock.skillsDir, 'feature'), { recursive: true });
+  const data = (p) => `/System/Volumes/Data${p}`;
+  const c = new LockedCalls({ lock: w.lock, run: { sessionId: sid }, check: async (v) => v, rules: async () => w.ctx, autoStop: async () => null });
+  const hook = async (toolName, input, cwd = w.job.worktree) => (await c.hook(toolName, input, { cwd, id: crypto.randomUUID() })).hook?.permissionDecisionReason ?? null;
+  const allowed = [
+    ['Read', { file_path: path.join(w.job.worktree, 'ok.txt') }], ['Read', { file_path: data(path.join(w.job.worktree, 'ok.txt')) }],
+    ['Read', { file_path: path.join(w.job.featureDir, 'status.json') }], ['Read', { file_path: path.join(w.temp, 'out-1.txt') }],
+    ['Read', { file_path: path.join(w.lock.skillsDir, 'feature', 'SKILL.md') }], ['Read', { file_path: path.join(results, 'r.txt') }],
+    ['Grep', { pattern: 'x' }], ['Grep', { pattern: 'x', path: w.job.worktree, glob: '*.ts' }], ['Glob', { pattern: 'src/**/*.ts' }], ['LS', { path: w.job.featureDir }],
+    ['NotebookRead', { notebook_path: path.join(w.job.worktree, 'x.ipynb') }],
+  ];
+  for (const [t, i] of allowed) assert.equal(await hook(t, i), null, `${t} ${JSON.stringify(i)}`);
+  fs.symlinkSync(path.join(w.p.home, '.ssh'), path.join(w.job.worktree, 'keys'));
+  const refused = [
+    ['Read', { file_path: path.join(w.p.home, '.config', 'gh', 'hosts.yml') }], ['Read', { file_path: data(path.join(w.p.home, '.config', 'gh', 'hosts.yml')) }],
+    ['Read', { file_path: '/opt/homebrew/var/postgresql@16/base/1/2' }], ['Read', { file_path: '/private/tmp/claude-502/x/scratchpad/y' }],
+    ['Read', { file_path: path.join(w.job.worktree, 'keys', 'id_rsa') }], ['Read', { file_path: path.join(w.p.stateDir, 'sessions.json') }],
+    ['Read', { file_path: path.join(w.p.jobs[1].featureDir, 'status.json') }], ['Read', { file_path: path.join(other, 'r.txt') }], ['Read', { file_path: '/.vol/1/2' }],
+    ['Grep', { pattern: 'x', path: w.p.home }], ['Grep', { pattern: 'x', glob: '../../**' }], ['Glob', { pattern: '../**/*' }], ['Glob', { pattern: '/Users/**' }],
+    ['Glob', { pattern: '*', path: path.join(w.job.worktree, 'keys') }], ['LS', { path: '/' }], ['NotebookRead', { notebook_path: path.join(w.p.main, 'x.ipynb') }],
+    ['Read', { file_path: 'relative.txt' }, null], ['Read', { file_path: 7 }],
+  ];
+  for (const [t, i, cwd] of refused) assert.equal(await hook(t, i, cwd === undefined ? w.job.worktree : cwd), 'A locked job reads only its own folders.', `${t} ${JSON.stringify(i)}`);
+  // canUseTool says the same, with no card.
+  let carded = false;
+  const r = await c.ask('Read', { file_path: path.join(w.p.home, '.netrc') }, {}, null, async () => { carded = true; return { behavior: 'allow' }; });
+  assert.deepEqual([r.behavior, r.message, carded], ['deny', 'A locked job reads only its own folders.', false]);
+  // A write outside the worktree and the private folder: refused the same way.
+  const tmpDir = fs.mkdtempSync('/tmp/locked-driver-');
+  for (const f of [path.join(tmpDir, 'x.txt'), path.join(w.p.main, 'docs', 'plans', 'x.md'), path.join(w.temp, 'x')]) {
+    assert.equal(await hook('Write', { file_path: f, content: 'x' }), 'A locked job writes only plain files of its own worktree and private folder.', f);
+  }
 });
