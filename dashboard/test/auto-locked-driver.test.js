@@ -179,7 +179,15 @@ test('rule 1: no lock, no session: a throw, a half record and one that takes too
     assert.match(w.driver.runs.get(v.id).lockFailed, words);
     assert.equal(released.at(-1), w.job.featureDir);
   }
-  await assert.rejects(startLock(() => new Promise(() => {}), {}, { timeout: 20 }), /longer than 30 seconds/);
+  let asked = 0;
+  await assert.rejects(startLock(() => { asked += 1; return new Promise(() => {}); }, {}, { timeout: 20 }), /longer than 30 seconds, twice/);
+  assert.equal(asked, 2, 'a slow start is tried once more');
+  asked = 0;
+  const lock = world().lock;
+  assert.equal(await startLock(() => { asked += 1; return asked === 1 ? new Promise(() => {}) : lock; }, {}, { timeout: 20 }), lock);
+  asked = 0;
+  await assert.rejects(startLock(() => { asked += 1; throw new Error('no'); }, {}, { timeout: 20 }), /no/);
+  assert.equal(asked, 1, 'any other failure is not tried again');
   assert.equal(await startLock(async () => null, {}), null, 'not a locked job');
 });
 
@@ -578,12 +586,18 @@ test('I1: after each edit, where it landed is looked at again: anything else end
   bad.push(await edit('Write', at('d', 'never.ts'), () => {}));
   bad.push(await edit('Write', at('q', 'x.ts'), () => { fs.symlinkSync(outside, at('q')); write(path.join(outside, 'x.ts'))(); }));
   bad.push(await edit('Write', at('d', 'old.ts'), write(at('d', 'old.ts')), { look: false }));
+  // Inside the job's folders a folder made again is still seen; above them nothing the lock can write is looked at.
+  bad.push(await edit('Edit', at('d', 'old.ts'), () => { fs.renameSync(at('d'), at('d-gone')); fs.mkdirSync(at('d')); fs.writeFileSync(at('d', 'old.ts'), 'new\n'); }));
+  const before = alarms.length;
+  const up = path.dirname(j.worktree);
+  assert.deepEqual(await edit('Edit', at('d', 'old.ts'), () => { fs.writeFileSync(at('d', 'old.ts'), 'again\n'); fs.utimesSync(up, new Date(), new Date(0)); }), {});
+  assert.equal(alarms.length, before);
   for (const b of bad) assert.deepEqual(b, { continue: false, stopReason: LANDED_OUTSIDE });
   assert.equal(alarms.length, bad.length);
   assert.ok(alarms.every(([words]) => words === LANDED_OUTSIDE));
 });
 
-test('I1: in a reply: the alarm is written down, ends it and is told; an edit waits for a background command, which the crew may stop', { skip }, async () => {
+test('I1: in a reply: the alarm is written down, ends it and is told; an edit does not wait for a background command; the crew may stop its own', { skip }, async () => {
   const w = world();
   const told = [];
   w.driver.on('landed-outside', (e) => told.push(e));
@@ -596,7 +610,6 @@ test('I1: in a reply: the alarm is written down, ends it and is told; an edit wa
       const call = (id, tool, input) => oneCall(options, { id, tool, input }, w.seen, () => false);
       yield { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b1', task_type: 'local_bash', description: 'npm test' }, { task_id: 'a1', task_type: 'local_agent', subagent_type: 'x', description: 'a worker' }] };
       seen.push(await call('w1', 'Write', { file_path: file, content: 'x' }), await call('k0', 'TaskStop', { task_id: 'other' }), await call('k1', 'TaskStop', { task_id: 'b1' }));
-      seen.push(await options.canUseTool('Edit', { file_path: file }, { toolUseID: 'late' }));
       yield { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'a1', task_type: 'local_agent', subagent_type: 'x', description: 'a worker' }] };
       seen.push(await call('w2', 'Write', { file_path: file, content: 'x' }));
       fs.symlinkSync('/nowhere', file);
@@ -609,8 +622,8 @@ test('I1: in a reply: the alarm is written down, ends it and is told; an edit wa
   };
   const v = await w.reply();
   assert.equal(v.status, 'stopped');
-  assert.deepEqual(seen.map((x) => x.how ?? x.behavior ?? x.continue), ['denied', 'denied', 'ran', 'deny', 'ran', false]);
-  assert.match(seen[0].message, /Wait for the background command to finish first/);
+  assert.deepEqual(seen.map((x) => x.how ?? x.behavior ?? x.continue), ['ran', 'denied', 'ran', 'ran', false]);
+  assert.equal(seen[0].asked, undefined, 'no card, no wait');
   assert.deepEqual(told.map((e) => [e.slug, e.reason]), [['one', LANDED_OUTSIDE]]);
   assert.equal((await w.audit()).filter((l) => l.action === 'landed-outside').length, 1);
   assert.deepEqual(w.cards, []);

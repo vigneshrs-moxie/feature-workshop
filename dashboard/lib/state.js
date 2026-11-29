@@ -26,7 +26,8 @@ export const workflowChoiceOf = (raw) => (WORKFLOW_CHOICES.includes(raw) ? raw :
  * options.json copies those two (lib/options.js normalize). autoLevel: "Choose the level for me"
  * (lib/auto-level.js), off unless set to true. autoEffort: how hard Auto jobs think (lib/auto-effort.js),
  * 'low' | 'medium' | 'high', default medium. autoStart: { on, tag, max } (lib/auto-start.js), off with no tag, max 5. autoLock: new Auto jobs run in
- * a locked workspace (lib/auto-worktree.js; read at a job's start), on unless set to false. sectionsAtOnce: how many sections of stacks (plan §6.2)
+ * a locked workspace (lib/auto-worktree.js; read at a job's start), on unless set to false. autoLockRecord: a locked job's
+ * evidence is recorded (runner/evidence.js), off unless set to true; off, Starbase never copies the settings file into it. sectionsAtOnce: how many sections of stacks (plan §6.2)
  * run at once across every stack, 1 to 20, default 3 (lib/stack.js DEFAULT_CAP and MAX_CAP; saved
  * by POST /api/stacks/cap). It is there only once it has been set: until then the default holds,
  * and the first stack started takes the integration board's "packets at once" (integrate.json).
@@ -35,7 +36,7 @@ export const SECTIONS_AT_ONCE = Object.freeze({ default: 3, max: 20 });
 export const sectionsAtOnceOf = (raw) => (Number.isInteger(raw) && raw >= 1 && raw <= SECTIONS_AT_ONCE.max ? raw : SECTIONS_AT_ONCE.default);
 export function workflowSettings(raw = {}) {
   const w = raw && typeof raw === 'object' ? raw : {};
-  return { finishLine: finishLineOf(w.finishLine), wireframes: workflowChoiceOf(w.wireframes), clarify: workflowChoiceOf(w.clarify), autoLevel: w.autoLevel === true, inboxSuggest: w.inboxSuggest !== false, autoEffort: autoEffortOf(w.autoEffort) ?? DEFAULT_AUTO_EFFORT, autoStart: normalizeAutoStart(w.autoStart), autoLock: w.autoLock !== false, ...(w.sectionsAtOnce !== undefined ? { sectionsAtOnce: sectionsAtOnceOf(w.sectionsAtOnce) } : {}) };
+  return { finishLine: finishLineOf(w.finishLine), wireframes: workflowChoiceOf(w.wireframes), clarify: workflowChoiceOf(w.clarify), autoLevel: w.autoLevel === true, inboxSuggest: w.inboxSuggest !== false, autoEffort: autoEffortOf(w.autoEffort) ?? DEFAULT_AUTO_EFFORT, autoStart: normalizeAutoStart(w.autoStart), autoLock: w.autoLock !== false, autoLockRecord: w.autoLockRecord === true, ...(w.sectionsAtOnce !== undefined ? { sectionsAtOnce: sectionsAtOnceOf(w.sectionsAtOnce) } : {}) };
 }
 
 // Settings from before the finish line kept the quest rule under play.questDone. The first read
@@ -138,11 +139,14 @@ export class State extends EventEmitter {
     if (!this.sessions) {
       // One read, shared by everyone who asks while it is under way: callers patching at the same
       // moment must patch the same object, or all but the last patch would be lost.
-      this.#loadingSessions ??= fs.readFile(this.sessionsFile, 'utf8').then((text) => JSON.parse(text)).catch(async (err) => {
-        // Damaged or not readable: kept aside, or the next write would take its place (a job's locked workspace is in it).
-        if (err?.code !== 'ENOENT') await fs.rename(this.sessionsFile, `${this.sessionsFile}.damaged-${Date.now()}`).catch(() => {});
-        return {};
-      });
+      // Not there yet: no job. Read but damaged: kept aside, or the next write would take its place (a job's locked workspace is in
+      // it). Not readable now (too many open files, no permission): a throw, the file left where it is, and the next call reads again.
+      this.#loadingSessions ??= fs.readFile(this.sessionsFile, 'utf8').then(async (text) => {
+        try { return JSON.parse(text); } catch {
+          await fs.rename(this.sessionsFile, `${this.sessionsFile}.damaged-${Date.now()}`).catch(() => {});
+          return {};
+        }
+      }, (err) => { if (err?.code === 'ENOENT') return {}; this.#loadingSessions = null; throw err; });
       const loaded = await this.#loadingSessions;
       this.sessions ??= loaded;
     }

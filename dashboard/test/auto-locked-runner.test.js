@@ -239,3 +239,23 @@ process.exit(4);
   assert.match(got.test.updatedInput.command, /cd app && npm test$/);
   assert.equal(got.test.updatedInput.command.includes('out-'), false);
 });
+
+test('sessions.json: damaged, it is kept aside; not readable now, it stays where it is and the call throws', async () => {
+  const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'sb-sessions-'));
+  const file = path.join(dir, 'sessions.json');
+  const { State } = await import('../lib/state.js');
+  fsSync.writeFileSync(file, '{ half');
+  assert.deepEqual(await new State(dir).allSessions(), {});
+  assert.equal(fsSync.existsSync(file), false);
+  assert.equal(fsSync.readdirSync(dir).filter((n) => n.startsWith('sessions.json.damaged-')).length, 1);
+  fsSync.writeFileSync(file, JSON.stringify({ '/f': { auto: { locked: true } } }));
+  fsSync.chmodSync(file, 0o000);
+  const s = new State(dir);
+  try {
+    await assert.rejects(s.allSessions(), (err) => err?.code === 'EACCES');
+    assert.ok(fsSync.existsSync(file), 'left where it is');
+    assert.equal(fsSync.readdirSync(dir).filter((n) => n.startsWith('sessions.json.damaged-')).length, 1);
+  } finally { fsSync.chmodSync(file, 0o600); }
+  assert.deepEqual(await s.allSessions(), { '/f': { auto: { locked: true } } }, 'the next call reads again');
+  assert.deepEqual(await new State(path.join(dir, 'nowhere')).allSessions(), {});
+});

@@ -20,8 +20,8 @@
 //
 // The edit tools run outside the lock, so there is one race that can't be closed here: a program of the job's that still runs can
 // swap a folder of the worktree for a link between the look (writeTarget) and the write, as often as it likes, and an Edit then
-// writes the rest of the file too, which that program may have written. Accepted, and watched: no edit while a background command
-// of the reply runs, and after each one where it landed is looked at again (seenNow, wentWrong). What is not as it was ends the reply and
+// writes the rest of the file too, which that program may have written. Accepted, and watched: after each edit where it landed is
+// looked at again (seenNow, wentWrong). What is not as it was ends the reply and
 // stops Auto. That finds it, it does not prevent it, and a swap put back at once, with the same text in the right place, is not seen.
 // A read (Read, Grep) has the same race and no such look.
 //
@@ -73,9 +73,16 @@ function missing(lock) {
 }
 
 /** The run's lock, or null when the job is not locked. Never longer than the time limit; never half a lock. */
-export async function startLock(lockOf, run, { timeout = LOCK_TIMEOUT } = {}) {
+export async function startLock(lockOf, run, { timeout = LOCK_TIMEOUT, tries = 2 } = {}) {
+  try { return await startOnce(lockOf, run, timeout); } catch (err) {
+    if (tries > 1 && err?.late === true) return startLock(lockOf, run, { timeout, tries: tries - 1 }); // a busy Mac: once more
+    throw err;
+  }
+}
+
+async function startOnce(lockOf, run, timeout) {
   let timer;
-  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The locked workspace can\'t be made: it took longer than 30 seconds.')), timeout); });
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('The locked workspace can\'t be made: it took longer than 30 seconds, twice.'), { late: true })), timeout); });
   try {
     const asked = Promise.resolve().then(() => lockOf(run));
     asked.catch(() => {});
@@ -334,10 +341,13 @@ const editFile = (toolName, input) => (toolName === 'NotebookEdit' ? input?.note
  * Where an edit's file is now, for the look before it and the look after: where it lands, the folders it goes through as they are
  * on the disk, and the file itself.
  */
-export function seenNow(file) {
+export function seenNow(file, roots = []) {
   const at = path.resolve(String(file));
   const folders = new Map();
-  for (let dir = path.dirname(at); ; dir = path.dirname(dir)) {
+  // Only the folders inside the job's own (roots, as they really are): the lock writes no folder above them, and another worker may
+  // make one again inside them, which is still seen.
+  const within = (dir) => roots.some((r) => dir.startsWith(`${r}${path.sep}`) || dir === r);
+  for (let dir = path.dirname(at); within(dir); dir = path.dirname(dir)) {
     const s = fs.lstatSync(dir, { throwIfNoEntry: false });
     folders.set(dir, s ? `${s.dev}:${s.ino}:${s.isDirectory() ? 'folder' : s.isSymbolicLink() ? 'link' : 'other'}` : null);
     if (dir === path.dirname(dir)) break;
@@ -392,7 +402,6 @@ function withoutWatch(steps) {
 }
 
 const ONLY_TEXT = ' If git or gh is only text in this line, write that text to a file with Write (a commit\'s message: git commit -F).';
-const WAIT = 'Wait for the background command to finish first, or stop it with TaskStop: while one runs, no file is written with an edit tool in a locked workspace.';
 export const LANDED_OUTSIDE = 'A file this job wrote may have landed outside its folder, so it needs you.';
 const quoted = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 const allow = (updatedInput) => ({ behavior: 'allow', updatedInput });
@@ -420,14 +429,17 @@ export class LockedCalls {
     Object.assign(this, { lock, run, port, check, rules, autoStop, refused, ran, alarm, build, outside });
   }
 
-  /** The commands of this reply that run in the background, as the session says (an agent in the background is not one). */
-  #commands() { return (this.run.backgroundTasks ?? []).filter((t) => !t.agentType && !/agent|teammate/i.test(String(t.type ?? ''))); }
+  /** The job's own folders, as written and as they really are. */
+  #roots() {
+    const { worktree, featureDir } = this.lock.places;
+    return [...new Set([worktree, featureDir].flatMap((r) => { try { return [path.resolve(r), fs.realpathSync.native(r)]; } catch { return [path.resolve(r)]; } }))];
+  }
 
   /** The look before an edit that is about to run. */
   #look(toolName, input, id) {
     if (!id) return;
     let seen = null;
-    try { seen = seenNow(editFile(toolName, input)); } catch { seen = null; }
+    try { seen = seenNow(editFile(toolName, input), this.#roots()); } catch { seen = null; }
     this.#before.set(id, seen);
     if (this.#before.size > 500) this.#before.delete(this.#before.keys().next().value);
   }
@@ -441,7 +453,7 @@ export class LockedCalls {
     // A call that failed before it was looked at (Claude Code refused it) wrote nothing.
     if (!done && !before) return {};
     let wrong = null;
-    try { wrong = wentWrong(before, seenNow(editFile(input.tool_name, input.tool_input)), { done, text: input.tool_name === 'Write' && typeof input.tool_input?.content === 'string' ? input.tool_input.content : null }); } catch { wrong = 'it can\'t be looked at'; }
+    try { wrong = wentWrong(before, seenNow(editFile(input.tool_name, input.tool_input), this.#roots()), { done, text: input.tool_name === 'Write' && typeof input.tool_input?.content === 'string' ? input.tool_input.content : null }); } catch { wrong = 'it can\'t be looked at'; }
     if (!wrong) return {};
     try { await this.alarm(LANDED_OUTSIDE, wrong); } catch { /* the reply ends all the same */ }
     return { continue: false, stopReason: LANDED_OUTSIDE };
@@ -458,7 +470,7 @@ export class LockedCalls {
     }
     if (toolName === 'ToolSearch') return { allow: true };
     if (toolName === 'Skill' && typeof this.lock.skillsDir === 'string' && /^[A-Za-z0-9][\w.-]*$/.test(String(input?.skill ?? '')) && fs.existsSync(path.join(this.lock.skillsDir, input.skill, 'SKILL.md'))) return { allow: true };
-    return EDIT_TOOLS.has(toolName) && this.#commands().length ? { deny: WAIT } : null;
+    return null;
   }
 
   /** One Bash line: { kind: 'refused', line, why } | { kind: 'today', stop, … } | { kind: 'outside', steps, rest } | { kind: 'build', build } | { kind: 'inside' }. */
@@ -549,10 +561,7 @@ export class LockedCalls {
       if (own?.deny) return deny(await this.#refuse(input, { line: 'locked', why: own.deny }, where));
       if (own?.allow) return allow(input);
       const r = await today(input, kept);
-      if (r?.behavior === 'allow' && EDIT_TOOLS.has(toolName)) {
-        if (this.#commands().length) return deny(WAIT); // one was started while the card waited
-        this.#look(toolName, input, id);
-      }
+      if (r?.behavior === 'allow' && EDIT_TOOLS.has(toolName)) this.#look(toolName, input, id);
       // "Allow for this reply" can add a folder, and every folder of a session is one its locked commands may write.
       return r?.behavior === 'allow' ? allow(r.updatedInput) : r;
     }
