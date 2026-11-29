@@ -163,7 +163,11 @@ export function WorkflowSettings({ children }: { children?: ReactNode }) {
             <Choice type="checkbox" checked={w.autoLockRecord === true} onChange={(e) => void save({ autoLockRecord: e.currentTarget.checked }, 'auto-lock')} />
             Record evidence in locked Auto jobs
           </label>
-          <p className="muted settings-note-under">Off: nothing is recorded, and {BRAND.name} never copies your settings file into a locked job’s worktree.</p>
+          <p className="muted settings-note-under">
+            {w.autoLockRecord === true
+              ? 'On: while it records, a locked job’s code reaches Auto’s database as its owner, so it can do anything that owner can on this computer’s database server.'
+              : `Off: nothing is recorded, and ${BRAND.name} never copies your settings file into a locked job’s worktree.`}
+          </p>
         </SettingGroup>
         <SettingGroup className="workflow-choice" disabled={busy} setting="auto-effort" title="Auto effort" saved={<Saved tick={saved.tick('auto-effort')} />}>
           <Segmented<AutoEffort>

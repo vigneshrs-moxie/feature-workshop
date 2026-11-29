@@ -139,6 +139,9 @@ describe('Settings → Workflow', () => {
     fireEvent.click(box);
     await waitFor(() => expect(post).toHaveBeenCalledWith('/api/settings', { workflow: { autoLockRecord: true } }));
     await waitFor(() => expect(store.getState().meta?.settings?.workflow?.autoLockRecord).toBe(true));
+    // On: the line says what that opens (the final fix wave, item 5).
+    await waitFor(() => expect(group).toHaveTextContent('On: while it records, a locked job’s code reaches Auto’s database as its owner, so it can do anything that owner can on this computer’s database server.'));
+    expect(group).not.toHaveTextContent('Off: nothing is recorded');
   });
 
   it('Auto effort: Low, Medium or High, Medium unless set, saved on its own', async () => {
