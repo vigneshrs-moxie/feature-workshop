@@ -35,6 +35,7 @@ import { evidenceOn, evidenceWhy, isLevel } from './options.js';
 import { testedCommit } from './proof.js';
 import { PRODUCT } from './brand.js';
 import { writeFileAtomic } from './atomic-write.js';
+import { ownDir } from './plain-read.js';
 
 export const EVIDENCE_DIR = 'evidence';
 export const EVIDENCE_FILE = 'evidence.json';
@@ -349,8 +350,9 @@ export async function prepareRun({ evidenceDir, commit, specs, baseURL, playwrig
   const specDir = path.join(runDir, 'specs');
   const outputDir = path.join(runDir, 'output');
   const reportFile = path.join(commitDir, 'report.json');
-  await fsp.rm(runDir, { recursive: true, force: true });
-  await fsp.mkdir(specDir, { recursive: true });
+  await ownDir(evidenceDir, commit); // first: a link at evidence/<commit> would have rm empty what it points at
+  await fsp.rm(runDir, { recursive: true, force: true }); // a link at run itself goes, never what it points at
+  await ownDir(evidenceDir, commit, 'run', 'specs'); // every folder a plain one: none written through a link
   await fsp.rm(reportFile, { force: true });
   await fsp.writeFile(path.join(runDir, 'guard.mjs'), guardModule(playwrightUrl, { liveFile, watchFile }));
   for (const s of specs) await fsp.writeFile(path.join(specDir, path.basename(s.file)), guardedSpec(await fsp.readFile(s.file, 'utf8')));
@@ -472,7 +474,8 @@ export async function collectEvidence({ evidenceDir, commit, specs, lines, level
   const { evidence, copies } = buildEvidence({ report, specs, lines, commit, level, at, outputDir });
   if (notes.length) evidence.notes = notes;
   const dirs = new Set(evidence.criteria.map((c) => path.join(evidenceDir, commit, c.id)));
-  for (const d of dirs) { await fsp.rm(d, { recursive: true, force: true }); await fsp.mkdir(d, { recursive: true }); }
+  if (dirs.size) await ownDir(evidenceDir, commit); // first: nothing is emptied through a link at evidence/<commit>
+  for (const d of dirs) { await fsp.rm(d, { recursive: true, force: true }); await ownDir(evidenceDir, path.relative(evidenceDir, d)); }
   const missing = new Set();
   for (const c of copies) {
     if (!(await copyFromOutput(c.from, outputDir, path.join(evidenceDir, c.to)))) missing.add(c.to);
@@ -611,7 +614,7 @@ async function copyLineVideo({ evidenceDir, commit, id, from, outputDir }) {
   const ext = path.extname(from).toLowerCase();
   if (!VIDEO.test(SERVED_TYPES[ext] ?? '')) return null;
   const to = `${commit}/${id}/video${ext === '.mp4' ? '.mp4' : '.webm'}`;
-  try { await fsp.mkdir(path.join(evidenceDir, commit, id), { recursive: true }); } catch { return null; }
+  try { await ownDir(evidenceDir, commit, id); } catch { return null; }
   return (await copyFromOutput(from, outputDir, path.join(evidenceDir, to))) ? to : null;
 }
 
@@ -646,7 +649,9 @@ export async function recordEvidence({ job, server, dbCheck = null, run, playwri
   const specs = await listSpecs(evidenceDir);
   const lines = evidenceLines(reportText);
   const level = job.options?.level ?? null;
-  await fsp.mkdir(evidenceDir, { recursive: true });
+  // evidence/ and evidence/<commit> are plain folders of the job's own (plain-read.js ownDir): a link a locked job left there is
+  // never written or emptied through.
+  await ownDir(job.dir, EVIDENCE_DIR, commit);
   // Nothing to see anywhere: no server, no browser, just the rows saying why.
   if (!specs.length) {
     if (!lines.size) throw new EvidenceError(409, 'The tester wrote no specs and the test report has no Evidence section, so there is nothing to record.', { code: 'no-specs' });

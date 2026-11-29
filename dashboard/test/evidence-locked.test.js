@@ -133,7 +133,8 @@ test('no recording where the lock can\'t be made: a record that is not whole, an
   for (const [spoil, why] of [
     [(w) => { w.f.auto.base = 'x'; }, /record of it is not whole/],
     [(w) => { w.f.worktree = w.p.jobs[1].worktree; }, /not the one Starbase made/],
-    [(w) => { fs.symlinkSync(w.p.home, path.join(w.evidence, 'abc1234def5')); }, /holds a link/],
+    // The final fix wave (item 4): Starbase's own ownDir may refuse this one first, in its own words.
+    [(w) => { fs.symlinkSync(w.p.home, path.join(w.evidence, 'abc1234def5')); }, /holds a link|isn’t a plain folder/],
     [(w) => { fs.mkdirSync(path.join(w.evidence, 'abc1234def5')); fs.symlinkSync(w.p.home, path.join(w.evidence, 'abc1234def5', 'run')); }, /holds a link/],
   ]) {
     const w = world({ tries: false });

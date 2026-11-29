@@ -1,6 +1,10 @@
 // Reading a file that a locked job can write (its worktree, its private folder, its worktree's record): the opening and the
 // reading never wait, whatever it is. A file swapped for a pipe would hold up the one event loop, or one of its few threads, for
 // good. What is looked at is what was opened.
+//
+// Writing under such a folder: every folder on the way is a plain one of its own (ownDir), so a folder a locked job swapped for
+// a link (review/rounds pointing at ~/.claude/commands) is never written through; the file itself is then saved whole
+// (atomic-write.js), whose rename replaces a link of that name rather than following it.
 
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -59,4 +63,27 @@ export function inPlace(root, file, text = null, { max = 16 * 1024 * 1024, mode 
     fs.writeSync(fd, String(text), 0, 'utf8');
     return text;
   } finally { fs.closeSync(fd); }
+}
+
+/**
+ * The folder root/…parts, made where it is missing, every step below root a plain folder (lstat: a link is not one, and none is
+ * made through one). Its path; throws, with plain: true, for anything else. root itself is the caller's own folder (made when missing).
+ */
+export async function ownDir(root, ...parts) {
+  const no = (dir) => { throw Object.assign(new Error(`${dir} isn’t a plain folder, so nothing was written.`), { plain: true }); };
+  let dir = path.resolve(root);
+  const top = await fsp.stat(dir).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)));
+  if (!top) await fsp.mkdir(dir, { recursive: true }); // root is the caller's own, trusted as it is named
+  else if (!top.isDirectory()) no(dir);
+  for (const p of parts.flatMap((x) => String(x).split(/[\\/]/)).filter(Boolean)) {
+    if (p === '.' || p === '..') no(path.join(dir, p));
+    dir = path.join(dir, p);
+    let st = await fsp.lstat(dir).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)));
+    if (!st) {
+      await fsp.mkdir(dir, { mode: 0o700 }).catch((err) => { if (err?.code !== 'EEXIST') throw err; });
+      st = await fsp.lstat(dir);
+    }
+    if (!st.isDirectory()) no(dir);
+  }
+  return dir;
 }

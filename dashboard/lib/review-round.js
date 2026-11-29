@@ -33,6 +33,7 @@ import { runSteps, yes as yesFor } from './gh-write.js';
 import { QUOTE_MAX, checkKey, commentKey, isSummaryBot, lookedAt as lookedAtPr, noteFeedback, readFeedback as readFeedbackRecord, withQuote } from './pr-feedback.js';
 import { PRODUCT } from './brand.js';
 import { writeFileAtomic } from './atomic-write.js';
+import { ownDir } from './plain-read.js';
 
 // N's record: the items a round takes are marked 'round', so N never cards them too.
 const noteRound = (dir, key) => noteFeedback(dir, key, { state: 'round' });
@@ -453,10 +454,11 @@ export function saveRound(featureDir, round, opts) {
 }
 
 async function writeRound(featureDir, round, { route = [] } = {}) {
-  await fs.mkdir(dirOf(featureDir), { recursive: true });
+  // Never through a link: review/ and review/rounds are folders a locked job could have swapped (plain-read.js ownDir).
+  const dir = await ownDir(featureDir, ROUNDS_DIR);
   const clean = scrubDeep(round);
   for (const [name, text] of [[`round-${round.round}.json`, `${JSON.stringify(clean, null, 2)}\n`], [`round-${round.round}.md`, roundMarkdown(clean, { route })]]) {
-    const file = path.join(dirOf(featureDir), name);
+    const file = path.join(dir, name);
     await writeFileAtomic(file, text, { mode: 0o600 });
   }
 }
@@ -1053,8 +1055,7 @@ export function createReviewRounds(deps) {
     try { return JSON.parse(await fs.readFile(path.join(f.dir, 'review', 'prs.json'), 'utf8')) ?? {}; } catch { return {}; }
   }
   async function savePrMemory(f, mem) {
-    await fs.mkdir(path.join(f.dir, 'review'), { recursive: true });
-    const file = path.join(f.dir, 'review', 'prs.json');
+    const file = path.join(await ownDir(f.dir, 'review'), 'prs.json'); // never through a link (plain-read.js ownDir)
     await writeFileAtomic(file, `${JSON.stringify(mem, null, 2)}\n`, { mode: 0o600 });
   }
 

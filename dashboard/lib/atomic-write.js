@@ -41,7 +41,7 @@ export async function replaceFile(tmp, file, { platform = process.platform, rena
 export async function writeFileAtomic(file, data, { mode, ...replace } = {}) {
   const tmp = tmpNameFor(file);
   try {
-    await fs.writeFile(tmp, data, mode === undefined ? undefined : { mode });
+    await fs.writeFile(tmp, data, { flag: 'wx', ...(mode === undefined ? {} : { mode }) }); // wx: a link put at that name is never followed
   } catch (err) {
     await fs.rm(tmp, { force: true }).catch(() => {});
     throw err;
