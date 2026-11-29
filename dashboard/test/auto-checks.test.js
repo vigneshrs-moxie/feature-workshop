@@ -47,8 +47,8 @@ const FAIL = (...names) => ({ code: 1, output: names.map((n) => ` FAIL  ${n}`).j
 
 test('not a locked job: off, nothing is run', async () => {
   const w = world();
-  // Changed by the final fix wave (item 1): a locked job whose Auto is off is off here once its worktree was swapped (cleaned).
-  for (const auto of [null, { on: true }, { ...w.A.auto, on: false, cleaned: '2026-11-28T10:00:00.000Z' }]) assert.deepEqual(await w.c.look({ dir: w.A.dir, auto }), { state: 'off' });
+  // A locked job whose Auto is off is off here (it stays locked, second fix wave, but the checks before PR #1 are Auto's).
+  for (const auto of [null, { on: true }, { ...w.A.auto, on: false }, { ...w.A.auto, on: false, cleaned: '2026-11-28T10:00:00.000Z' }]) assert.deepEqual(await w.c.look({ dir: w.A.dir, auto }), { state: 'off' });
   await assert.rejects(w.c.look({ dir: w.A.dir, auto: { on: true, locked: true } }), /not whole/);
   assert.deepEqual(w.calls, []);
 });

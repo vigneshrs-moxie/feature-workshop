@@ -148,7 +148,7 @@ test('no recording where the lock can\'t be made: a record that is not whole, an
 test('"Record evidence in locked Auto jobs" off: nothing of a locked job is recorded or copied, and the go-ahead hears why', only, async () => {
   for (const setting of [async () => false, async () => { throw new Error('unreadable'); }]) {
     const w = world({ tries: false, lockedRecording: setting });
-    await assert.rejects(record(w), /^Error: Switch Auto off on this job first: its folder is locked\.$|Switch Auto off on this job first: its folder is locked\./);
+    await assert.rejects(record(w), /This job runs in a locked workspace, so Starbase copies nothing of yours into it and records nothing there/);
     assert.equal(w.runs.length, 0);
     assert.deepEqual(fs.readdirSync(path.join(w.j.worktree, 'app')).sort(), ['dev.mjs', 'package.json'], 'no settings file was copied');
     assert.deepEqual(await w.door.recordingState(w.f.slug), { state: 'none', reason: 'off for locked jobs' });

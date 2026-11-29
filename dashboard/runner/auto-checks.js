@@ -354,7 +354,7 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
    * failed }. Uncommitted changes come first, whatever is known of the commit. Throws what it can't tell.
    */
   async function look(job) {
-    if (!lockedNow(job.auto)) return { state: 'off' };
+    if (!lockedNow(job.auto) || job.auto.on !== true) return { state: 'off' }; // Never past red is Auto's promise: a locked job with Auto off has none
     const w = workspaceOf(job.auto);
     const sha = await headOf(w);
     if (await dirty(w, job.dir)) return { state: 'dirty', sha };

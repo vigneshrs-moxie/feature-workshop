@@ -322,26 +322,28 @@ test('a locked job: its record carries the lock through off and on again; a job 
   assert.equal('locked' in autoRecord(null, { on: true }), false, 'no lock given: no field at all');
 });
 
-test('a locked job is locked now while Auto is on (stopped or not), and after it until its worktree is swapped; a lock that is not whole is never an unlocked job', () => {
+test('a job that was ever locked is locked until it is closed, whatever Auto is; the swap marks still say when it needs one; a lock that is not whole is never an unlocked job', () => {
   const on = autoRecord(null, { on: true, lock: LOCK });
   assert.equal(autoLib.lockedNow(on), true);
   assert.equal(autoLib.lockedNow({ ...on, stopped: { reason: 'x', rule: 'loop', at: 't' } }), true);
-  // Changed by the final fix wave (item 1): off stays locked until Starbase has swapped the worktree (cleaned); a failed swap stays locked.
+  // Changed by the second fix wave (A/B/D): off, finished, swapped or not, it stays locked; only closing the job ends it.
   const off = autoRecord(on, { on: false });
   assert.deepEqual([autoLib.lockedNow(off), autoLib.needsUnlock(off)], [true, true]);
   const failed = { ...off, cleanFailed: { at: 't', why: 'x' } };
   assert.deepEqual([autoLib.lockedNow(failed), autoLib.needsUnlock(failed)], [true, false]);
   const cleaned = { ...off, cleaned: '2026-11-28T10:00:00.000Z', leftovers: '/s/locked-leftovers/x' };
-  assert.deepEqual([autoLib.lockedNow(cleaned), autoLib.needsUnlock(cleaned)], [false, false]);
-  // On again drops the swap's marks: locked, and the next off swaps again.
+  assert.deepEqual([autoLib.lockedNow(cleaned), autoLib.needsUnlock(cleaned)], [true, false]);
+  const closed = { as: 'done', at: '2026-11-28T11:00:00.000Z' };
+  for (const r of [on, off, cleaned, failed]) assert.equal(autoLib.lockedNow(r, closed), false);
+  assert.equal(autoLib.lockedNow(cleaned, null), true, 'reopened: locked again');
+  // On again drops the swap's marks, so the next off swaps again.
   const again = autoRecord(cleaned, { on: true });
   assert.deepEqual([again.cleaned, again.cleanFailed, again.leftovers], [undefined, undefined, undefined]);
-  assert.deepEqual([autoLib.lockedNow(again), autoLib.needsUnlock(autoRecord(again, { on: false }))], [true, true]);
-  assert.equal(autoLib.lockedNow(autoRecord(failed, { on: true })), true);
+  assert.equal(autoLib.needsUnlock(autoRecord(again, { on: false })), true);
   assert.equal(autoLib.needsUnlock(autoRecord(autoRecord(failed, { on: true }), { on: false })), true);
   // Never a job that was not locked.
-  assert.equal(autoLib.needsUnlock(autoRecord(autoRecord(null, { on: true }), { on: false })), false);
   assert.equal(autoLib.lockedNow(autoRecord(null, { on: true })), false);
+  assert.equal(autoLib.needsUnlock(autoRecord(autoRecord(null, { on: true }), { on: false })), false);
   assert.equal(autoLib.lockedNow(null), false);
   const broken = { ...on, worktree: 'not/whole' };
   assert.equal(autoLib.lockedNow(broken), true);

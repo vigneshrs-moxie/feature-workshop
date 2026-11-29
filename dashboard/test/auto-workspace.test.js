@@ -161,12 +161,13 @@ test('every later reply runs in the worktree: a message, after a restart of Star
   await w.handle({ type: 'reply', slug: SLUG, text: 'And again.' });
   await w.idle();
   assert.deepEqual(last(), [sid, place, locked], 'after a restart');
-  // Yours: the lock is off, but the conversation is still where it was kept.
+  // Auto off: the conversation is still where it was kept, and still in the lock until the job is closed (second fix wave,
+  // A/B/D; it was the folders any job gets before).
   await w.handle({ type: 'auto', slug: SLUG, on: false });
   assert.deepEqual([w.recordOf(SLUG).on, w.recordOf(SLUG).locked, w.optionsOf(SLUG).auto, w.optionsOf(SLUG).locked], [false, true, undefined, true]);
   await w.handle({ type: 'reply', slug: SLUG, text: 'Yours now.' });
   await w.idle();
-  assert.deepEqual(last(), [sid, place, open]);
+  assert.deepEqual(last(), [sid, place, locked]);
   await w.handle({ type: 'auto', slug: SLUG, on: true });
   assert.deepEqual([w.recordOf(SLUG).locked, w.recordOf(SLUG).worktree, w.optionsOf(SLUG).locked], [true, place, true]);
   // A log that says another folder (the person opened the conversation from the main checkout): the worktree all the same.

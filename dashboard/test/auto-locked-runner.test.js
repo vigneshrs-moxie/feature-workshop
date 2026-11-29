@@ -119,13 +119,24 @@ test('a locked job\'s session starts in its lock, at every reply, whatever Setti
   assert.ok(w.seen[1].resume);
   // A push of Starbase's own from its worktree runs no hooks: the record says the worktree is Starbase's (lib/review-round.js).
   assert.equal(saysLocked(w.record()), true);
-  // Auto off: the job is the person's, not locked.
+  // Auto off: still locked, until the job is closed (second fix wave, A/B/D; it said "not locked" before).
   await w.handle({ type: 'auto', slug: SLUG, on: false });
   await w.handle({ type: 'reply', slug: SLUG, text: 'Yours now.' });
   await w.until(() => w.seen.length === 3, 'the third reply');
   await w.idle();
-  for (const k of ['sandbox', 'settingSources', 'strictMcpConfig', 'mcpServers']) assert.equal(k in w.seen[2], false, k);
+  check(w.seen[2]);
   assert.equal(saysLocked(w.record()), true, 'and a push from it still runs none');
+  // Closed (marked done) and reopened: unlocked while closed, locked again once reopened.
+  await w.handle({ type: 'close', slug: SLUG, as: 'done' });
+  await w.handle({ type: 'reply', slug: SLUG, text: 'Closed.' });
+  await w.until(() => w.seen.length === 4, 'the reply on the closed job');
+  await w.idle();
+  for (const k of ['sandbox', 'settingSources', 'strictMcpConfig', 'mcpServers']) assert.equal(k in w.seen[3], false, k);
+  await w.handle({ type: 'reopen', slug: SLUG });
+  await w.handle({ type: 'reply', slug: SLUG, text: 'Reopened.' });
+  await w.until(() => w.seen.length === 5, 'the reply once reopened');
+  await w.idle();
+  check(w.seen[4]);
 });
 
 test('a lock that can\'t start: no session, the job\'s lock given back, Auto stops once and says why, one notice', only, async (t) => {
@@ -311,12 +322,12 @@ test('Try it\'s Set up on a locked job while Auto is on: refused unless "Record 
   const w = await world(t);
   await w.start();
   await w.idle();
-  await assert.rejects(w.handle({ type: 'try-it', slug: SLUG, action: 'env' }), /^.*Switch Auto off on this job first: its folder is locked\.$/);
+  await assert.rejects(w.handle({ type: 'try-it', slug: SLUG, action: 'env' }), /This job runs in a locked workspace, so Starbase copies nothing of yours into it/);
   await w.handle({ type: 'auto', slug: SLUG, on: false });
-  await assert.doesNotReject(w.handle({ type: 'try-it', slug: SLUG, action: 'env' }).catch((err) => { if (/Switch Auto off/.test(err.message)) throw err; }));
+  await assert.doesNotReject(w.handle({ type: 'try-it', slug: SLUG, action: 'env' }).catch((err) => { if (/copies nothing of yours/.test(err.message)) throw err; }));
 });
 
-test('when Auto ends, the worktree is swapped for a fresh one on the branch before anything runs there unlocked: what was planted goes aside, never deleted', only, async (t) => {
+test('when Auto ends, the worktree is swapped for a fresh one on the branch: what was planted goes aside, never deleted, and the job stays locked', only, async (t) => {
   const w = await world(t);
   await w.start();
   await w.idle();
@@ -349,7 +360,7 @@ test('when Auto ends, the worktree is swapped for a fresh one on the branch befo
   await w.idle();
   assert.equal(w.seen[1].cwd, place);
   assert.ok(w.seen[1].resume);
-  assert.equal('sandbox' in w.seen[1], false);
+  assert.equal(w.seen[1].sandbox?.enabled, true, 'still locked until the job is closed (second fix wave)');
   // On again: locked again, and the next off swaps again.
   await w.handle({ type: 'auto', slug: SLUG, on: true });
   assert.equal(w.record().cleaned, undefined);
