@@ -473,15 +473,16 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     // Blocked is no stop here: with a question that waits the Approver is asked (below), else it is told to carry on.
     const hit = stopFor(job, job.auto, gate, { goesOn: true });
     if (hit) { await stop(job, hit); return null; }
+    // A push Starbase refused waits on its commit's checks: not stuck, nobody is told, and a job that wrote "blocked" while it
+    // waits gets no Carry on (it would push again into the same refusal); when they end, one message goes. Whatever the gate.
+    const after = await afterPush(job);
+    if (after) { if (after !== 'sent') waitingNow.set(job.dir, after); stuckSince.delete(job.dir); return null; }
     if (job.stageState === 'blocked' && !asks(gate)) { await carryOn(job, needOf.blocked(job)); return null; }
     // This pass found no step Auto can act on, and nothing is running, locked or paused: the job waits for the person by its
     // own record (a gate card that is stale, has no brief number or was answered; or needsYou), or nothing moves it at all
     // (a reply that ended with the job still working). Nobody is told by the pass, so after a while Auto says so.
     if (!gate) {
       if (retryWaits(job.auto)) return null; // the wait to ask again is not the ten minutes of a job nothing moves
-      // A push Starbase refused waits on its commit's checks: not stuck, nobody is told; when they end, one message goes.
-      const after = await afterPush(job);
-      if (after) { if (after !== 'sent') waitingNow.set(job.dir, after); stuckSince.delete(job.dir); return null; }
       const first = stuckFirst ?? now().getTime();
       if (now().getTime() - first >= STUCK_MS) {
         const waits = Boolean(job.gate) || job.needsYou === true;

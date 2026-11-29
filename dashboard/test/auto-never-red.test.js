@@ -211,3 +211,21 @@ test('the go-ahead\'s red counts once per commit too', async () => {
   assert.equal(u.carried.length, 1);
   assert.equal(u.rec.carry.red ?? 0, 0);
 });
+
+test('a job that writes "blocked" while its refused push waits for the checks gets no Carry on and no stop (final fix wave, item 7)', async () => {
+  for (const state of ['queued', 'running']) {
+    const u = unit({ over: { gate: null, stageState: 'blocked', blockedOn: 'waiting for Starbase\'s checks' } });
+    u.waiting = SHA;
+    u.status = { state };
+    await u.pass();
+    await u.pass();
+    assert.deepEqual([u.carried, u.sent, u.notes, u.rec.stopped], [[], [], [], null], state);
+    assert.equal(u.auto.waitsFor('/jobs/a'), state === 'queued' ? 'checks-queued' : 'checks', state);
+  }
+  // Once they end, the one message goes, and still no Carry on.
+  const u = unit({ over: { gate: null, stageState: 'blocked', blockedOn: 'waiting for Starbase\'s checks' } });
+  u.waiting = SHA;
+  u.status = { state: 'green' };
+  await u.pass();
+  assert.deepEqual([u.carried, u.sent.map(([k]) => k), u.rec.stopped], [[], ['auto-checks'], null]);
+});
