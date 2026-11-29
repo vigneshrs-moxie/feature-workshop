@@ -475,9 +475,7 @@ export async function collectEvidence({ evidenceDir, commit, specs, lines, level
   for (const d of dirs) { await fsp.rm(d, { recursive: true, force: true }); await fsp.mkdir(d, { recursive: true }); }
   const missing = new Set();
   for (const c of copies) {
-    const st = await fsp.lstat(c.from).catch(() => null);
-    if (!st?.isFile()) { missing.add(c.to); continue; }
-    await fsp.copyFile(c.from, path.join(evidenceDir, c.to));
+    if (!(await copyFromOutput(c.from, outputDir, path.join(evidenceDir, c.to)))) missing.add(c.to);
   }
   // A picture or video Playwright named but didn't leave behind isn't listed.
   for (const c of evidence.criteria) {
@@ -588,20 +586,33 @@ function progressAfter(progress, event, at, video = null) {
  * reporter named none, or one that isn't a plain video file inside the run's output (resolved, so
  * no symlink leads out of it), or the copy failed. collectEvidence copies it there again at the end.
  */
+// macOS: no link anywhere in the path is followed (fcntl.h; not in node's own list). Elsewhere only the last part's.
+const NO_LINK = process.platform === 'darwin' ? 0x20000000 : (fs.constants.O_NOFOLLOW ?? 0);
+/**
+ * Copies a file Playwright left in the run's output folder to `to`: only by its real path inside the output folder's real
+ * path, opened with no link followed anywhere on the way, and only a plain file with one name; what is copied is what was
+ * opened. The run is the job's own code (a locked job's may move a folder with links in it there). true when copied.
+ */
+async function copyFromOutput(from, outputDir, to) {
+  const [realOut, realFrom] = await Promise.all([fsp.realpath(outputDir), fsp.realpath(from)]).catch(() => [null, null]);
+  if (!realOut || !realFrom || !inside(realFrom, realOut)) return false;
+  let fh = null;
+  try {
+    fh = await fsp.open(realFrom, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | NO_LINK);
+    const st = await fh.stat();
+    if (!st.isFile() || st.nlink !== 1) return false;
+    await fsp.writeFile(to, await fh.readFile());
+    return true;
+  } catch { return false; } finally { await fh?.close().catch(() => {}); }
+}
+
 async function copyLineVideo({ evidenceDir, commit, id, from, outputDir }) {
   if (typeof from !== 'string' || !from || !PROGRESS_ID.test(id)) return null;
   const ext = path.extname(from).toLowerCase();
   if (!VIDEO.test(SERVED_TYPES[ext] ?? '')) return null;
-  const st = await fsp.lstat(from).catch(() => null);
-  if (!st?.isFile()) return null;
-  const [realOut, realFrom] = await Promise.all([fsp.realpath(outputDir), fsp.realpath(from)]).catch(() => [null, null]);
-  if (!realOut || !realFrom || !inside(realFrom, realOut)) return null;
   const to = `${commit}/${id}/video${ext === '.mp4' ? '.mp4' : '.webm'}`;
-  try {
-    await fsp.mkdir(path.join(evidenceDir, commit, id), { recursive: true });
-    await fsp.copyFile(realFrom, path.join(evidenceDir, to));
-  } catch { return null; }
-  return to;
+  try { await fsp.mkdir(path.join(evidenceDir, commit, id), { recursive: true }); } catch { return null; }
+  return (await copyFromOutput(from, outputDir, path.join(evidenceDir, to))) ? to : null;
 }
 
 /**

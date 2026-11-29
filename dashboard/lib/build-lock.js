@@ -45,6 +45,7 @@
 
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import { both, CLOSED, folder, inside, lockedEnv, programFolders, realOf, scratchOf, trackedSamples, usable, whereGitIs } from './auto-lock.js';
@@ -189,7 +190,7 @@ function jobPlaces({ worktree, home, stateDir, temp, gitCommonDir = null, execPa
   const git = gitCommonDir === null ? [] : both(folder(gitCommonDir, 'the repository\'s git folder'));
   if (git.some((g) => inside(wt, g) || inside(house, g))) fail('the repository\'s git folder is too wide');
   const bin = path.dirname(execPath);
-  const programs = unique([...programFolders(house, { execPath, searchPath: '', closed: [state] }), bin, ...(path.basename(bin) === 'bin' && fs.existsSync(path.join(path.dirname(bin), 'lib')) ? [path.join(path.dirname(bin), 'lib')] : [])].flatMap(both));
+  const programs = unique([...programFolders(house, { execPath, searchPath: '', closed: [state] }), bin, ...(path.basename(bin) === 'bin' && path.dirname(bin) !== house && fs.existsSync(path.join(path.dirname(bin), 'lib')) ? [path.join(path.dirname(bin), 'lib')] : [])].flatMap(both));
   return { wt, house, state, scratch, git, programs, samples: git.length ? trackedSamples(git[0]) : [] };
 }
 
@@ -221,8 +222,9 @@ export function buildProfile({ worktree, home, stateDir, ports = [], temp, gitCo
     ...reads({ home: p.house, stateDir: p.state, open: [...write, ...p.git, ...p.programs, ...whereGitIs()] }),
     ...rule('allow', 'file-write*', [...under(write), '(literal "/dev/null")']),
     ...neverWritten(p.wt, write),
-    // The worktree's settings files: not read, and so not moved to another name or into another folder either.
-    `(deny file-read* file-write-unlink (require-all (subpath ${text(p.wt)}) (regex #"/\\.env(\\.[^/]*)?$")${p.samples.map((n) => ` (require-not (regex #"/\\.env\\.${n}$"))`).join('')}))`,
+    // Settings files, wherever they are (a folder holding one may be moved to the scratch folder): not read, made, renamed or
+    // removed. A tracked .env.example, .sample or .test is read.
+    `(deny file-read* file-write-create file-write-unlink (require-all (regex #"/\\.env(\\.[^/]*)?$")${p.samples.map((n) => ` (require-not (regex #"/\\.env\\.${n}$"))`).join('')}))`,
     '(allow network-inbound (local tcp "localhost:*"))',
     '(allow network-outbound (remote tcp "localhost:*") (remote tcp "*:443") (literal "/private/var/run/mDNSResponder"))',
     ...rule('allow', 'network-bind network-inbound network-outbound', under([p.scratch])), // unix sockets
@@ -238,10 +240,11 @@ export function buildProfile({ worktree, home, stateDir, ports = [], temp, gitCo
  */
 export function busyPorts({ exec = execFile } = {}) {
   return new Promise((resolve, reject) => {
-    exec('/usr/sbin/lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fn'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024, env: { PATH: FIXED_PATH } }, (err, stdout) => {
-      const found = unique([...String(stdout ?? '').matchAll(/^n.*:(\d+)$/gm)].map((m) => Number(m[1])).filter(wholePort)).sort((a, b) => a - b);
-      // lsof ends with 1 also when it could not look at some process. Starbase itself listens, so none at all is no answer.
-      if ((err && err.code !== 1) || !found.length) reject(new Error('The build\'s lock can\'t be made: the ports in use can\'t be read.'));
+    // netstat lists everyone's (root's sshd, cupsd and screen sharing too); lsof would list only this person's.
+    exec('/usr/sbin/netstat', ['-anv', '-p', 'tcp'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024, env: { PATH: FIXED_PATH } }, (err, stdout) => {
+      const found = unique([...String(stdout ?? '').matchAll(/^tcp[46]*\s+\d+\s+\d+\s+\S*?[.:](\d+)\s+\S+\s+LISTEN\b/gm)].map((m) => Number(m[1])).filter(wholePort)).sort((x, y) => x - y);
+      // Starbase itself listens, so none at all is no answer.
+      if (err || !found.length) reject(new Error('The build\'s lock can\'t be made: the ports in use can\'t be read.'));
       else resolve(found);
     });
   });
@@ -291,6 +294,7 @@ export function recordingRules({ worktree, featureDir, home, stateDir, gitCommon
     `(deny mach-lookup ${SERVICES.map((s) => `(global-name-regex #"^${s}")`).join(' ')})`,
     // This computer only: it reads the settings file, whose secrets must not leave. No name is looked up elsewhere either.
     '(deny network-outbound (remote ip "*:*"))', '(allow network-outbound (remote ip "localhost:*"))',
+    '(deny network-inbound (local ip "*:*"))', '(allow network-inbound (local ip "localhost:*"))', // nobody else may ask it either
     ...unique([...NEVER_PORTS, ...ports]).map((n) => `(deny network-outbound (remote tcp "*:${n}"))`),
     '(deny network-outbound (remote unix-socket))',
     ...rule('allow', 'network-outbound', under([p.scratch])),
@@ -398,17 +402,17 @@ export class BuildQueue {
  * counts. It is first renamed into a folder of Starbase's own beside it, which the job can't write: so nothing in it is
  * swapped for a link while it is removed. A link in it is removed as a link. Not removed is no harm: it is tried again.
  */
-function removeOldNext(temp) {
+async function removeOldNext(temp) {
   try {
     const scratch = scratchOf(temp);
     const gone = path.join(temp, 'old-next');
-    fs.mkdirSync(gone, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(gone, { recursive: true, mode: 0o700 });
     if (realOf(scratch) !== scratch || realOf(gone) !== gone) return;
-    for (const n of fs.readdirSync(scratch)) {
-      if (!/^old-next-[A-Za-z0-9]{6}$/.test(n) || !fs.lstatSync(path.join(scratch, n)).isDirectory()) continue;
-      fs.renameSync(path.join(scratch, n), path.join(gone, `${n}-${Date.now().toString(36)}`));
+    for (const n of await fsp.readdir(scratch)) {
+      if (!/^old-next-[A-Za-z0-9]{6}$/.test(n) || !(await fsp.lstat(path.join(scratch, n))).isDirectory()) continue;
+      await fsp.rename(path.join(scratch, n), path.join(gone, `${n}-${Date.now().toString(36)}`));
     }
-    fs.rmSync(gone, { recursive: true, force: true });
+    await fsp.rm(gone, { recursive: true, force: true }); // not in one go: Starbase goes on meanwhile
   } catch { /* left for the next time */ }
 }
 
@@ -462,7 +466,7 @@ export async function runLocked({ cwd, argv, places, profile, queue = null, exec
       const more = Object.entries(env ?? {}).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === 'string' && !v.includes('\0') && !Object.hasOwn(fixed, k)).map(([k, v]) => `${k}=${v}`);
       const locked = (list, limit) => exec(SANDBOX_EXEC, ['-p', lock, ...list], { cwd: at, env: fixed, timeout: limit });
       if (cleanNext) {
-        removeOldNext(temp);
+        await removeOldNext(temp);
         const moved = await locked([execPath, '-e', MOVE, path.join(at, '.next'), scratchOf(temp)], 60_000);
         if (moved.code !== 0) return refusedRun(`the last build's .next could not be moved away${/^[\w .]+$/.test(moved.output.trim()) ? ` (${moved.output.trim()})` : ''}`);
       }

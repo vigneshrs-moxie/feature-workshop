@@ -272,6 +272,22 @@ test('it reads no secret, no other job, no Starbase folder and nothing of the ho
   assert.match((await shell(s, `ls '${home}' '${home}/Projects'; cat '${s.p.gitCommonDir}/config'; cat a.txt`)).output, /not permitted[\s\S]*\[core\][\s\S]*a\n$/);
 });
 
+test('settings files are not read, made, renamed or moved out, wherever they are; a tracked example is', only, async () => {
+  const s = setup();
+  const wt = s.j.worktree;
+  fs.mkdirSync(path.join(wt, 'app'));
+  for (const n of ['.env', '.env.local', '.env.e2e', '.env.example.local', 'app/.env.local']) fs.writeFileSync(path.join(wt, n), 'made-up secret');
+  fs.writeFileSync(path.join(wt, '.env.example'), 'made-up but tracked');
+  const r = await shell(s, [
+    'cat .env .env.local .env.e2e .env.example.local app/.env.local', 'mv .env.local seen', 'mv app/.env.local app/x', `mv app '${s.scratch}/app' && cat '${s.scratch}/app/.env.local'`,
+    'mkdir -p deep/er && mv app deep/er/ && cat deep/er/app/.env.local', 'ln .env.local hard', 'cp .env.local copy', 'echo x > .env.made', 'echo x > app/.env.production', 'rm .env', 'cat .env.example',
+  ].map((c) => `( ${c} ) 2>/dev/null; echo "-- $?"`).join('\n'));
+  assert.doesNotMatch(r.output, /made-up secret/);
+  assert.match(r.output, /made-up but tracked/);
+  for (const n of ['.env.made', 'app/.env.production', 'seen', 'hard', 'copy']) assert.equal(fs.existsSync(path.join(wt, n)) || fs.existsSync(path.join(wt, 'deep/er/app', n)) || fs.existsSync(path.join(s.scratch, 'app', n)), false, n);
+  assert.equal(fs.existsSync(path.join(wt, '.env')), true, 'not removed');
+});
+
 test('it reaches its own ports and no other: no barred port, no port that listens, no Postgres socket, nothing but 443 outside', only, async () => {
   const barred = await listen({ host: '127.0.0.1', port: 0 });
   const barred6 = await listen({ host: '::1', port: barred.address().port }).catch(() => null);
@@ -395,8 +411,8 @@ test('the ports that listen are read, or it throws', only, async () => {
   const s = await listen({ host: '127.0.0.1', port: 0 });
   try { assert.ok((await busyPorts()).includes(s.address().port)); } finally { s.close(); }
   const says = (err, out) => (f, a, o, cb) => cb(err, out);
-  assert.deepEqual(await busyPorts({ exec: says(Object.assign(new Error('x'), { code: 1 }), 'p1\nn*:5000\nn127.0.0.1:3008\nn[::1]:3008\n') }), [3008, 5000]);
-  for (const [err, out] of [[null, ''], [Object.assign(new Error('x'), { code: 'ENOENT' }), ''], [Object.assign(new Error('x'), { code: null, killed: true }), 'n*:5000\n'], [Object.assign(new Error('x'), { code: 1 }), '']]) await assert.rejects(busyPorts({ exec: says(err, out) }), /can't be read/);
+  assert.deepEqual(await busyPorts({ exec: says(null, 'Active Internet connections\ntcp4  0  0  *.5000  *.*  LISTEN  0 0\ntcp4  0  0  127.0.0.1.3008  *.*  LISTEN\ntcp6  0  0  ::1.3008  *.*  LISTEN\ntcp46 0  0  *.22  *.*  LISTEN\ntcp4  0  0  127.0.0.1.50000  127.0.0.1.3008  ESTABLISHED\n') }), [22, 3008, 5000]);
+  for (const [err, out] of [[null, ''], [Object.assign(new Error('x'), { code: 'ENOENT' }), ''], [Object.assign(new Error('x'), { code: null, killed: true }), 'tcp4 0 0 *.5000 *.* LISTEN\n'], [null, 'tcp4 0 0 127.0.0.1.5 127.0.0.1.6 ESTABLISHED\n']]) await assert.rejects(busyPorts({ exec: says(err, out) }), /can't be read/);
 });
 
 test('a recording\'s environment has no tokens and its own folders', only, () => {

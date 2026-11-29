@@ -39,8 +39,8 @@
 //     own, of which it may write only the part Claude Code uses for locked commands, and its caches.
 //   - Links: a link is judged where it lands; hard links are refused. Letter case and letters that look the same to the
 //     disk: the sandbox compares as the disk does. /private: a path that is written one way and is another is given twice.
-//   - The worktree's own settings files (.env, .env.local: Starbase puts one there for a recording): not read, nor moved to a
-//     name that is, nor made. A tracked .env.example, .sample or .test is.
+//   - Settings files (.env, .env.local: Starbase puts one in the worktree for a recording), wherever they are, since a folder
+//     holding one may be moved to the job's folder or temp folder: not read, nor moved to a name that is, nor made. A tracked .env.example, .sample or .test is.
 //   - A path that isn't there yet: denied as a name, or by a glob.
 // What stays open, accepted: a locked command can read the arguments and environment of the person's other processes (sysctl
 // kern.procargs2, what `ps eww` reads): neither Claude Code's profile nor an option of it stops that. So nothing Starbase
@@ -484,7 +484,7 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
     ...CLAUDE_READ.map((n) => `${claude}/${n}`), ...skills, `${claude}/projects/${wt.replace(/[^A-Za-z0-9]/g, '-')}`,
     ...landingsOf(skills, house, secret), ...whereGitIs(),
   ]);
-  const denyRead = unique([...both(house), ...CLOSED, `${house}/.config/git/credentials`, ...both(wt).flatMap((w) => settingsFiles(w, trackedSamples(git)))]);
+  const denyRead = unique([...both(house), ...CLOSED, `${house}/.config/git/credentials`, ...[wt, job, tmp].flatMap((d) => settingsFiles(d, trackedSamples(git)))]); // every folder the job writes: a folder holding one may be moved to another
   const held = [wt, job, git, tmp].flatMap(both);
   const jobs = otherJobs.map((j) => usable(j, 'another job\'s folder')).filter((j) => !sameReal(j, job));
   if (jobs.flatMap(both).some((j) => held.some((h) => inside(h, j)))) fail('another job\'s folder holds this one\'s');

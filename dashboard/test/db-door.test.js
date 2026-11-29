@@ -8,7 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-import { openDoor } from '../lib/db-door.js';
+import { openDoor, sandboxProfile } from '../lib/db-door.js';
 
 const AUTO = 'orbit__auto';
 const WORDS = "Starbase: Auto's app may only use its own copy of the database, orbit__auto.";
@@ -414,4 +414,19 @@ test('openDoor takes only a name that ends in __auto, and a target it can dial',
   for (const bad of [null, {}, { host: '127.0.0.1' }, { host: '127.0.0.1', port: 0 }, { host: '127.0.0.1', port: '5432' }, { host: '', port: 5432 }, { socket: '' }, { socket: 'relative/.s.PGSQL.5432' }]) {
     await assert.rejects(openDoor({ target: bad, database: AUTO }), { name: 'TypeError', message: /needs his server/ }, JSON.stringify(bad));
   }
+});
+
+// Today's profile, word for word (without a locked job's file rules): the text Auto's app, specs and migrate scripts have.
+test('without file rules the profile is today\'s text, word for word', () => {
+  const today = [
+    '(version 1)',
+    '(allow default)',
+    '(deny network-outbound (remote unix-socket (regex #"\\.s\\.PGSQL\\.")))',
+    '(deny file-write* (regex #"\\.s\\.PGSQL\\."))',
+    '(deny file-link (regex #"\\.s\\.PGSQL\\."))',
+    '(deny network-outbound (remote tcp "*:5432"))',
+    '(deny network-outbound (remote tcp "*:5433"))',
+  ];
+  for (const o of [{}, { files: null }, { files: undefined }]) assert.equal(sandboxProfile({ port: 5433, ...o }), today.join('\n'));
+  assert.equal(sandboxProfile({ port: 5433, migrate: true, files: null }), [...today.slice(0, 2), '(deny network-outbound (remote ip "*:*"))', '(allow network-outbound (remote ip "localhost:*"))', ...today.slice(2)].join('\n'));
 });

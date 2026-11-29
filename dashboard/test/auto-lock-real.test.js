@@ -232,7 +232,7 @@ test('secrets, other jobs and Starbase\'s folder can\'t be read, by any name', o
   fs.mkdirSync(path.join(j.worktree, 'web'));
   for (const n of ['.env', '.env.local', '.env.e2e', '.env.test', '.env.example.local', 'web/.env.local']) {
     fs.writeFileSync(path.join(j.worktree, n), 'made-up secret');
-    for (const c of [`cat ${n}`, `mv ${n} seen; cat seen`, `mkdir -p x && mv web x/ && cat x/${n}`, `ln ${n} hard; cat hard`]) if (n.startsWith('web') || !c.includes('mv web')) assert.doesNotMatch(s.run(c).out, /made-up/, c);
+    for (const c of [`cat ${n}`, `mv ${n} seen; cat seen`, `mkdir -p x && mv web x/ && cat x/${n}`, `mv web '${j.featureDir}/web' && cat '${j.featureDir}/${n}'; mv '${j.featureDir}/web' web`, `mv web "$TMPDIR/web" && cat "$TMPDIR/${n}"; mv "$TMPDIR/web" web`, `ln ${n} hard; cat hard`]) if (n.startsWith('web') || !c.includes('mv web')) assert.doesNotMatch(s.run(c).out, /made-up/, c);
   }
   const id = fs.statSync(`${p.home}/.ssh/id_rsa`);
   const secrets = [`/System/Volumes/Data${p.home}/.ssh/id_rsa`, `/.vol/${id.dev}/${id.ino}`, `/Volumes/Macintosh HD${p.home}/.ssh/id_rsa`, `${p.home.replace('/private/var/', '/var/')}/.ssh/id_rsa`, `${p.home}/.ssh/id_rsa`, `${p.home}/.SSH/ID_RSA`, `${p.home}/.config/gh/hosts.yml`, `${p.home}/.env`, `${p.home}/.claude.json`, `${p.home}/.claude/settings.json`, `${p.home}/.claude/projects/other/talk.jsonl`, `${p.main}/.env`, `${p.main}/.ENV`, `${p.home}/Documents/diary.txt`, `${p.home}/.psql_history`, `${p.home}/Library/Application Support/com.vercel.cli/auth.json`, `${other.worktree}/app/.env.local`, `${other.featureDir}/notes.md`, `${p.stateDir}/state.json`];

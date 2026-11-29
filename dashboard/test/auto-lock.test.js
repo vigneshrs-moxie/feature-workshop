@@ -98,8 +98,8 @@ test('reading: the home folder is closed but for what a job needs', only, () => 
   const nodeBin = path.join(p.home, '.nvm', 'versions', 'node', 'v1', 'bin');
   const lock = lockFor(p.lockPlaces(j, { searchPath: `${nodeBin}:${p.home}/.ssh:${p.home}:/usr/bin:${p.home}/.claude/projects/other:relative`, execPath: path.join(nodeBin, 'node') }));
   const f = lock.filesystem;
-  const env = f.denyRead.filter((x) => x.startsWith(`${j.worktree}/**/.env`)); // the settings files, but the tracked example
-  assert.equal(env.length, 4);
+  const env = f.denyRead.filter((x) => x.includes('/**/.env')); // the settings files in every folder the job writes, but the tracked example
+  assert.equal(env.length, 12);
   assert.deepEqual(f.denyRead.filter((x) => !env.includes(x)), [p.home, '/Users', '/Volumes', '/private/tmp', '/private/var/folders', '/private/var/tmp', '/opt/homebrew/var', '/usr/local/var', '/Library/PostgreSQL', `${p.home}/.config/git/credentials`]);
   for (const x of [
     ...SECRET_DIRS.map((n) => `${p.home}/${n}/x`), `${p.home}/.netrc`, `${p.home}/.npmrc`, `${p.home}/.claude.json`, `${p.home}/.zshrc`, `${p.home}/.psql_history`, `${p.home}/.pgpass`, `${p.home}/.viminfo`, `${p.home}/Documents/x`, `${p.home}/Library/Application Support/com.vercel.cli/auth.json`, `${p.home}/Library/Cookies/x`,
@@ -123,7 +123,7 @@ test('the lists stay short: in the prompt of every session, however many checkou
     return text.split(p.home).join('/Users/someone').split(p.home.replace(/[^A-Za-z0-9]/g, '-')).join('-Users-someone').length; // as long as a real home folder's name
   };
   const alone = size({});
-  assert.ok(alone < 7800, String(alone)); // the evidence and settings-file rules (Nov 24)
+  assert.ok(alone < 8000, String(alone)); // the evidence and settings-file rules (Nov 24, 28)
   const others = Array.from({ length: 60 }, (_, i) => path.join(p.home, 'Projects', `orbit-${i}-some-other-work`));
   assert.equal(size({ otherCheckouts: others, otherJobs: Array.from({ length: 60 }, (_, i) => p.make('home', '.claude', 'feature-work', `other-${i}`)), secretPaths: [path.join(p.home, 'keys')] }), alone);
 });

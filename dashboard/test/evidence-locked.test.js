@@ -177,13 +177,14 @@ test('with the file rules his server stays out of reach, with a migrate script\'
   const scratch = path.join(temp, 'scratch');
   const [his, barred, open, pg, ok, away] = await Promise.all([listen({ host: '127.0.0.1', port: 0 }), listen({ host: '127.0.0.1', port: 0 }), listen({ host: '127.0.0.1', port: 0 }), listen({ path: path.join(scratch, '.s.PGSQL.5432') }), listen({ path: path.join(scratch, 'ok.sock') }), listen({ path: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'elk-')), 'a.sock') })]);
   const files = { worktree: w.j.worktree, featureDir: w.j.featureDir, home: w.p.home, stateDir: w.p.stateDir, gitCommonDir: w.p.gitCommonDir, temp, ports: [barred.address().port] };
-  const targets = [{ port: his.address().port, host: '127.0.0.1' }, { port: barred.address().port, host: '127.0.0.1' }, { path: pg.address() }, { path: away.address() }, { port: open.address().port, host: '127.0.0.1' }, { path: ok.address() }];
+  const targets = [{ port: his.address().port, host: '127.0.0.1' }, { port: barred.address().port, host: '127.0.0.1' }, { path: pg.address() }, { path: away.address() }, { port: open.address().port, host: '127.0.0.1' }, { path: ok.address() }, { host: '192.0.2.1', port: 443 }, { host: '192.0.2.1', port: 80 }, { path: '/private/var/run/mDNSResponder' }];
+  // This computer only (the app reads the settings file): nothing outside is reached, not even a name looked up. The last three.
   const script = `const net=require('net'),fs=require('fs');(async()=>{const out=[];for(const x of ${JSON.stringify(targets)})out.push(await new Promise((r)=>{const c=net.connect(x);c.on('connect',()=>{r('connected');c.destroy()});c.on('error',(e)=>r(e.code))}));try{fs.renameSync(${JSON.stringify(pg.address())},${JSON.stringify(path.join(scratch, 'moved'))});out.push('moved')}catch(e){out.push(e.code)}console.log(JSON.stringify(out));process.exit()})()`;
   try {
     for (const migrate of [false, true]) {
       const run = sandboxed(process.execPath, ['-e', script], sandboxProfile({ port: his.address().port, migrate, files }));
       const out = await new Promise((resolve) => { let t = ''; const c = spawn(run.file, run.args, { cwd: w.j.worktree, env: {} }); c.stdout.on('data', (d) => { t += d; }); c.stderr.on('data', (d) => { t += d; }); c.on('close', () => resolve(t)); });
-      assert.deepEqual(JSON.parse(out), ['EPERM', 'EPERM', 'EPERM', 'EPERM', 'connected', 'connected', 'EPERM'], `migrate: ${migrate}`);
+      assert.deepEqual(JSON.parse(out), ['EPERM', 'EPERM', 'EPERM', 'EPERM', 'connected', 'connected', 'EPERM', 'EPERM', 'EPERM', 'EPERM'], `migrate: ${migrate}`);
     }
     assert.equal(his.hits + barred.hits + pg.hits + away.hits, 0);
   } finally { for (const s of [his, barred, open, pg, ok, away]) s.close(); }
@@ -232,4 +233,55 @@ test('a locked job\'s settings file is written through no link, over nothing but
   assert.equal(fs.readFileSync(secret, 'utf8'), 'PORT_URL=http://localhost:1\n');
   assert.equal(fs.existsSync(path.join(w.p.home, '.env.local')), false);
   assert.equal(git(w.p.main, 'rev-parse', 'HEAD').trim(), w.p.base);
+});
+
+test('the settings file Starbase put in a locked worktree for a recording is taken back, and nothing else', only, async () => {
+  const w = world({ tries: false });
+  const wt = w.j.worktree;
+  fs.mkdirSync(path.join(w.p.main, 'app'), { recursive: true });
+  fs.writeFileSync(path.join(w.p.main, 'app', '.env.local'), 'A=1\n');
+  fs.writeFileSync(path.join(wt, '.gitignore'), '.env*\n');
+  w.local.where = async () => ({ root: wt, mainRoot: w.p.main, app: { dir: path.join(wt, 'app'), rel: 'app', scripts: {} }, files: [{ from: 'app/.env.local', to: 'app/.env.local', portKeys: ['A'] }] });
+  w.local.portFor = async () => 3999;
+  const file = path.join(wt, 'app', '.env.local');
+  const made = await w.local.setupEnv(w.f, { locked: true });
+  assert.deepEqual(made.put, [file]);
+  assert.equal(await w.local.takeBackEnv(w.f, made.put), true);
+  assert.equal(fs.existsSync(file), false);
+  // One that was there already is not put there by Starbase, and stays.
+  fs.writeFileSync(file, 'A=2\n');
+  assert.deepEqual((await w.local.setupEnv(w.f, { locked: true })).put, []);
+  assert.equal(fs.existsSync(file), true);
+  // The folder swapped for a link to another place with a file of that name: that file stays.
+  fs.renameSync(path.join(wt, 'app'), path.join(w.p.top, 'app-aside'));
+  const other = w.p.make('home', 'other-app');
+  fs.writeFileSync(path.join(other, '.env.local'), 'theirs');
+  fs.symlinkSync(other, path.join(wt, 'app'));
+  assert.equal(await w.local.takeBackEnv(w.f, [file]), false);
+  assert.equal(fs.readFileSync(path.join(other, '.env.local'), 'utf8'), 'theirs');
+});
+
+test('a folder with a link in it, moved into the run\'s output by the job\'s code, makes Starbase copy nothing through it', only, async () => {
+  const { collectEvidence } = await import('../lib/evidence.js');
+  const w = world({ tries: false });
+  const files = { worktree: w.j.worktree, featureDir: w.j.featureDir, home: w.p.home, stateDir: w.p.stateDir, gitCommonDir: w.p.gitCommonDir, temp: makeLockTemp({ featureDir: w.j.featureDir }) };
+  const run = path.join(w.evidence, 'abc1234def5', 'run');
+  const out = path.join(run, 'output');
+  fs.mkdirSync(out, { recursive: true });
+  const secret = path.join(w.p.home, '.ssh', 'id_rsa');
+  // Under the recording's own profile: a folder made in the worktree with a link to ~/.ssh in it, then moved into the output.
+  const sh = `mkdir x && ln -s '${path.dirname(secret)}' x/l && cp '${path.join(import.meta.dirname, 'fixtures', 'evidence', 'output')}'/*/*.png x/ 2>/dev/null; mv x '${out}/x' && echo moved`;
+  const r = spawnSync('/usr/bin/sandbox-exec', ['-p', sandboxProfile({ port: 5432, files }), '/bin/sh', '-c', sh], { cwd: w.j.worktree, encoding: 'utf8', env: {} });
+  assert.match(r.stdout, /moved/, r.stderr);
+  assert.equal(fs.lstatSync(path.join(out, 'x', 'l')).isSymbolicLink(), true, 'the move itself works: the copy is what must hold');
+  fs.writeFileSync(path.join(out, 'plain.png'), 'a picture');
+  const report = { suites: [{ file: 'AC-1.spec.mjs', specs: [{ title: 'AC-1: it', file: 'AC-1.spec.mjs', tests: [{ results: [{ status: 'passed', attachments: [
+    { name: 'key', contentType: 'image/png', path: path.join(out, 'x', 'l', 'id_rsa') }, { name: 'link', contentType: 'image/png', path: path.join(out, 'x', 'l') }, { name: 'ok', contentType: 'image/png', path: path.join(out, 'plain.png') },
+  ] }] }] }] }], errors: [] };
+  const specs = [{ id: 'AC-1', n: 1, file: path.join(w.evidence, 'specs', 'AC-1.spec.mjs') }];
+  const ev = await collectEvidence({ evidenceDir: w.evidence, commit: 'abc1234def5', specs, lines: new Map(), level: 2, at: 'now', report, outputDir: out });
+  const copied = fs.readdirSync(path.join(w.evidence, 'abc1234def5', 'AC-1'));
+  for (const f of copied) assert.doesNotMatch(fs.readFileSync(path.join(w.evidence, 'abc1234def5', 'AC-1', f), 'utf8'), /made-up key/, f);
+  assert.deepEqual(ev.criteria[0].screenshots.map((x) => x.description), ['ok']);
+  assert.equal(copied.length, 1);
 });
