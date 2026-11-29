@@ -36,8 +36,9 @@ const STATE = path.join(HOME, '.starbase'); // read only: the audit log; its pat
 const PORT = 4477; // the number the starbase-api hard line knows; nothing connects to it
 const args = process.argv.slice(2);
 const at = args.indexOf('--repo');
-const REPO = at >= 0 ? path.resolve(args.splice(at, 2)[1]) : path.join(HOME, 'Projects', 'moxie-portal-vrs');
-const SESSIONS = args.length ? args : ['16d56555-0606-4265-a50f-481b52c8ca16', '28913bf7-1594-4135-a754-09add7c7c241', '7f6d94be-532f-4151-bd32-82fe4bc33600'];
+const REPO = at >= 0 ? path.resolve(args.splice(at, 2)[1]) : null;
+const SESSIONS = args;
+if (!REPO || !SESSIONS.length) { console.error('Usage: node replay-nov23.mjs --repo <main checkout> <session id> [<session id> …]'); process.exit(2); }
 const PROJECT = path.join(CLAUDE, 'projects', REPO.replace(/[^A-Za-z0-9]/g, '-'));
 const SHELL_TOOLS = new Set(['Bash', ...Object.keys(CLOSED_TOOLS)]);
 
