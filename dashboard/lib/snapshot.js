@@ -136,6 +136,8 @@ export function laneFor(card, { lane = null, pending = [], handled = null, recor
   if (card.stuck) return needs(`${card.stuck} is stuck and needs you`);
   // An Auto job that stopped waits for you, whatever else holds it (paused by a restart, nothing running), until a reply runs.
   if (card.auto?.on === true && card.auto.stopped && !card.working && !card.starting) return needs(`Auto stopped: ${card.auto.stopped.reason ?? 'it waits for you'}`);
+  // A refused push waits on its commit's checks (runner/auto.js afterPush), nothing running: not waiting for the person.
+  if (checksFirst && card.auto?.on === true && !card.auto.stopped && !card.working && !card.starting) return { lane: 'working', laneReason: checksFirst === 'queued' ? 'Waiting for its turn for the checks' : 'Starbase is running the checks' };
   // Its evidence being recorded (runner/evidence.js progressWords), with no card or gate waiting: the line it is on.
   if (card.testing && !card.needsYou) return { lane: 'working', laneReason: String(card.testing) };
 

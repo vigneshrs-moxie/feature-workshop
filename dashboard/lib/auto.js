@@ -353,10 +353,10 @@ export function carryOnWhy(text) {
 /**
  * Sends that are Starbase's own, not the person's words: a nudge, a resume (after a restart, or the carry-on after a usage
  * limit), a status fix, PR feedback, a review round, a stack's start and its own news (ready, merged, stuck, checks failed),
- * a migration of an Auto job's that failed, Carry on.
+ * a migration of an Auto job's that failed, Carry on, and the checks' message after a refused push (auto-checks).
  * A stack's messages that carry the person's own note or go (stack-plan, -plan-change, -push, -push-no, -sendback) are theirs.
  */
-export const OWN_SENDS = new Set(['nudge', 'resume', 'resume-after-restart', 'status-fix', 'pr-feedback', 'review-round', 'stack-section', 'stack-ready', 'stack-merged', 'stack-stuck', 'stack-checks-failed', 'auto-migration', CARRY_ON_KIND]);
+export const OWN_SENDS = new Set(['nudge', 'resume', 'resume-after-restart', 'status-fix', 'pr-feedback', 'review-round', 'stack-section', 'stack-ready', 'stack-merged', 'stack-stuck', 'stack-checks-failed', 'auto-migration', CARRY_ON_KIND, 'auto-checks']);
 
 /** A message of the person's own: a send that is not Auto's nor one of Starbase's own, or one steered into a running reply. */
 const ownMessage = (l) => l.by !== 'auto' && ((l.action === 'send' && !OWN_SENDS.has(l.kind)) || l.action === 'steer');

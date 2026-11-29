@@ -268,11 +268,15 @@ test('a locked job\'s push waits for its commit\'s checks, run under the lock in
   await w.idle();
   const place = path.join(w.root, SLUG);
   const gate = (what) => w.driver.pushGate({ run: { featureDir: w.dir }, ...what });
+  // The push never waits: refused at once while the checks run, then asked again until they have ended.
+  const CHECKING = /^Starbase is checking this commit \([0-9a-f]{7}\)\. End your reply now; Starbase will send you a message when the checks are done, then push again$/;
+  const settled = async (commit) => { const first = await gate({ kind: 'push', commit }); if (!CHECKING.test(first ?? '')) return first; return w.until(async () => { const x = await gate({ kind: 'push', commit }); return CHECKING.test(x ?? '') ? false : { x }; }, 'the checks').then((r) => r.x); };
   const commit = (file, text) => { fsSync.writeFileSync(path.join(place, file), text); w.g(place, 'add', '.'); w.g(place, 'commit', '-qm', file); return w.g(place, 'rev-parse', 'HEAD'); };
   assert.match(await gate({ kind: 'pr' }), /PR #1 is opened only from a commit whose checks passed/);
   // Red: named, counted toward the three, and the job's worktree untouched by the run.
   const red = commit('package.json', JSON.stringify({ scripts: { check: 'node -e "console.log(\' FAIL  a.test.ts\'); require(\'fs\').writeFileSync(\'made.txt\', \'x\'); process.exit(1)"' } }));
-  assert.equal(await gate({ kind: 'push', commit: red }), `the checks Starbase ran on ${red.slice(0, 7)} failed: a.test.ts. Fix them, commit, and push again`);
+  assert.match(await gate({ kind: 'push', commit: red }), CHECKING, 'refused at once');
+  assert.equal(await settled(red), `the checks Starbase ran on ${red.slice(0, 7)} failed: a.test.ts. Fix them, commit, and push again`);
   assert.equal(w.record().carry.red, 1);
   assert.deepEqual(w.record().carry.failed, ['a.test.ts']);
   await gate({ kind: 'push', commit: red });
@@ -281,7 +285,7 @@ test('a locked job\'s push waits for its commit\'s checks, run under the lock in
   assert.match(fsSync.readFileSync(path.join(w.dir, 'checks', `${red.slice(0, 7)}.log`), 'utf8'), /FAIL {2}a\.test\.ts/);
   // Green: pushed; then PR #1 may be opened.
   const green = commit('package.json', JSON.stringify({ scripts: { check: 'node -e "process.exit(0)"' } }));
-  assert.equal(await gate({ kind: 'push', commit: green }), null);
+  assert.equal(await settled(green), null);
   assert.match(await gate({ kind: 'pr' }), /PR #1 is opened only/, 'not pushed yet');
   await gate({ kind: 'pushed', commit: green });
   assert.equal(await gate({ kind: 'pr' }), null);
@@ -289,6 +293,15 @@ test('a locked job\'s push waits for its commit\'s checks, run under the lock in
   const none = commit('package.json', '{}');
   assert.equal(await gate({ kind: 'push', commit: none }), 'Starbase found no checks to run for this repository');
   assert.equal(w.record().stopped?.reason, 'Starbase found no checks to run for this repository, so it needs you.');
+});
+
+test('a push gate that throws refuses and counts as one of Auto\'s failures', only, async (t) => {
+  const w = await world(t);
+  await w.start();
+  await w.idle();
+  assert.equal(await w.driver.pushGate({ run: { featureDir: w.dir }, kind: 'push', commit: 'HEAD' }), 'the checks before it could not be looked at');
+  assert.equal(w.record().failures, 1);
+  assert.match(w.record().problem, /Starbase could not look at the checks before a push \(the commit is not known\)/);
 });
 
 test('Try it\'s Set up on a locked job while Auto is on: refused unless "Record evidence in locked Auto jobs" is on; once Auto is off, as for any job', only, async (t) => {

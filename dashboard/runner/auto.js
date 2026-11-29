@@ -10,6 +10,7 @@
 //   decide.permission(id, { decision, note, answers }, { by })   driver.decide: a card, answered for the person
 //   decide.carryOn(job, text)         Carry on (lib/auto.js carryOnText), Starbase's own message, by 'auto'; none given: Auto stops instead
 //   decide.resume(job)                the person's Resume of a cut-off reply, by 'auto'; none given: Auto stops instead
+//   decide.send(job, text, kind)      one message of Starbase's own of that kind, by 'auto' (the checks' message after a refused push)
 //   mark(job)           what has moved on the job: its commit, its artifacts and their times, its stage, as one string; null when it can't be read
 //   pendingCard(id)     the card as it waits now, with its full input, or null once it is gone
 //   cardCtx(card)       what fixedStop needs to know about the card's reply (the runner's autoCtxFor), or null
@@ -118,6 +119,8 @@ const IDLE_WHY = 'Nothing has run on this job for ten minutes and no step waits.
 /** Why a Carry on is sent before PR #1: the checks Starbase ran on the branch failed, or there is work not committed. */
 const CHECKS_WHY = 'Before PR #1, Starbase ran the checks on the branch\'s last commit. Fix what failed, commit it, then raise the step again.';
 const DIRTY_WHY = 'Commit your work first: the worktree has changes that are not in a commit, and Starbase checks only what is committed before PR #1.';
+/** The audit kind of Starbase's message once a refused push's checks end (afterPush): its own, not a Carry on (lib/auto.js OWN_SENDS). */
+export const CHECKS_KIND = 'auto-checks';
 /** No command found to run before PR #1 is not green (review I1): Auto stops, once. */
 export const NO_CHECKS = 'Starbase found no checks to run for this repository, so it needs you.';
 const STILL_DIRTY = 'the worktree still had changes that were not committed after a second Carry on, so it needs you.';
@@ -233,6 +236,51 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
   }
 
   /**
+   * A refused push waits on its commit's checks (runner/index.js pushGate): while they run, 'checks' or 'checks-queued' (the job
+   * is not stuck); once they end, if the commit is still the worktree's, one message of Starbase's own (CHECKS_KIND, not a Carry
+   * on): green "push it now", red the Carry on's words with the names, counted toward the three reds (the third stops instead).
+   * 'sent' once that is done; null when nothing waits (or what waited is over: another commit, no checks known).
+   */
+  async function afterPush(job) {
+    const sha = checks?.awaiting?.(job.dir) ?? null;
+    if (!sha || !saysLocked(job.auto)) return null;
+    const st = checks.statusFor(job.dir, sha);
+    if (st.state === 'queued') return 'checks-queued';
+    if (st.state === 'running') return 'checks';
+    let head = null;
+    try { head = await checks.headFor(job); } catch { head = null; }
+    if (head !== sha || (st.state !== 'green' && st.state !== 'red') || typeof decide.send !== 'function') { await checks.doneWaiting(job.dir); return null; }
+    if (st.state === 'red') {
+      const { stopped } = await redAt(job, sha, st.failed);
+      if (stopped) { await checks.doneWaiting(job.dir); return 'sent'; }
+    }
+    const text = st.state === 'green' ? `Checks passed on ${sha.slice(0, 7)}. Push it and open PR #1 now.` : carryOnText({ why: CHECKS_WHY, failed: st.failed });
+    try { await decide.send(job, text, CHECKS_KIND); } catch (err) {
+      if (isNotNow(err)) return 'checks'; // tried again on the next pass
+      console.error(`auto checks message (${job.slug}):`, err.message);
+    }
+    await checks.doneWaiting(job.dir);
+    if (st.state === 'red') checks.again(job.dir, sha);
+    return 'sent';
+  }
+
+  /**
+   * A red of this commit, counted toward the three once ever (the count per commit is on disk: checks.countRed). The third stops
+   * Auto with the names. { red: the job's count now, counted: this one was new, stopped }.
+   */
+  async function redAt(job, sha, failed) {
+    const counted = checks?.countRed ? await checks.countRed(job.dir, sha) : true;
+    let red = job.auto.carry?.red ?? 0;
+    await update(job.dir, (prev) => {
+      if (prev?.on !== true || prev.stopped) return null;
+      red = (prev.carry?.red ?? 0) + (counted ? 1 : 0);
+      return { ...prev, carry: { ...(prev.carry ?? { total: 0, stage: null, mark: null, here: 0, idle: false }), red, failed: [...(failed ?? [])] } };
+    });
+    if (counted && red >= 3) { await stop(job, redStop(failed)); return { red, counted, stopped: true }; }
+    return { red, counted, stopped: false };
+  }
+
+  /**
    * The checks before PR #1, for a job with a workspace record: null when the go-ahead may go on (no checks, or green), else
    * { wait: 'checks' } while they run, or { ok: false } once Carry on went (or Auto stopped). A look that throws stops Auto.
    */
@@ -255,7 +303,8 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     if (c?.state === 'queued') return { wait: 'checks-queued' }; // its turn behind other jobs' checks
     if (c?.state === 'running') return { wait: 'checks' };
     if (c?.state === 'red') {
-      if (await carryOn(job, needOf.red(gate, c.failed))) checks.again(job.dir, c.sha);
+      const counts = checks.countRed ? await checks.countRed(job.dir, c.sha) : true; // once per commit, kept on disk
+      if (await carryOn(job, needOf.red(gate, c.failed, counts))) checks.again(job.dir, c.sha);
       return { ok: false };
     }
     if (c?.state === 'dirty') { await carryOn(job, needOf.dirty(gate)); return { ok: false }; }
@@ -430,6 +479,9 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     // (a reply that ended with the job still working). Nobody is told by the pass, so after a while Auto says so.
     if (!gate) {
       if (retryWaits(job.auto)) return null; // the wait to ask again is not the ten minutes of a job nothing moves
+      // A push Starbase refused waits on its commit's checks: not stuck, nobody is told; when they end, one message goes.
+      const after = await afterPush(job);
+      if (after) { if (after !== 'sent') waitingNow.set(job.dir, after); stuckSince.delete(job.dir); return null; }
       const first = stuckFirst ?? now().getTime();
       if (now().getTime() - first >= STUCK_MS) {
         const waits = Boolean(job.gate) || job.needsYou === true;
@@ -547,7 +599,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
       return { key: 'carry-on:blocked', why, hit: stopFor(job, {}, null, { blockedOn: blockedOnLine(job.blockedOn) }), still: (j) => j.stageState === 'blocked' && !asks(gateOf(j)), spent: (c) => c.here > 0 };
     },
     // Before PR #1 (checksFirst): while the same step waits. The third red in the job stops; changes still not committed after a second Carry on at the same mark stop.
-    red: (gate, failed) => ({ key: 'carry-on:checks', why: CHECKS_WHY, failed, red: true, hit: redStop(failed), still: (j) => gateOf(j)?.briefNumber === gate.briefNumber, spent: (c) => c.red >= 2 }),
+    red: (gate, failed, counts = true) => ({ key: 'carry-on:checks', why: CHECKS_WHY, failed, red: counts, hit: redStop(failed), still: (j) => gateOf(j)?.briefNumber === gate.briefNumber, spent: (c) => counts && c.red >= 2 }),
     dirty: (gate) => ({ key: 'carry-on:dirty', why: DIRTY_WHY, hit: { rule: 'blocked', reason: STILL_DIRTY }, still: (j) => gateOf(j)?.briefNumber === gate.briefNumber, spent: (c) => c.here > 1 }),
     idle: () => ({ key: 'carry-on:idle', why: IDLE_WHY, hit: { rule: 'blocked', reason: IDLE }, still: isIdle, spent: (c) => c.idle || c.here > 0, idle: true }),
   };
@@ -585,7 +637,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     if (need.spent(here)) return stopHere(need.hit);
     const red = here.red + (need.red === true ? 1 : 0);
     // failed: what the last red named, for the job's card ("Checks failed: …"), until its checks are green.
-    const next = { total: total + 1, stage: job.stage ?? null, mark: at, here: here.here + 1, idle: here.idle || need.idle === true, ...(red ? { red } : {}), ...(need.red === true ? { failed: need.failed } : {}) };
+    const next = { total: total + 1, stage: job.stage ?? null, mark: at, here: here.here + 1, idle: here.idle || need.idle === true, ...(red ? { red } : {}), ...(Array.isArray(need.failed) ? { failed: need.failed } : {}) };
     let reserved = false;
     await update(job.dir, (prev) => {
       if (prev?.on !== true || prev.stopped) return null;
@@ -1432,5 +1484,9 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
   /** What a job's go-ahead to PR #1 waited for on the last pass: 'recording', 'checks' (running), 'checks-queued', or null. */
   function waitsFor(dir) { return waitingRecording.get(dir) ?? null; }
 
-  return { pass, onPermission, cardGone, leftCard, handlingCard, waitsForRecording, waitsFor, stopWith: (job, hit) => stop(job, hit) };
+  return {
+    pass, onPermission, cardGone, leftCard, handlingCard, waitsForRecording, waitsFor, stopWith: (job, hit) => stop(job, hit), redAt,
+    // A failure that is Starbase's own on the job (the push gate threw): counted with the Approver's, three running stop Auto.
+    failed: (job, err) => failedOnGate(job, err),
+  };
 }

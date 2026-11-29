@@ -64,7 +64,7 @@ import { checkDiff, chooseLevel, ownLevelStands } from '../lib/auto-level.js';
 import { crewAgents, effortOf } from '../lib/auto-effort.js';
 import { AUTO_MARK, CARRY_ON_KIND, LOCKED_OFF, autoAllowed, autoCardView, autoOption, autoRecord, isWorking, lockedNow, pausedByYou, saysLocked, workspaceOf, wroteWhileWaiting } from '../lib/auto.js';
 import { makeAutoWorktree } from '../lib/auto-worktree.js';
-import { NO_CHECKS, createAuto, redStop } from './auto.js';
+import { NO_CHECKS, createAuto } from './auto.js';
 import { askApprover as askApproverLib, approverOptions, setApproverStateDir, approverEnv } from '../lib/approver.js';
 import { NAME_PROBLEM, NAME_TIMEOUT_MS, ownName, suggestName, validName } from '../lib/branch-name.js';
 import { autoCost, autoLog, autoLogRecord, writeAutoLog } from '../lib/auto-log.js';
@@ -122,6 +122,7 @@ import { ACTION_NUDGE, prLines, readDue, tellMerges as tellMergesFor, unpushedOf
 import { makeLock } from '../lib/locked-session.js';
 import { BuildQueue, buildLine, buildProfile, busyPorts, runBuild, runLocked } from '../lib/build-lock.js';
 import { makeLockTemp } from '../lib/auto-lock.js';
+import { inPlace } from '../lib/plain-read.js';
 import { createAutoChecks } from './auto-checks.js';
 import { WriteRefused, createGhWrite, yes as ghYes } from '../lib/gh-write.js';
 import { askMessage, checkMessage, createPrComments, fixMessage, markCheck, markPosted, markRows, readKept } from '../lib/pr-comments.js';
@@ -2475,32 +2476,33 @@ export async function createRunner(config) {
     const w = waitingMessages.get(dir);
     return flushing.has(dir) || Boolean(w && !w.toBox) || Boolean(limits.heldFor(dir));
   }
-  // The push gate (the driver's pushGate): null to go on, else the reason, in words for the crew. A red counts toward the three.
-  const redsCounted = new Set(); // `${dir}@${sha}`: a red push already counted
+  // The push gate (the driver's pushGate): null to go on, else the reason, in words for the crew. Never waits: a commit whose
+  // checks are not green yet is refused at once and its checks start; Auto's pass sends one message when they end (runner/auto.js
+  // afterPush). While Auto is on the push stays held even after the person's own Go: Auto's promise is that nothing red leaves
+  // the lock while it runs the job. With Auto off nothing is held. A red counts toward the three (once per commit, on disk); a
+  // gate that throws refuses and counts as one of Auto's failures (three running stop it).
   async function pushGate({ run, kind, commit }) {
     const dir = run.featureDir;
     const record = (await state.sessionFor(dir))?.auto ?? null;
     if (!lockedNow(record)) return null;
-    if (kind === 'pushed') { await autoChecks.pushed(dir, commit); return null; }
-    if (kind === 'pr') return autoChecks.pushedGreen(dir) ? null : 'PR #1 is opened only from a commit whose checks passed: push the branch first, and Starbase runs them before it pushes';
-    const st = await autoChecks.forPush({ dir, slug: path.basename(dir), auto: record }, commit);
-    if (st.state === 'green') return null;
-    const short = String(commit).slice(0, 7);
-    if (st.state === 'running') return `the checks on ${short} did not finish in 40 minutes; push again in a while`;
-    const [job] = await autoJobs(dir);
-    if (st.state === 'nothing') { if (job) await auto.stopWith(job, { rule: 'blocked', reason: NO_CHECKS }); return 'Starbase found no checks to run for this repository'; }
-    const failed = st.failed ?? [];
-    if (!redsCounted.has(`${dir}@${commit}`)) {
-      redsCounted.add(`${dir}@${commit}`);
-      let red = 0;
-      await updateAuto(dir, (prev) => {
-        if (prev?.on !== true || prev.stopped) return null;
-        red = (prev.carry?.red ?? 0) + 1;
-        return { ...prev, carry: { ...(prev.carry ?? { total: 0, stage: null, mark: null, here: 0, idle: false }), red, failed } };
-      });
-      if (red >= 3 && job) await auto.stopWith(job, redStop(failed));
+    const short = String(commit ?? '').slice(0, 7);
+    try {
+      if (kind === 'pushed') { await autoChecks.pushed(dir, commit); return null; }
+      if (kind === 'pr') return autoChecks.pushedGreen(dir) ? null : 'PR #1 is opened only from a commit whose checks passed: push the branch first, and Starbase checks it';
+      const st = await autoChecks.forPush({ dir, slug: path.basename(dir), auto: record }, commit);
+      if (st.state === 'green') return null;
+      const [job] = await autoJobs(dir);
+      if (st.state === 'nothing') { if (job) await auto.stopWith(job, { rule: 'blocked', reason: NO_CHECKS }); return 'Starbase found no checks to run for this repository'; }
+      if (st.state === 'red') {
+        if (job) await auto.redAt(job, commit, st.failed ?? []);
+        return `the checks Starbase ran on ${short} failed: ${(st.failed ?? []).join(', ')}. Fix them, commit, and push again`;
+      }
+      await autoChecks.awaitFor(dir, commit);
+      return `Starbase is checking this commit (${short}). End your reply now; Starbase will send you a message when the checks are done, then push again`;
+    } catch (err) {
+      try { const [job] = await autoJobs(dir); if (job) await auto.failed(job, new Error(`Starbase could not look at the checks before a push (${String(err?.message ?? err).replace(/\.$/, '')})`)); } catch { /* refused all the same */ }
+      return 'the checks before it could not be looked at';
     }
-    return `the checks Starbase ran on ${short} failed: ${failed.join(', ')}. Fix them, commit, and push again`;
   }
   // Never past red: a locked job's checks before PR #1, run by Starbase under the job's build profile (runner/auto-checks.js).
   const autoChecks = createAutoChecks({
@@ -2536,6 +2538,15 @@ export async function createRunner(config) {
         return startSend(f, out, { kind: CARRY_ON_KIND, by: 'auto' });
       },
       resume: async (job) => resumeCut(await jobOf(job.slug), { by: 'auto', cutOffId: job.cutOffId }),
+      // One message of Starbase's own of that kind (the checks' message after a refused push), as Carry on goes.
+      send: async (job, text, kind) => {
+        const f = await jobOf(job.slug);
+        const drive = await driveState(f);
+        if (waitsFirst(f.dir) || restartPaused.has(f.dir)) throw new HttpError(409, 'Something waits to go to the Foreman first.', { code: 'busy' });
+        const out = sendPlan(f, drive, {}, text);
+        if (!out.sessionId) throw new HttpError(409, 'This job has no Foreman session to send to.', { code: 'no-session' });
+        return startSend(f, out, { kind, by: 'auto' });
+      },
       // A card answered for the person: only code passes by: 'auto' (a request's body never does).
       permission: async (id, body, { by } = {}) => {
         if (!by) throw new TypeError('A decision for a card says who sent it.');
@@ -2577,8 +2588,11 @@ export async function createRunner(config) {
     decisions: async (job) => {
       const f = await jobOf(job.slug);
       await writeDecisions(f);
-      const r = await writeRepoCopy({ jobDir: f.dir, worktree: workspaceOf(f.auto ?? job.auto).worktree, locked: true });
+      const worktree = workspaceOf(f.auto ?? job.auto).worktree;
+      const r = await writeRepoCopy({ jobDir: f.dir, worktree, locked: true });
       if (!r.ok && r.code !== 'no-ticket') console.warn(`Auto: the decisions file of ${f.slug} was not written into its worktree: ${r.reason}`);
+      // What Starbase wrote there is no uncommitted work of the crew's (the checks' dirty look), while it holds what was written.
+      if (r.ok) await autoChecks.wrote(f.dir, r.paths.map((rel) => ({ rel, text: inPlace(worktree, path.join(worktree, rel)) ?? '' })));
     },
     raiseLevel: async (job, level) => {
       const f = await featureBySlug(job.slug);

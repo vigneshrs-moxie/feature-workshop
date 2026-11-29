@@ -242,23 +242,57 @@ test('npm ci runs in each folder a command works in, again only when its lock fi
   assert.equal(w.calls[0][1], 'npm ci');
 });
 
-test('before a push: run and waited for, red with names, green kept; PR #1 only from a green pushed commit; a restart mid-run runs again', async () => {
+test('before a push: never waited for, started when nothing is known; PR #1 only from a green pushed commit; a restart mid-run runs again', async () => {
   let release;
   const held = new Promise((r) => { release = r; });
   const w = world({ answers: { 'npm run check': async () => { await held; return { code: 0, output: '', timedOut: false }; } } });
   const sha = commit(w.one.worktree, 'x.txt', '1');
-  assert.equal((await w.c.forPush(w.A, sha, { wait: 30 })).state, 'running', 'not over in time');
+  assert.ok(['queued', 'running'].includes((await w.c.forPush(w.A, sha)).state), 'answered at once');
   assert.equal(w.make().statusFor(w.A.dir, sha).state, 'none', 'a restart now runs it again');
-  const later = w.c.forPush(w.A, sha);
   release();
-  assert.equal((await later).state, 'green');
+  await w.c.idle();
+  assert.equal((await w.c.forPush(w.A, sha)).state, 'green');
   assert.equal(w.c.pushedGreen(w.A.dir), null, 'nothing pushed yet');
   await w.c.pushed(w.A.dir, sha);
   assert.equal(w.make().pushedGreen(w.A.dir), sha);
   await assert.rejects(w.c.forPush(w.A, 'HEAD'), /not known/);
   const r = world({ answers: { 'job npm run check': [FAIL('a.test.ts')] } });
   const red = commit(r.one.worktree, 'x.txt', '1');
+  await r.c.forPush(r.A, red);
+  await r.c.idle();
   assert.deepEqual(await r.c.forPush(r.A, red), { state: 'red', failed: ['a.test.ts'] });
+});
+
+test('kept on disk: what a refused push waits on, and which commits\' reds were counted (once each)', async () => {
+  const w = world();
+  const sha = commit(w.one.worktree, 'x.txt', '1');
+  assert.equal(w.c.awaiting(w.A.dir), null);
+  await w.c.awaitFor(w.A.dir, sha);
+  assert.equal(w.make().awaiting(w.A.dir), sha);
+  await w.c.doneWaiting(w.A.dir);
+  assert.equal(w.make().awaiting(w.A.dir), null);
+  assert.equal(await w.c.countRed(w.A.dir, sha), true);
+  assert.equal(await w.c.countRed(w.A.dir, sha), false);
+  assert.equal(await w.make().countRed(w.A.dir, sha), false, 'after a restart too');
+  assert.equal(await w.c.countRed(w.B.dir, sha), true, 'per job');
+  assert.equal(await w.c.headFor(w.A), sha);
+});
+
+test('the dirty look leaves out the files Starbase itself wrote, while they hold what it wrote', async () => {
+  const w = world();
+  commit(w.one.worktree, 'x.txt', '1');
+  fs.mkdirSync(path.join(w.one.worktree, 'docs', 'decisions'), { recursive: true });
+  const rel = 'docs/decisions/ORBIT-0001-x.md';
+  fs.writeFileSync(path.join(w.one.worktree, rel), 'decided\n');
+  assert.equal((await w.c.look(w.A)).state, 'dirty');
+  await w.c.wrote(w.A.dir, [{ rel, text: 'decided\n' }]);
+  assert.equal((await w.c.look(w.A)).state, 'queued');
+  await w.c.idle();
+  fs.writeFileSync(path.join(w.one.worktree, rel), 'changed by the crew\n');
+  assert.equal((await w.c.look(w.A)).state, 'dirty');
+  fs.writeFileSync(path.join(w.one.worktree, rel), 'decided\n');
+  fs.writeFileSync(path.join(w.one.worktree, 'other.txt'), 'x');
+  assert.equal((await w.c.look(w.A)).state, 'dirty');
 });
 
 test('the saved file keeps the last 200 of each kind', async () => {

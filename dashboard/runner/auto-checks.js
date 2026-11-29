@@ -16,7 +16,7 @@
 //   failed, errors found) are higher than there is never excused.
 // - No command to run at all is not green: Auto stops and says so (state 'nothing').
 // - A green commit is kept in <stateDir>/auto-checks.json (the last 200), so a restart asks for nothing again, and so is the
-//   commit Starbase last pushed for a job (pushed). A red one is kept until it is acted on (again). A run that a restart
+//   commit Starbase last pushed for a job (pushed), the reds counted (counted) and what a refused push waits on (waiting). A red one is kept until it is acted on (again). A run that a restart
 //   ended is not kept: it runs again.
 // - The output is written to <featureDir>/checks/<sha7>.log by Starbase, never through a link. The folder is made by Starbase
 //   and closed to the job (lib/auto-lock.js).
@@ -31,13 +31,13 @@ import { lockedNow, workspaceOf } from '../lib/auto.js';
 import { tmpNameFor, writeFileAtomic } from '../lib/atomic-write.js';
 import { buildLine } from '../lib/build-lock.js';
 import { countsOf, totalsOf } from '../lib/check-output.js';
+import { inPlace } from '../lib/plain-read.js';
 
 /** The most one command may take, and the most names a red run keeps. */
 export const CHECK_TIMEOUT = 30 * 60_000;
 export const FAILED_MAX = 20;
 export const CHECKS_FOLDER = 'checks';
-/** How long a push waits for its commit's checks, and how many commits the saved file keeps of each kind. */
-export const PUSH_WAIT_MS = 40 * 60_000;
+/** How many entries the saved file keeps of each kind. */
 const KEPT = 200;
 /** git's own time limits: a read, and making or moving a checkout. */
 const GIT_READ = { timeout: 60_000 };
@@ -91,11 +91,16 @@ export async function commandsOf({ checks = [], app = null, sha, base, scriptsAt
  */
 export function createAutoChecks({ run, git, stateDir, now = () => new Date(), profileOf = async () => ({}), baseOf = async () => null, changed = () => {} }) {
   const file = path.join(stateDir, 'auto-checks.json');
-  let saved = { green: {}, installed: {}, pushed: {} };
+  // green: `${dir}@${sha}` -> when; installed: a checkout's folder -> its lock file's blob; pushed: dir -> the commit Starbase
+  // last pushed; counted: `${dir}@${sha}` -> a red of that commit was counted toward the three; waiting: dir -> the commit a
+  // refused push waits on (runner/auto.js sends the message once its checks end); wrote: dir -> [{ rel, hash }], the files
+  // Starbase itself wrote into the worktree (the decisions copy), which are no uncommitted work of the crew's.
+  const KINDS = ['green', 'installed', 'pushed', 'counted', 'waiting', 'wrote'];
+  let saved = Object.fromEntries(KINDS.map((k) => [k, {}]));
   try {
     const s = JSON.parse(fs.readFileSync(file, 'utf8'));
     const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {});
-    saved = { green: { ...obj(s?.green) }, installed: { ...obj(s?.installed) }, pushed: { ...obj(s?.pushed) } };
+    saved = Object.fromEntries(KINDS.map((k) => [k, { ...obj(s?.[k]) }]));
   } catch { /* nothing kept */ }
   let saving = Promise.resolve();
   /** One entry set anew (it goes last), and each kind trimmed to the last KEPT. */
@@ -114,7 +119,17 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
   const said = async (args, opts = GIT_READ) => String((await git(args, opts)).stdout ?? '').trim();
   const here = (w, args) => said(['-C', w.worktree, '--git-dir', w.gitDir, '--work-tree', w.worktree, ...args]);
   const headOf = async (w) => { const sha = await here(w, ['rev-parse', '--verify', 'HEAD^{commit}']); if (!SHA.test(sha)) throw new Error('the commit could not be read'); return sha; };
-  const dirty = async (w) => (await here(w, ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=all'])) !== '';
+  const textHash = (text) => crypto.createHash('sha256').update(String(text)).digest('hex');
+  /** Uncommitted changes, but for the files Starbase itself wrote there, as long as they hold what it wrote. */
+  async function dirty(w, dir = null) {
+    const lines = (await here(w, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=all'])).split('\n').filter(Boolean);
+    const own = new Map((Array.isArray(saved.wrote[dir]) ? saved.wrote[dir] : []).map((f) => [f.rel, f.hash]));
+    return lines.some((l) => {
+      const rel = l.slice(3);
+      if (!/^(\?\?| M|M |A |AM) $/.test(l.slice(0, 3)) || !own.has(rel)) return true;
+      try { return textHash(inPlace(w.worktree, path.join(w.worktree, rel)) ?? '') !== own.get(rel); } catch { return true; }
+    });
+  }
   const top = () => { const t = `${fs.realpathSync(stateDir)}-checks`; fs.mkdirSync(t, { recursive: true, mode: 0o700 }); if (fs.realpathSync(t) !== t) throw new Error('Starbase\'s checks folder is a link'); return t; };
   const hash = (x) => crypto.createHash('sha256').update(String(x)).digest('hex').slice(0, 8);
   const plainName = (x) => path.basename(String(x)).replace(/[^\w.-]/g, '-').slice(0, 60);
@@ -311,7 +326,7 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
     if (!lockedNow(job.auto)) return { state: 'off' };
     const w = workspaceOf(job.auto);
     const sha = await headOf(w);
-    if (await dirty(w)) return { state: 'dirty', sha };
+    if (await dirty(w, job.dir)) return { state: 'dirty', sha };
     const st = statusFor(job.dir, sha);
     if (st.state !== 'none') return { ...st, sha };
     const p = await plan(job, sha);
@@ -321,27 +336,36 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
   }
 
   /**
-   * Before Starbase pushes a locked job's commit: its checks, run now when nothing is known of it and waited for (at most
-   * wait ms). { state: 'green' | 'red' | 'nothing' | 'running', failed }. Throws what it can't tell.
+   * Before Starbase pushes a locked job's commit: how its checks stand, never waited for. Nothing known: they start now.
+   * { state: 'green' | 'red' | 'nothing' | 'queued' | 'running', failed }. Throws what it can't tell.
    */
-  async function forPush(job, sha, { wait = PUSH_WAIT_MS } = {}) {
+  async function forPush(job, sha) {
     if (!SHA.test(String(sha ?? ''))) throw new Error('the commit is not known');
-    let st = statusFor(job.dir, sha);
-    if (st.state === 'none') {
-      const p = await plan(job, sha);
-      if (!p.commands.length) return { state: 'nothing' };
-      start(p);
-      st = statusFor(job.dir, sha);
-    }
-    if (st.state === 'queued' || st.state === 'running') {
-      let timer;
-      await Promise.race([ends.get(`${job.dir}@${sha}`), new Promise((r) => { timer = setTimeout(r, wait); timer.unref?.(); })]);
-      clearTimeout(timer);
-      st = statusFor(job.dir, sha);
-      if (st.state === 'queued' || st.state === 'running') return { state: 'running' };
-    }
-    return st;
+    const st = statusFor(job.dir, sha);
+    if (st.state !== 'none') return st;
+    const p = await plan(job, sha);
+    if (!p.commands.length) return { state: 'nothing' };
+    start(p);
+    return statusFor(job.dir, sha);
   }
+
+  /** A refused push of this job's waits on this commit's checks: Auto sends the message when they end (runner/auto.js). */
+  async function awaitFor(dir, sha) { put('waiting', dir, sha); await keep(); }
+  /** The commit a refused push waits on, or null. */
+  const awaiting = (dir) => (SHA.test(String(saved.waiting[dir] ?? '')) ? saved.waiting[dir] : null);
+  async function doneWaiting(dir) { if (dir in saved.waiting) { delete saved.waiting[dir]; await keep(); } }
+  /** Count a red of this commit toward the three, once ever: true when it was not counted before. */
+  async function countRed(dir, sha) {
+    const key = `${dir}@${sha}`;
+    if (saved.counted[key]) return false;
+    put('counted', key, now().toISOString());
+    await keep();
+    return true;
+  }
+  /** Starbase wrote these files into the job's worktree (the decisions copy): [{ rel, text }]. */
+  async function wrote(dir, files) { put('wrote', dir, files.map((f) => ({ rel: f.rel, hash: textHash(f.text) }))); await keep(); }
+  /** The job's worktree's commit. */
+  const headFor = (job) => headOf(workspaceOf(job.auto));
 
   /** Starbase pushed this commit of the job's: PR #1 may be opened from it once it is green (pushedGreen). */
   async function pushed(dir, sha) { if (SHA.test(String(sha ?? ''))) { put('pushed', dir, sha); await keep(); } }
@@ -351,5 +375,5 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
   /** A red commit has been acted on: the next look runs its checks again. */
   function again(dir, sha) { if (reds.get(dir)?.sha === sha) reds.delete(dir); }
 
-  return { statusFor, start, look, forPush, pushed, pushedGreen, again, idle: () => queue };
+  return { statusFor, start, look, forPush, pushed, pushedGreen, again, awaitFor, awaiting, doneWaiting, countRed, wrote, headFor, idle: () => queue };
 }

@@ -42,7 +42,7 @@ import { TOKEN_ENV } from './orbit.js';
 
 const LOCK_TIMEOUT = 30_000;
 /** The PreToolUse hook's own time limit, in seconds: past it Claude Code does not run the call. Nothing is run in the hook, only judged. */
-const HOOK_SECONDS = 45 * 60; // a push may wait for its commit's checks, up to 40 minutes (Never past red)
+const HOOK_SECONDS = 600;
 export const CHECK_FAILED = 'Auto could not check this step, so it did not run.';
 
 const isObject = (x) => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
