@@ -58,3 +58,11 @@ test('nothing found: the command\'s own name; what is found is one line each, cu
   assert.equal(failuresOf('x', Array.from({ length: 3000 }, (_, k) => `FAIL  t${k}.test.ts`).join('\n')).length, 500);
   assert.ok(!failuresOf('x', ' FAIL  a\u0007b\u0000.test.ts > x')[0].match(/[\u0000-\u001f]/)); // eslint-disable-line no-control-regex
 });
+
+test('a name that comes twice counts twice; the totals the tools print', async () => {
+  const { countsOf, totalsOf } = await import('../lib/check-output.js');
+  assert.deepEqual([...countsOf('tsc', 'a.ts(1,1): error TS2322: x\na.ts(9,1): error TS2322: y\nb.ts(1,1): error TS1: z')], [['a.ts TS2322', 2], ['b.ts TS1', 1]]);
+  assert.deepEqual([...countsOf('npm run check', 'nothing')], [['npm run check', 1]]);
+  assert.deepEqual(totalsOf('Found 3 errors in 2 files.\n Test Files  2 failed | 1 passed (3)\n      Tests  4 failed | 9 passed (13)\n⎯⎯ Unhandled Errors ⎯⎯\n✖ 5 problems (3 errors, 2 warnings)\nFailed to compile.'), { 'tsc errors': 3, 'failed tests': 4, 'failed test files': 2, 'eslint errors': 3, 'unhandled errors': 1, 'compile failures': 1 });
+  assert.deepEqual(totalsOf('all fine'), {});
+});

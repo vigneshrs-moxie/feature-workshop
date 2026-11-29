@@ -22,10 +22,12 @@ function world({ answers = {}, checks = null } = {}) {
   for (const j of [one, two]) git(j.worktree, 'reset', '-q', '--keep', base);
   const jobOf = (j) => ({ dir: j.featureDir, slug: j.slug, auto: { on: true, locked: true, worktree: j.worktree, branch: j.branch, base, gitDir: path.join(gitCommonDir, 'worktrees', path.basename(j.worktree)), gitCommonDir } });
   const calls = [];
+  const seenAt = [];
   const counts = new Map();
   const run = async (call) => {
     const name = call.argv.join(' ');
     const at = call.dir === null ? 'base' : 'job';
+    seenAt.push(call.worktree);
     calls.push([at, name, path.relative(call.worktree, call.cwd) || '.']);
     const a = answers[`${at} ${name}`] ?? answers[name];
     if (typeof a === 'function') return a(call);
@@ -39,7 +41,7 @@ function world({ answers = {}, checks = null } = {}) {
   const A = jobOf(one);
   const B = jobOf(two);
   const settle = async (x = c, job = A) => { const s = await x.look(job); if (s.state !== 'queued') return s; await x.idle(); return x.look(job); };
-  return { p, c, make, A, B, one, two, main, base, calls, settle, ended };
+  return { p, c, make, A, B, one, two, main, base, calls, places: seenAt, settle, ended };
 }
 const FAIL = (...names) => ({ code: 1, output: names.map((n) => ` FAIL  ${n}`).join('\n') });
 
@@ -55,17 +57,19 @@ test('green: queued, run on the worktree\'s commit, kept per commit and over a r
   const sha = commit(w.one.worktree, 'x.txt', '1');
   const first = await w.c.look(w.A);
   assert.deepEqual(first, { state: 'queued', sha });
-  assert.equal((await w.c.look(w.A)).state === 'queued' || (await w.c.look(w.A)).state === 'running' || (await w.c.look(w.A)).state === 'green', true);
+  assert.ok(['queued', 'running'].includes((await w.c.look(w.A)).state));
   await w.c.idle();
   assert.deepEqual(await w.c.look(w.A), { state: 'green', sha });
   assert.deepEqual(w.calls, [['job', 'npm run check', '.'], ['job', 'npm run build', '.']]);
+  // In Starbase's own checkout of the commit, never the job's worktree.
+  assert.ok(w.places.every((p) => p.startsWith(`${fs.realpathSync(w.p.stateDir)}-checks/job-`) && p !== w.one.worktree));
   assert.deepEqual(w.make().statusFor(w.A.dir, sha), { state: 'green' });
   assert.deepEqual(w.make().statusFor(w.B.dir, sha), { state: 'none' });
   const log = fs.readFileSync(path.join(w.A.dir, 'checks', `${sha.slice(0, 7)}.log`), 'utf8');
   assert.match(log, /\$ npm run check\n/);
-  // A green commit with changes beside it (Starbase's own decisions file) is green; a new commit is not known.
+  // A green commit with changes beside it: commit them first.
   fs.writeFileSync(path.join(w.one.worktree, 'y.txt'), '1');
-  assert.equal((await w.c.look(w.A)).state, 'green');
+  assert.equal((await w.c.look(w.A)).state, 'dirty');
   const next = commit(w.one.worktree, 'y.txt', '2');
   assert.deepEqual(w.c.statusFor(w.A.dir, next), { state: 'none' });
 });
@@ -111,7 +115,8 @@ test('what can\'t be told at the starting commit leaves nothing out', async () =
   assert.deepEqual((await w.settle()).failed, ['npm run check', 'npm run build (it took too long)']);
   // The base's worktree is another thing.
   const b = world({ answers: { 'job npm run check': [FAIL('a.test.ts')], 'base npm run check': [FAIL('a.test.ts')] } });
-  fs.writeFileSync(`${b.p.stateDir}-checks-base`, 'a file');
+  fs.mkdirSync(`${b.p.stateDir}-checks`, { recursive: true });
+  fs.writeFileSync(`${b.p.stateDir}-checks/base-orbit-${(await import('node:crypto')).createHash('sha256').update(path.join(b.main, '.git')).digest('hex').slice(0, 8)}`, 'a file');
   commit(b.one.worktree, 'x.txt', '1');
   assert.deepEqual((await b.settle()).failed, ['a.test.ts']);
 });
@@ -128,27 +133,21 @@ test('the starting commit\'s worktree is Starbase\'s own, used again at another 
   await w.settle(w.c, w.B);
   assert.deepEqual(seen.map((x) => x[1]), [w.base, later]);
   assert.equal(seen[0][0], seen[1][0]);
-  assert.ok(seen[0][0].startsWith(`${fs.realpathSync(w.p.stateDir)}-checks-base/`));
+  assert.ok(seen[0][0].startsWith(`${fs.realpathSync(w.p.stateDir)}-checks/base-`));
 });
 
-test('one job at a time; a run whose commit moved counts for nothing; a lock that can\'t start is red and says so', async () => {
+test('one job at a time; a lock that can\'t start is red and says so', async () => {
   let going = 0;
   let most = 0;
   const slow = async () => { going += 1; most = Math.max(most, going); await new Promise((r) => setTimeout(r, 30)); going -= 1; return { code: 0, output: '', timedOut: false }; };
   const w = world({ answers: { 'npm run check': slow, 'npm run build': slow } });
-  const sha = commit(w.one.worktree, 'x.txt', '1');
+  commit(w.one.worktree, 'x.txt', '1');
   commit(w.two.worktree, 'x.txt', '2');
   await w.c.look(w.A);
   await w.c.look(w.B);
   await w.c.idle();
   assert.equal(most, 1);
   assert.equal((await w.c.look(w.B)).state, 'green');
-  const m = world({ answers: { 'npm run check': () => { commit(m.one.worktree, 'later.txt', '1'); return { code: 0, output: '', timedOut: false }; } } });
-  const old = commit(m.one.worktree, 'x.txt', '1');
-  await m.c.look(m.A);
-  await m.c.idle();
-  assert.equal(m.c.statusFor(m.A.dir, old).state, 'none');
-  assert.notEqual(sha, null);
   const r = world({ answers: { 'npm run check': [{ code: 2, output: 'Starbase did not run this', refused: 'it has no lock' }] } });
   commit(r.one.worktree, 'x.txt', '1');
   assert.deepEqual((await r.settle()).failed, ['npm run check (Starbase could not run it: it has no lock)']);
@@ -185,7 +184,7 @@ test('the log is never written through a link', async () => {
   const out = path.join(w.p.home ?? path.dirname(w.A.dir), 'elsewhere');
   fs.mkdirSync(out);
   fs.symlinkSync(out, path.join(w.A.dir, 'checks'));
-  const sha = commit(w.one.worktree, 'x.txt', '1');
+  commit(w.one.worktree, 'x.txt', '1');
   assert.equal((await w.settle()).state, 'green');
   assert.deepEqual(fs.readdirSync(out), []);
   const l = world();
@@ -196,5 +195,78 @@ test('the log is never written through a link', async () => {
   fs.symlinkSync(target, path.join(l.A.dir, 'checks', `${s.slice(0, 7)}.log`));
   await l.settle();
   assert.equal(fs.readFileSync(target, 'utf8'), 'kept');
-  assert.notEqual(sha, null);
+});
+
+test('no command to run is not green: nothing', async () => {
+  const w = world();
+  commit(w.one.worktree, 'package.json', '{}'); // the base has scripts, the branch does not: still run (red, not done)
+  assert.equal((await w.c.look(w.A)).state, 'queued');
+  const none = world();
+  fs.writeFileSync(path.join(none.main, 'package.json'), '{}');
+  git(none.main, 'commit', '-qam', 'no scripts');
+  none.A.auto.base = git(none.main, 'rev-parse', 'HEAD').trim();
+  git(none.one.worktree, 'reset', '-q', '--keep', none.A.auto.base);
+  commit(none.one.worktree, 'x.txt', '1');
+  assert.equal((await none.c.look(none.A)).state, 'nothing');
+  assert.deepEqual(none.calls, []);
+});
+
+test('the starting commit excuses count by count, never a higher total, never a failure with no name', async () => {
+  const ts = (n) => ({ code: 1, output: Array.from({ length: n }, (_, k) => `a.ts(${k + 1},1): error TS2322: x`).join('\n') });
+  const more = world({ answers: { 'job npm run check': [ts(2)], 'base npm run check': [ts(1)] } });
+  commit(more.one.worktree, 'x.txt', '1');
+  assert.deepEqual((await more.settle()).failed, ['a.ts TS2322']);
+  const same = world({ answers: { 'job npm run check': [ts(2)], 'base npm run check': [ts(2)] } });
+  commit(same.one.worktree, 'x.txt', '1');
+  assert.equal((await same.settle()).state, 'green');
+  const hidden = world({ answers: { 'job npm run check': [{ code: 1, output: ' FAIL  a.test.ts\n⎯⎯ Unhandled Errors ⎯⎯' }], 'base npm run check': [{ code: 1, output: ' FAIL  a.test.ts' }] } });
+  commit(hidden.one.worktree, 'x.txt', '1');
+  assert.deepEqual((await hidden.settle()).failed, ['npm run check (more failed than at the branch\'s starting commit)']);
+});
+
+test('npm ci runs in each folder a command works in, again only when its lock file changed', async () => {
+  const w = world({ checks: ['cd app && npm run check', 'cd app && npm run build'] });
+  fs.mkdirSync(path.join(w.one.worktree, 'app'));
+  commit(w.one.worktree, 'app/package-lock.json', '{}');
+  await w.settle();
+  assert.deepEqual(w.calls.map((c) => [c[1], c[2]]), [['npm ci', 'app'], ['/bin/sh -c cd app && npm run check', '.'], ['npm run build', 'app']]);
+  // Its node_modules there now (the fake made none): the next commit with the same lock file installs nothing.
+  fs.mkdirSync(path.join(w.places[0], 'app', 'node_modules'), { recursive: true });
+  w.calls.length = 0;
+  commit(w.one.worktree, 'y.txt', '1');
+  await w.settle();
+  assert.deepEqual(w.calls.map((c) => c[1]), ['/bin/sh -c cd app && npm run check', 'npm run build']);
+  w.calls.length = 0;
+  commit(w.one.worktree, 'app/package-lock.json', '{"v":2}');
+  await w.settle();
+  assert.equal(w.calls[0][1], 'npm ci');
+});
+
+test('before a push: run and waited for, red with names, green kept; PR #1 only from a green pushed commit; a restart mid-run runs again', async () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const w = world({ answers: { 'npm run check': async () => { await held; return { code: 0, output: '', timedOut: false }; } } });
+  const sha = commit(w.one.worktree, 'x.txt', '1');
+  assert.equal((await w.c.forPush(w.A, sha, { wait: 30 })).state, 'running', 'not over in time');
+  assert.equal(w.make().statusFor(w.A.dir, sha).state, 'none', 'a restart now runs it again');
+  const later = w.c.forPush(w.A, sha);
+  release();
+  assert.equal((await later).state, 'green');
+  assert.equal(w.c.pushedGreen(w.A.dir), null, 'nothing pushed yet');
+  await w.c.pushed(w.A.dir, sha);
+  assert.equal(w.make().pushedGreen(w.A.dir), sha);
+  await assert.rejects(w.c.forPush(w.A, 'HEAD'), /not known/);
+  const r = world({ answers: { 'job npm run check': [FAIL('a.test.ts')] } });
+  const red = commit(r.one.worktree, 'x.txt', '1');
+  assert.deepEqual(await r.c.forPush(r.A, red), { state: 'red', failed: ['a.test.ts'] });
+});
+
+test('the saved file keeps the last 200 of each kind', async () => {
+  const w = world();
+  const sha = commit(w.one.worktree, 'x.txt', '1');
+  for (let k = 0; k < 205; k++) await w.c.pushed(`/jobs/j${k}`, sha);
+  const kept = JSON.parse(fs.readFileSync(path.join(w.p.stateDir, 'auto-checks.json'), 'utf8')).pushed;
+  assert.equal(Object.keys(kept).length, 200);
+  assert.equal(kept['/jobs/j0'], undefined);
+  assert.equal(kept['/jobs/j204'], sha);
 });

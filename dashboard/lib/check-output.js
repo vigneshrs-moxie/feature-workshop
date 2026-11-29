@@ -34,10 +34,13 @@ function failName(rest, root) {
   return file(words, root);
 }
 
-/** What failed, by name, each once, in the order it came; never empty. root: the folder the command ran in, left off the paths. */
-export function failuresOf(command, output, { root = null } = {}) {
-  const found = new Set();
-  const add = (name) => { const n = oneName(name); if (n && found.size < MAX_NAMES) found.add(n); };
+/**
+ * What failed, by name, with how many times each name came, in the order it came; never empty. root: the folder the command
+ * ran in, left off the paths. A name that comes twice (two TS2322 in one file) counts twice: a new one beside an old one is new.
+ */
+export function countsOf(command, output, { root = null } = {}) {
+  const found = new Map();
+  const add = (name) => { const n = oneName(name); if (n && (found.has(n) || found.size < MAX_NAMES)) found.set(n, (found.get(n) ?? 0) + 1); };
   let lint = null; // the file the eslint rows below belong to
   let at = null; // the file a next build error below it belongs to
   for (const line of plain(output).split('\n')) {
@@ -61,5 +64,33 @@ export function failuresOf(command, output, { root = null } = {}) {
     if (!line.trim()) continue;
     if (at && /^\S/.test(line) && !NEXT_WHAT.test(line)) at = null;
   }
-  return found.size ? [...found] : [oneName(String(command))];
+  return found.size ? found : new Map([[oneName(String(command)), 1]]);
+}
+
+/** What failed, by name, each once, in the order it came; never empty (countsOf without the counts). */
+export function failuresOf(command, output, opts = {}) {
+  return [...countsOf(command, output, opts).keys()];
+}
+
+// The totals the tools print themselves, for what no name catches: a run is excused at the branch's starting commit only when
+// none of these is higher than there.
+const TOTALS = [
+  ['tsc errors', /Found (\d+) errors?\b/g],
+  ['failed tests', /^\s*Tests:?\s+(\d+) failed/gm],
+  ['failed test files', /^\s*Test (?:Files|Suites):?\s+(\d+) failed/gm],
+  ['eslint errors', /✖ \d+ problems? \((\d+) errors?/g],
+  ['unhandled errors', /Unhandled (?:Errors?|Rejection)/g],
+  ['compile failures', /Failed to compile/g],
+];
+
+/** { name: number } of the totals the output prints (a line with no number counts one each time it comes). */
+export function totalsOf(output) {
+  const text = plain(output);
+  const out = {};
+  for (const [name, re] of TOTALS) {
+    let n = 0;
+    for (const m of text.matchAll(re)) n += m[1] === undefined ? 1 : Number(m[1]);
+    if (n) out[name] = n;
+  }
+  return out;
 }
