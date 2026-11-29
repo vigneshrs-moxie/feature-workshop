@@ -59,7 +59,7 @@
 // Everything Auto writes is an audit line { action: 'auto', what, stage, asked, chose, why, ... } and
 // nothing reaches the Foreman but through decide.gate, decide.carryOn and decide.resume, each by 'auto'.
 
-import { AUTO_CARDS_PER_REPLY, AUTO_MARK, AUTO_REFUSALS_PER_REPLY, CARRY_ON_KIND, CARRY_ON_LIMIT, CUT_OFF_LIMIT, OWN_SENDS, REFUSED_RULES, YOURS_NOW, blockedOnLine, blockedWhy, carryOnText, decidedSinceCarryOn, endedSince, finishBody, hisWordsLast, oneLine, refuseNote, refuseReason, saysLocked, wroteWhileWaiting } from '../lib/auto.js';
+import { AUTO_CARDS_PER_REPLY, AUTO_MARK, AUTO_REFUSALS_PER_REPLY, CARRY_ON_KIND, CARRY_ON_LIMIT, CUT_OFF_LIMIT, OWN_SENDS, REFUSED_RULES, YOURS_NOW, HIS_LAST, blockedOnLine, blockedWhy, carryOnText, decidedSinceCarryOn, endedSince, finishBody, hisWordsLast, oneLine, refuseNote, refuseReason, saysLocked, wroteWhileWaiting } from '../lib/auto.js';
 import { APPROVER_FAILURE_LIMIT, AUTO_STOP_REASONS, HIDDEN_PROGRAM_REASON, OUTSIDE_REASONS, autoVerdict, fixedStop, plainPushCard, pr1StepGate, refusedAsWritten, refusedOutright } from '../lib/auto-rules.js';
 import { APPROVER_RETRY_BUDGET_USD, APPROVER_RETRY_WAIT_MS, approverBudget, approverCut, approverModelFor, approverModelName, approverPaths, approverRoots, callPreview, checkAnswer } from '../lib/approver.js';
 import { DECIDING_KINDS } from '../lib/gate.js';
@@ -400,11 +400,14 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     // The cut-off stop asks for Resume: the person's Resume (a `resumed` line not via Starbase's own carry-on) clears it (N5),
     // and so does a message of their own, which ends the pause as Resume would (F2).
     const cutOffStop = [CUT_OFF, CUT_OFF_AGAIN].includes(job.auto.stopped?.reason); // Auto could not resume it, or it is not Auto's to resume
+    // His words were the last thing said to the job (no step waited): his next message of his own, or one he steers in, clears it.
+    const hisLastStop = job.auto.stopped?.reason === HIS_LAST;
     const yours = lines.some((l) => l.by !== 'auto' && Date.parse(l.at) > stoppedAt
       && ((l.action === 'send' && DECIDES.has(l.kind) && l.gateBrief) || (cardStop && l.action === 'permission' && l.requestId === cardStop) || (statusStop && l.action === 'status_invalid_answer')
         || (cutOffStop && l.action === 'resumed' && l.via !== 'auto')
         // A message of the person's own after the cut-off stop does what Resume would (it ends the pause, F2).
-        || (cutOffStop && l.action === 'send' && !OWN_SENDS.has(l.kind))));
+        || (cutOffStop && l.action === 'send' && !OWN_SENDS.has(l.kind))
+        || (hisLastStop && ((l.action === 'send' && !OWN_SENDS.has(l.kind)) || l.action === 'steer'))));
     if (!yours) return false;
     // Only his decision on a gate starts the Carry on counts afresh (six in one job), not his message, Resume or answer to a card.
     const decision = lines.some((l) => l.by !== 'auto' && Date.parse(l.at) > stoppedAt && l.action === 'send' && DECIDES.has(l.kind));
@@ -623,7 +626,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     // Questions that wait in a gate Auto can't answer (stale, or with no brief's number): the person can, so nothing goes over them.
     if (asks(job.gate) && !gate && (job.gate.briefNumber === null || (job.gate.stale && !job.answered.includes(job.gate.briefNumber) && job.gate.briefNumber !== job.auto.lastBrief))) return stopHere(need.hit);
     const lines = await state.auditFor(job.dir, Infinity);
-    if (hisWordsLast(lines)) return stopHere({ rule: 'blocked', reason: YOURS_NOW });
+    if (hisWordsLast(lines)) return stopHere({ rule: 'blocked', reason: HIS_LAST });
     // Counted afresh once he has decided a gate himself since the last one.
     const before = job.auto.carry ?? null;
     const counted = before && !decidedSinceCarryOn(lines) ? before : null;

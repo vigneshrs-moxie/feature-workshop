@@ -78,3 +78,16 @@ test('a hard line that asks and is not known here asks; a malformed call throws'
   assert.deepEqual(lockedVerdict({ kind: 'card', toolName: 'Bash', input: { command: 'ls' }, hardLine: { decision: 'ask', line: 'a-new-one', reason: 'Needs you.' } }, ctx), { verdict: 'ask', line: 'a-new-one', reason: 'Needs you.' });
   for (const bad of [null, {}, { kind: 'card', toolName: 'Write', input: { command: 'x' } }, { kind: 'card', toolName: 'Bash', input: {} }, { kind: 'card', toolName: 'Bash', input: { command: ['ls'] } }, { kind: 'gate', toolName: 'Bash', input: { command: 'ls' } }]) assert.throws(() => lockedVerdict(bad, ctx), TypeError);
 });
+
+test('inside the lock, reading a migration file is no database command; running a database program or a migration still is (final fix wave, item 11)', () => {
+  for (const command of [
+    'sed -n 1,40p app/prisma/migrations/20261101_x/migration.sql', 'cd app && sed -n 15,32p AGENTS.md && grep -n "ALTER" prisma/migrations/0115_a/migration.sql',
+    'sed -n -E 5p x.sql other.sql', 'grep -n x prisma/migrations/*/migration.sql | head -5',
+  ]) assert.deepEqual(judge(command), { verdict: 'allow' }, command);
+  for (const command of [
+    'psql -f x.sql', 'npx prisma migrate deploy', 'npm run db:migrate', 'node scripts/migrate.js', 'cat x.sql | some-program', 'sed -n 1p x.sql | psql',
+    'sed -n e x.sql', "sed -n '1w /tmp/x' x.sql", 'sed -i "" 1d x.sql && some-program', 'sh app/prisma/migrations/x/migration.sql', 'bash x.sql', 'sed -n 1,40p x.sql | some-program',
+  ]) assert.equal(judge(command).rule, 'database', command);
+  // Today's road (an Auto job that is not locked) is as it was.
+  assert.equal(today('sed -n 1,40p app/prisma/migrations/x/migration.sql').rule, 'database');
+});

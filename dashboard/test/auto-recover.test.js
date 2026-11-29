@@ -18,6 +18,7 @@ const MIN = 60_000;
 const WORDS = 'the Approver failed three times running (It ended with an error).';
 const CARD_YOURS = 'You wrote to this job while a card waited, so the card is yours.';
 const YOURS = 'you wrote to this job while this step waited, so it is yours to decide.';
+const HIS_LAST = 'you wrote to this job after its last step, so it is yours to decide.';
 
 const go = (over = {}) => ({ ok: true, costUsd: 0.1, answer: { decision: 'go', answers: [], why: 'Fine.', risk: 'low', ...over } });
 const allow = (over = {}) => ({ ok: true, costUsd: 0.1, answer: { decision: 'allow', why: 'Fine.', risk: 'low', ...over } });
@@ -796,9 +797,20 @@ test('his own words last (after the last gate or Carry on): a job that then says
         const u = make();
         u.audit.push(gateGo, { ...his, text: 'Hold off until I have checked.', at: ON_AT }, ...after);
         await at(u, 0); await at(u, 11);
-        assert.deepEqual([u.carried.length, u.rec.stopped?.reason, u.notes.length], [0, YOURS, 1], JSON.stringify([his, after]));
+        // Its own sentence (final fix wave, item 11): no step waited.
+        assert.deepEqual([u.carried.length, u.rec.stopped?.reason, u.notes.length], [0, HIS_LAST, 1], JSON.stringify([his, after]));
       }
     }
+  }
+  // His next message clears it; Starbase's own sends and Auto's do not.
+  for (const [next, clears] of [[{ action: 'send', kind: 'message', text: 'Go on.' }, true], [{ action: 'steer', text: 'Go on.' }, true], [{ action: 'send', kind: 'status-fix' }, false], [{ action: 'send', kind: 'message', by: 'auto' }, false]]) {
+    const u = blockedUnit();
+    u.audit.push(gateGo, { action: 'send', kind: 'message', text: 'Hold off.', at: ON_AT });
+    await at(u, 0);
+    assert.equal(u.rec.stopped?.reason, HIS_LAST);
+    u.audit.push({ ...next, at: new Date(u.t + MIN).toISOString() });
+    await at(u, 2);
+    assert.equal(u.rec.stopped === null, clears, JSON.stringify(next));
   }
   const msg = { action: 'send', kind: 'message', at: ON_AT };
   assert.equal(hisWordsLast([]), false);

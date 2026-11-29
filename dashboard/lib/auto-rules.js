@@ -202,7 +202,10 @@ export function lockedVerdict(input, ctx = {}) {
     if (tooBig(command)) return { verdict: 'refuse', line: 'too-long', reason: LOCKED_TOO_LONG };
     const hard = input.hardLine ?? own;
     const { st } = readLine(command, command, hard, ctx);
-    const rule = LOCKED_STOPS.find((r) => st.hits.has(r));
+    // Inside the lock no database can be reached, so its rule refuses running a database program or a migration, never a line
+    // that only names a .sql file beside a command that might run it (sed -n 1,40p …/migration.sql): that is a read (final fix
+    // wave, item 11; ORBIT-530 on Nov 23 lost two turns to it).
+    const rule = LOCKED_STOPS.find((r) => st.hits.has(r) && !(r === 'database' && st.sqlOnly === true));
     if (rule) return { verdict: 'stop', ...stop(rule) };
     // A push or a gh pr create anywhere in it, also one behind another hard line (a line has one: rm -rf x && git push …).
     const asks = [own, input.hardLine].find((h) => h && !LOCKED_HARD.has(h.line));
@@ -450,7 +453,12 @@ function readLine(command, whole, hard, ctx) {
   // A word that ends in .sql is a database command because some program may run the file. It is not one when nothing on
   // the line can: every command only reads, moves, stages or commits files (sqlHarmless), and no word or command is made
   // while the line runs. Then the line is judged as the same line with a file of any other name.
-  if (st.sqlWord && (st.sqlRuns || madeWhileItRuns(read))) st.hits.add('database');
+  if (st.sqlWord && (st.sqlRuns || madeWhileItRuns(read))) {
+    // Inside the lock, a line whose only database hit is this, and whose commands only read (sedPrints counts as one there),
+    // is a read of a migration file, not a database command (lockedVerdict).
+    if (!st.hits.has('database') && !st.sqlRunsLocked && !madeWhileItRuns(read)) st.sqlOnly = true;
+    st.hits.add('database');
+  }
   // A branch changed and a push in one call: where the push goes can't be told from here (C3).
   if (st.branchChange && st.pushed) st.hits.add('push');
   if (st.gitSetting && st.pushed) st.hits.add('push'); // a git setting changed and a push in one call: the remembered lookups are stale (I6)
@@ -706,6 +714,17 @@ const SQL_GIT_RUNS = /^-[A-Za-z0-9]*O|^--(op|ext|textc)/;
 // Is this one command (unwrap's rest, assigns and wrappers) one that cannot run a file it is given? Written plainly only:
 // no variable in front, no wrapper but the shell's own words, the program by its bare name. For git, only -C <folder>
 // and --no-pager may stand before the subcommand.
+/** sed that only prints lines by number (sed -n 1,40p file …): a read, for the locked workspace's database rule. Nothing else of sed's. */
+function sedPrints(rest, assigns, wrappers) {
+  if (assigns.length || wrappers.length || rest[0]?.dyn || rest[0]?.t !== 'sed') return false;
+  const a = rest.slice(1);
+  if (a.some((x) => x.dyn)) return false;
+  const scripts = a.filter((x) => !x.t.startsWith('-'));
+  const flags = a.filter((x) => x.t.startsWith('-')).map((x) => x.t);
+  return flags.length > 0 && flags.every((f) => ['-n', '-E', '-r'].includes(f)) && flags.includes('-n')
+    && scripts.length >= 2 && /^(\d+|\$)(,(\d+|\$))?p$/.test(scripts[0].t) && scripts.slice(1).every((x) => !x.t.startsWith('-'));
+}
+
 function sqlHarmless(rest, assigns, wrappers) {
   if (assigns.length || wrappers.some((w) => !SQL_FRONT.has(w))) return false;
   if (!rest.length) return true; // then, else, do or { alone
@@ -1143,6 +1162,7 @@ function simple(ws, redirects, cwd, st, depth, viaXargs) {
   if (ws.some((w) => SQL.test(w.t))) st.sqlWord = true;
   const { rest, assigns, wrappers } = unwrap(ws, st, cwd, depth);
   if (depth > 0 || viaXargs || !sqlHarmless(rest, assigns, wrappers)) st.sqlRuns = true;
+  if (depth > 0 || viaXargs || !(sqlHarmless(rest, assigns, wrappers) || sedPrints(rest, assigns, wrappers))) st.sqlRunsLocked = true;
   if (wrappers.some((w) => DANGEROUS.has(w))) hit('outside');
   if (wrappers.includes('coproc')) { hit('outside'); st.unknown = true; } // coproc stays a program Auto does not know; what it runs is judged below as well
   if (assigns.some((x) => REDIRECT_VAR.test(x.split('=')[0]))) hit('outside'); // a variable that redirects a tool (T3d)

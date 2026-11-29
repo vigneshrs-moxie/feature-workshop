@@ -422,6 +422,8 @@ export function endedSince(lines, runId) {
 
 /** Auto's stop when the person wrote to a job while its step waited (I5). The board's lane says it from the moment they write. */
 export const YOURS_NOW = 'you wrote to this job while this step waited, so it is yours to decide.';
+/** Auto's stop when no step waits and his own message is the newest thing said to the job (hisWordsLast): his next message clears it. */
+export const HIS_LAST = 'you wrote to this job after its last step, so it is yours to decide.';
 
 /**
  * Did the person write to a job while its step waited? A message of their own in the job's audit `lines` (a send not by Auto
