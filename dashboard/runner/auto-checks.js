@@ -319,6 +319,36 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
   }
 
   /**
+   * Is this commit as good as a green one of the job's: one in its past, from which it differs only in files Starbase itself
+   * wrote into the worktree (the decisions copy), each holding exactly what Starbase wrote? Then it is put down as green, and
+   * nothing runs again for it (the crew commits the decisions file after the checks went green). A rebase onto a newer main
+   * changes code, so it runs as any commit. What git can't say is no.
+   */
+  async function greenByOwnFiles(job, sha) {
+    const own = new Map((Array.isArray(saved.wrote[job.dir]) ? saved.wrote[job.dir] : []).map((f) => [f.rel, f.hash]));
+    if (!own.size) return false;
+    const main = path.dirname(workspaceOf(job.auto).gitCommonDir);
+    const greens = Object.keys(saved.green).filter((k) => k.startsWith(`${job.dir}@`)).map((k) => k.slice(job.dir.length + 1)).filter((g) => SHA.test(g) && g !== sha).reverse();
+    for (const g of greens.slice(0, 20)) {
+      try {
+        await git(['-C', main, 'merge-base', '--is-ancestor', g, sha], GIT_READ);
+        const names = (await said(['-C', main, 'diff', '--name-only', '--no-renames', '-z', g, sha])).split('\0').filter(Boolean);
+        if (!names.length || names.some((n) => !own.has(n))) continue;
+        let same = true;
+        for (const n of names) {
+          const blob = String((await git(['-C', main, 'cat-file', 'blob', `${sha}:${n}`], GIT_READ)).stdout ?? '');
+          if (textHash(blob) !== own.get(n)) { same = false; break; }
+        }
+        if (!same) continue;
+        put('green', `${job.dir}@${sha}`, now().toISOString());
+        await keep();
+        return true;
+      } catch { /* not this one */ }
+    }
+    return false;
+  }
+
+  /**
    * How a job's checks stand, for the go-ahead to PR #1, and the start of them when nothing is known: { state: 'off' (not a
    * locked job) | 'dirty' (uncommitted changes) | 'nothing' (no command to run) | 'queued' | 'running' | 'green' | 'red', sha,
    * failed }. Uncommitted changes come first, whatever is known of the commit. Throws what it can't tell.
@@ -330,6 +360,7 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
     if (await dirty(w, job.dir)) return { state: 'dirty', sha };
     const st = statusFor(job.dir, sha);
     if (st.state !== 'none') return { ...st, sha };
+    if (await greenByOwnFiles(job, sha)) return { state: 'green', sha };
     const p = await plan(job, sha);
     if (!p.commands.length) return { state: 'nothing', sha };
     start(p);
@@ -344,6 +375,7 @@ export function createAutoChecks({ run, git, stateDir, now = () => new Date(), p
     if (!SHA.test(String(sha ?? ''))) throw new Error('the commit is not known');
     const st = statusFor(job.dir, sha);
     if (st.state !== 'none') return st;
+    if (await greenByOwnFiles(job, sha)) return { state: 'green' };
     const p = await plan(job, sha);
     if (!p.commands.length) return { state: 'nothing' };
     start(p);

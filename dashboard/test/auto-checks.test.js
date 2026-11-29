@@ -334,3 +334,34 @@ test('one checks checkout per repository, reused by every job (final fix wave, i
   assert.ok(!used[0].includes(path.basename(w.A.dir)) && !used[0].includes(path.basename(w.B.dir)), 'named by the repository, not a job');
   assert.deepEqual(fs.readdirSync(`${fs.realpathSync(w.p.stateDir)}-checks`).filter((n) => n.startsWith('job-')), [path.basename(used[0])]);
 });
+
+test('a commit that differs from a green one of its past only in the decisions file Starbase wrote, as written, is green with nothing run (final fix wave, item 10)', async () => {
+  const w = world();
+  const green = commit(w.one.worktree, 'x.txt', '1');
+  assert.equal((await w.settle(w.c, w.A)).state, 'green');
+  const ran = w.calls.length;
+  const text = '# Decisions\n\n- one\n';
+  fs.mkdirSync(path.join(w.one.worktree, 'docs', 'decisions'), { recursive: true });
+  await w.c.wrote(w.A.dir, [{ rel: 'docs/decisions/orbit-1.md', text }]);
+  const next = commit(w.one.worktree, 'docs/decisions/orbit-1.md', text, 'decisions');
+  assert.deepEqual(await w.c.forPush(w.A, next), { state: 'green' });
+  assert.equal(w.calls.length, ran, 'nothing run');
+  assert.equal(w.c.statusFor(w.A.dir, next).state, 'green');
+  await w.c.pushed(w.A.dir, next);
+  assert.equal(w.c.pushedGreen(w.A.dir), next, 'PR #1 may open from it');
+  assert.equal((await w.c.look(w.A)).state, 'green');
+  // The file changed after Starbase wrote it, or code changed too, or the green one is not in its past: run as any commit.
+  const edited = commit(w.one.worktree, 'docs/decisions/orbit-1.md', `${text}- added by the crew\n`, 'edit');
+  assert.notEqual((await w.c.forPush(w.A, edited)).state, 'green');
+  await w.c.idle();
+  const w2 = world();
+  commit(w2.one.worktree, 'x.txt', '1');
+  assert.equal((await w2.settle(w2.c, w2.A)).state, 'green');
+  await w2.c.wrote(w2.A.dir, [{ rel: 'docs/decisions/orbit-1.md', text }]);
+  fs.mkdirSync(path.join(w2.one.worktree, 'docs', 'decisions'), { recursive: true });
+  fs.writeFileSync(path.join(w2.one.worktree, 'docs', 'decisions', 'orbit-1.md'), text);
+  const both = commit(w2.one.worktree, 'src.ts', 'code', 'code and decisions');
+  assert.notEqual((await w2.c.forPush(w2.A, both)).state, 'green');
+  await w2.c.idle();
+  void green;
+});
