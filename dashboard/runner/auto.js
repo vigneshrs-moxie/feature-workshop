@@ -21,7 +21,7 @@
 //   state               audit() and auditFor()
 //   notify(n)           one notification { level, title, body, slug, key }
 //   stopping(slug, on)  Auto is about to write (on) or has finished writing (off) a stop and its notice: the job is not told "waiting" meanwhile
-//   checks              runner/auto-checks.js: look(job) -> { state: 'off' | 'dirty' | 'queued' | 'running' | 'green' | 'red', sha, failed },
+//   checks              runner/auto-checks.js: look(job) -> { state: 'off' | 'dirty' | 'nothing' | 'queued' | 'running' | 'green' | 'red', sha, failed },
 //                       again(dir, sha) once a red commit has been acted on; none given: no checks (a job with no workspace record never has them)
 //   decisions(job)      write the job's decisions file into its worktree (green checks, before the go-ahead to PR #1); a throw is logged
 //   recording(job)      how the job's recording stands: { state: 'off' | 'none' | 'queued' | 'running' | 'done' | 'failed',
@@ -118,6 +118,8 @@ const IDLE_WHY = 'Nothing has run on this job for ten minutes and no step waits.
 /** Why a Carry on is sent before PR #1: the checks Starbase ran on the branch failed, or there is work not committed. */
 const CHECKS_WHY = 'Before PR #1, Starbase ran the checks on the branch\'s last commit. Fix what failed, commit it, then raise the step again.';
 const DIRTY_WHY = 'Commit your work first: the worktree has changes that are not in a commit, and Starbase checks only what is committed before PR #1.';
+/** No command found to run before PR #1 is not green (review I1): Auto stops, once. */
+export const NO_CHECKS = 'Starbase found no checks to run for this repository, so it needs you.';
 const STILL_DIRTY = 'the worktree still had changes that were not committed after a second Carry on, so it needs you.';
 /** The third red in a job stops Auto: the names, cut. */
 const redStop = (failed) => {
@@ -256,6 +258,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
       return { ok: false };
     }
     if (c?.state === 'dirty') { await carryOn(job, needOf.dirty(gate)); return { ok: false }; }
+    if (c?.state === 'nothing') { await stop(job, { rule: 'blocked', reason: NO_CHECKS }); return { ok: false }; }
     return { wait: 'checks' };
   }
 

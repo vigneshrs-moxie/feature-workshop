@@ -93,7 +93,7 @@ test('red: Carry on with the names, the commit is let go to run again; the third
   assert.deepEqual([u.decides, u.asks], [[], []]);
 });
 
-test('changes not committed: Carry on "commit your work first"; a second with nothing new since stops', async () => {
+test('changes not committed: Carry on "commit your work first"; a third with nothing new since stops', async () => {
   const u = unit({ looks: [{ state: 'dirty' }] });
   await u.pass();
   assert.equal(u.carried.length, 1);
@@ -117,6 +117,11 @@ test('a look that throws stops Auto, in words; with no workspace record or anoth
   const test2 = unit({ looks: [{ state: 'red', failed: ['x'] }], over: { stage: 'implement', gate: gate({ nextStage: 'test' }) } });
   await test2.pass();
   assert.deepEqual([test2.seen, test2.decides], [0, [4]]);
+  const none = unit({ looks: [{ state: 'nothing' }] });
+  await none.pass();
+  await none.pass();
+  assert.equal(none.rec.stopped.reason, 'Starbase found no checks to run for this repository, so it needs you.');
+  assert.deepEqual([none.decides, none.notes.length], [[], 1], 'once');
   const offState = unit({ looks: [{ state: 'off' }] });
   await offState.pass();
   assert.deepEqual(offState.decides, [4]);

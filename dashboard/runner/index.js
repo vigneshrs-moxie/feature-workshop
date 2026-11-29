@@ -2475,14 +2475,15 @@ export async function createRunner(config) {
   // Never past red: a locked job's checks before PR #1, run by Starbase under the job's build profile (runner/auto-checks.js).
   const autoChecks = createAutoChecks({
     git: git.runGit, stateDir: state.dir,
-    run: async ({ dir, worktree, gitCommonDir, cwd, argv, env: more, build, timeout }) => {
-      const temp = makeLockTemp({ featureDir: dir ?? worktree }); // the starting commit's worktree has its own
+    run: async ({ worktree, gitCommonDir, cwd, argv, env: more, build, timeout }) => {
+      const temp = makeLockTemp({ featureDir: worktree }); // each checkout of Starbase's has its own, never the job's
       const profile = () => buildProfileFor({ worktree, gitCommonDir, temp });
       return (build ? runBuild : runLocked)({ cwd, argv, env: more, places: { worktree, temp }, queue: build ? buildQueue : null, profile, timeout });
     },
     profileOf: async (job) => {
-      const hit = local.registry ? await local.registry.profileFor(path.dirname(workspaceOf(job.auto).gitCommonDir)).catch(() => null) : null;
-      const profile = hit?.ok ? hit.profile : null;
+      const hit = local.registry ? await local.registry.profileFor(path.dirname(workspaceOf(job.auto).gitCommonDir)) : null;
+      if (hit && !hit.ok) throw new Error('the repository\'s profile could not be read'); // none at all: the repository's root
+      const profile = hit?.profile ?? null;
       return { checks: profile?.checks ?? [], app: profile?.tryIt?.app ?? null };
     },
     // Where the branch left the org's main, as its level is judged; the record's base when git can't say.
