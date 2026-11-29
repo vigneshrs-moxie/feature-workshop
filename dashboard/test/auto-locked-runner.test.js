@@ -126,12 +126,12 @@ test('a locked job\'s session starts in its lock, at every reply, whatever Setti
   await w.idle();
   check(w.seen[2]);
   assert.equal(saysLocked(w.record()), true, 'and a push from it still runs none');
-  // Closed (marked done) and reopened: unlocked while closed, locked again once reopened.
+  // Closed (marked done), and a message to the closed job: still locked, for good (third look, F; it was unlocked before).
   await w.handle({ type: 'close', slug: SLUG, as: 'done' });
   await w.handle({ type: 'reply', slug: SLUG, text: 'Closed.' });
   await w.until(() => w.seen.length === 4, 'the reply on the closed job');
   await w.idle();
-  for (const k of ['sandbox', 'settingSources', 'strictMcpConfig', 'mcpServers']) assert.equal(k in w.seen[3], false, k);
+  check(w.seen[3]);
   await w.handle({ type: 'reopen', slug: SLUG });
   await w.handle({ type: 'reply', slug: SLUG, text: 'Reopened.' });
   await w.until(() => w.seen.length === 5, 'the reply once reopened');

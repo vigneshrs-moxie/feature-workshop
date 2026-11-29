@@ -483,8 +483,8 @@ export async function createRunner(config) {
   // a reply from anywhere else would not find it. Which jobs those are, and where, is only ever in the Auto record.
 
   /** A locked job's workspace with its main checkout (repoPath), or null: for a job that is not locked, or a record that is not whole (the driver refuses that one's replies). */
-  function knownWorkspace(record, closed = null) {
-    try { const w = workspaceOf(record); return w && { ...w, repoPath: path.dirname(w.gitCommonDir), now: lockedNow(record, closed) }; } catch { return null; }
+  function knownWorkspace(record) {
+    try { const w = workspaceOf(record); return w && { ...w, repoPath: path.dirname(w.gitCommonDir), now: lockedNow(record) }; } catch { return null; }
   }
   /** What a locked session may read without asking: its worktree, its own job's folder, and the skills and agents. Never the other jobs' folders. */
   function lockedDirs(workspace, dir) {
@@ -493,7 +493,7 @@ export async function createRunner(config) {
   }
   /** readDirs for one job. */
   async function readDirsFor(f) {
-    const w = lockedNow(f.auto, f.closed) ? knownWorkspace(f.auto, f.closed) : null;
+    const w = lockedNow(f.auto) ? knownWorkspace(f.auto) : null;
     return w ? lockedDirs(w, f.dir) : readDirs();
   }
   /**
@@ -513,7 +513,7 @@ export async function createRunner(config) {
     if (!there) throw new HttpError(409, `This job's Foreman works in its own worktree, ${w.worktree}, and that folder is not there any more, so the conversation can't go on. Nothing was sent.`, { code: 'no-workspace' });
     // Last, with nothing awaited after it: Starbase is swapping the folder for a fresh one (unlockJob), so no reply starts in it.
     if (unlocking.has(dir)) throw new HttpError(409, 'Starbase is cleaning this job\'s folder after Auto. Try again in a moment. Nothing was sent.', { code: 'busy' });
-    return { cwd: w.worktree, ...(lockedNow(record, saved?.closed) ? { additionalDirectories: lockedDirs(w, dir) } : {}) };
+    return { cwd: w.worktree, ...(lockedNow(record) ? { additionalDirectories: lockedDirs(w, dir) } : {}) };
   }
   /**
    * The driver's lockOf: the lock of a job whose record says it is locked now, else null. Anything that can't be told is a throw:
@@ -523,7 +523,7 @@ export async function createRunner(config) {
     const dir = run.featureDir;
     const saved = await state.sessionFor(dir);
     const record = saved?.auto ?? null;
-    if (!lockedNow(record, saved?.closed)) {
+    if (!lockedNow(record)) {
       // A record that says nothing of a workspace Starbase's own log says it made for this job is a record that was lost.
       if (!saysLocked(record) && (await state.auditFor(dir, Infinity)).findLast((e) => e.action === 'auto-worktree' || e.action === 'start-taken-back')?.action === 'auto-worktree') throw new Error('The locked workspace can\'t be made: Starbase\'s record of this job was lost.');
       return null;
@@ -4400,7 +4400,7 @@ export async function createRunner(config) {
           // A locked job while Auto is on: nothing of the person's is copied into its worktree unless "Record evidence in locked
           // Auto jobs" is on, and then only the locked way (no link followed). Once Auto is off, as for any job.
           // Copied the locked way (no link followed) for any job that was ever locked; refused only while its Auto is on.
-          const locked = lockedNow(f.auto, f.closed);
+          const locked = lockedNow(f.auto);
           if (locked && f.auto?.on === true && (await state.getSettings().catch(() => null))?.workflow?.autoLockRecord !== true) throw new HttpError(409, LOCKED_OFF);
           const r = await local.setupEnv(f, ...(locked ? [{ locked: true }] : []));
           await audit({ changed: r.changed });

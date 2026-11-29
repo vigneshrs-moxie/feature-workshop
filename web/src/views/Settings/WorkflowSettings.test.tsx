@@ -123,7 +123,7 @@ describe('Settings → Workflow', () => {
     const group = screen.getByRole('group', { name: 'Auto workspace' });
     const box = within(group).getByRole('checkbox', { name: 'Run Auto jobs in a locked workspace' });
     expect(box).toBeChecked();
-    expect(group).toHaveTextContent('Commands run inside the job’s own folder; only pushes and pull requests leave it. Applies to jobs started from now on, and a job started locked stays locked until the job is closed.');
+    expect(group).toHaveTextContent('Commands run inside the job’s own folder; only pushes and pull requests leave it. Applies to jobs started from now on, and a job started locked stays locked for good.');
     fireEvent.click(box);
     await waitFor(() => expect(post).toHaveBeenCalledWith('/api/settings', { workflow: { autoLock: false } }));
     await waitFor(() => expect(store.getState().meta?.settings?.workflow?.autoLock).toBe(false));

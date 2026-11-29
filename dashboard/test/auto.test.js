@@ -322,11 +322,11 @@ test('a locked job: its record carries the lock through off and on again; a job 
   assert.equal('locked' in autoRecord(null, { on: true }), false, 'no lock given: no field at all');
 });
 
-test('a job that was ever locked is locked until it is closed, whatever Auto is; the swap marks still say when it needs one; a lock that is not whole is never an unlocked job', () => {
+test('a job that was ever locked is locked for good, closed or not, whatever Auto is; the swap marks still say when it needs one; a lock that is not whole is never an unlocked job', () => {
   const on = autoRecord(null, { on: true, lock: LOCK });
   assert.equal(autoLib.lockedNow(on), true);
   assert.equal(autoLib.lockedNow({ ...on, stopped: { reason: 'x', rule: 'loop', at: 't' } }), true);
-  // Changed by the second fix wave (A/B/D): off, finished, swapped or not, it stays locked; only closing the job ends it.
+  // Off, finished, swapped or not, closed or not: it stays locked (second fix wave A/B/D, third look F).
   const off = autoRecord(on, { on: false });
   assert.deepEqual([autoLib.lockedNow(off), autoLib.needsUnlock(off)], [true, true]);
   const failed = { ...off, cleanFailed: { at: 't', why: 'x' } };
@@ -334,8 +334,7 @@ test('a job that was ever locked is locked until it is closed, whatever Auto is;
   const cleaned = { ...off, cleaned: '2026-11-28T10:00:00.000Z', leftovers: '/s/locked-leftovers/x' };
   assert.deepEqual([autoLib.lockedNow(cleaned), autoLib.needsUnlock(cleaned)], [true, false]);
   const closed = { as: 'done', at: '2026-11-28T11:00:00.000Z' };
-  for (const r of [on, off, cleaned, failed]) assert.equal(autoLib.lockedNow(r, closed), false);
-  assert.equal(autoLib.lockedNow(cleaned, null), true, 'reopened: locked again');
+  for (const r of [on, off, cleaned, failed]) assert.equal(autoLib.lockedNow(r, closed), true, 'closed changes nothing (third look, F)');
   // On again drops the swap's marks, so the next off swaps again.
   const again = autoRecord(cleaned, { on: true });
   assert.deepEqual([again.cleaned, again.cleanFailed, again.leftovers], [undefined, undefined, undefined]);

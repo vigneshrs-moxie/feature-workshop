@@ -1,8 +1,8 @@
 // Auto mode's switch (design Part 2): a per-job switch that lets Starbase answer gates for the person
 // up to PR #1. Pure: no files, no clock unless one is given.
 //
-// A job that starts in the locked workspace stays locked until it is closed (lockedNow), whatever Auto is later: Auto off, or
-// finished at PR #1, only ends Auto's own answers and its push gate, never the lock.
+// A job that starts in the locked workspace stays locked for good (lockedNow), whatever Auto is later: Auto off, finished at
+// PR #1, closed or reopened, restarted (the new job inherits the lock) only ends Auto's own answers and its push gate.
 //
 // Where it lives is the safety property. The only thing that says a job is in Auto is its record in
 // Starbase's own sessions.json (lib/state.js setSession), which the Foreman cannot write. options.json
@@ -183,13 +183,13 @@ export function workspaceOf(record) {
 const cleanedOf = (record) => typeof record?.cleaned === 'string' && record.cleaned !== '';
 
 /**
- * Does this job's session run inside the lock now? A job that was ever locked stays locked until it is closed (marked done or
- * dropped; closed: the session record's `closed`), whatever its Auto is: every later reply (PR feedback, review rounds, his own
- * messages) runs in the lock, with its pushes and gh run by Starbase (second fix wave, A/B/D). Only the push gate (green checks
- * first) is Auto's alone. Reopened, it is locked again. A record that is not whole counts as locked: its lock can't be made
- * (workspaceOf throws), so nothing of it runs. The swap at Auto's end (cleaned) still happens; it unlocks nothing.
+ * Does this job's session run inside the lock now? A job that was ever locked is locked for good (third look, F), whatever its
+ * Auto is and whether it is closed or not: every later reply (PR feedback, review rounds, his own messages, a message to a
+ * closed job) runs in the lock, with its pushes and gh run by Starbase. Only the push gate (green checks first) is Auto's
+ * alone. A restart's new job inherits the lock (runner). A record that is not whole counts as locked: its lock can't be made
+ * (workspaceOf throws), so nothing of it runs. The swap at Auto's end and at close (cleaned) still happens; it unlocks nothing.
  */
-export const lockedNow = (record, closed = null) => saysLocked(record) && !closed;
+export const lockedNow = (record) => saysLocked(record);
 /** A locked job whose Auto is off, whose worktree has not been swapped yet, and whose last swap did not fail (cleanFailed waits for him). */
 export const needsUnlock = (record) => saysLocked(record) && record.on !== true && !cleanedOf(record) && !record.cleanFailed;
 /** Why a locked job's recording (Auto on or off), or its Try it Set up while Auto is on, is refused while "Record evidence in locked Auto jobs" is off. */
