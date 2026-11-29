@@ -113,6 +113,20 @@ test('reading: the home folder is closed but for what a job needs', only, () => 
   assert.ok(!f.allowRead.includes(`${p.home}/.ssh`) && !f.allowRead.includes(p.home) && !f.allowRead.some((a) => a.startsWith(`${p.home}/.claude/projects/other`)), 'a folder on the path is not enough');
 });
 
+test('of the transcripts, only the resumed session\'s own tool-results are read (final fix wave, item 6)', only, () => {
+  const p = places();
+  const j = p.jobs[0];
+  const munged = j.worktree.replace(/[^A-Za-z0-9]/g, '-');
+  const mine = `${p.home}/.claude/projects/${munged}`;
+  const lock = lockFor(p.lockPlaces(j, { sessionId: 'sess-1' }));
+  assert.ok(readable(lock.filesystem, `${mine}/sess-1/tool-results/r.txt`));
+  for (const x of [`${mine}/sess-1.jsonl`, `${mine}/other-session.jsonl`, `${mine}/other-session/tool-results/r.txt`, `${mine}/sess-1/subagents/a.jsonl`]) assert.ok(!readable(lock.filesystem, x), x.replace(p.top, ''));
+  const fresh = lockFor(p.lockPlaces(j));
+  assert.ok(!fresh.filesystem.allowRead.some((a) => a.includes('/.claude/projects/')), 'a new session: none');
+  const odd = lockFor(p.lockPlaces(j, { sessionId: '../x' }));
+  assert.ok(!odd.filesystem.allowRead.some((a) => a.includes('/.claude/projects/')));
+});
+
 test('the lists stay short: in the prompt of every session, however many checkouts there are', only, () => {
   const p = places({ a: 'feature/orbit-526-last-month-option', b: 'feature/x' });
   const j = p.jobs[0];

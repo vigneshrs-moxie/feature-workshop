@@ -427,13 +427,18 @@ function ghArguments(step, { forkOwner, orgRepo, branch, ...body }) {
   const { options, words } = ghWords(name, step.args.slice(name.split(' ').length));
   const given = (n) => options.filter(([k]) => k === n).map(([, v]) => v);
   const start = [...name.split(' ')];
-  if (name === 'api') return [...start, ...apiArguments({ options, words, given, orgRepo, branch })];
+  // Only the job's own two repositories: the org's and the person's fork of it (final fix wave, item 6).
+  const fork = `${forkOwner}/${orgRepo.split('/')[1]}`;
+  const ours = (r) => sameText(r, orgRepo) || sameText(r, fork);
+  if (name === 'api') return [...start, ...apiArguments({ options, words, given, orgRepo, fork, branch })];
   if (name === 'auth status') return start;
   const repos = given('repo');
   if (repos.some((r) => !REPO.test(r))) refuse('--repo takes owner/name');
+  if (repos.some((r) => !ours(r))) refuse(`gh reads only ${orgRepo} and ${fork} for this job`);
   let word = words[0] ?? null;
   if (name === 'repo view') {
     if (word !== null && !REPO.test(word)) refuse('gh repo view takes owner/name');
+    if (word !== null && !ours(word)) refuse(`gh reads only ${orgRepo} and ${fork} for this job`);
     return [...start, ...asFlags(options), '--', word ?? orgRepo];
   }
   if (name === 'pr create') {
@@ -442,6 +447,7 @@ function ghArguments(step, { forkOwner, orgRepo, branch, ...body }) {
     for (const n of ['title', 'base']) if (given(n).length !== 1) refuse(`gh pr create needs --${n}`);
     if (given('body').length + given('body-file').length !== 1) refuse('gh pr create needs --body or --body-file');
     if (!REF.test(given('base')[0])) refuse('--base is not a branch');
+    if (given('base')[0] !== branch) refuse(`PR #1 goes into the job's own branch on ${orgRepo}, ${branch}`);
     const copied = options.filter(([k]) => k !== 'repo' && k !== 'head').map(([k, v]) => [k, k === 'body-file' ? copyBody(v, step, body) : v]);
     return [...start, ...asFlags([...copied, ['repo', orgRepo], ['head', `${forkOwner}:${branch}`]])];
   }
@@ -456,11 +462,13 @@ function ghArguments(step, { forkOwner, orgRepo, branch, ...body }) {
 }
 const asFlags = (options) => options.map(([k, v]) => (v === null ? `--${k}` : `--${k}=${v}`));
 
-const API_PATH = /^\/?(?:repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./%:+@-]*)?|user|rate_limit|search\/[a-z]+)(?:\?[A-Za-z0-9_=&%+.,:/-]*)?$/;
-/** gh api: a read of GitHub's own address, or the workflow's one write (the job's branch made on the org's repository). */
-function apiArguments({ options, words, given, orgRepo, branch }) {
+const API_PATH = /^\/?repos\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\/[A-Za-z0-9_./%:+@-]*)?(?:\?[A-Za-z0-9_=&%+.,:/-]*)?$/;
+/** gh api: a read of the job's own two repositories (the org's and the fork), or the workflow's one write (the job's branch made on the org's repository). */
+function apiArguments({ options, words, given, orgRepo, fork, branch }) {
   const [address] = words;
-  if (words.length !== 1 || !API_PATH.test(address) || address.includes('..')) refuse('gh api takes one path of GitHub\'s: repos/…, search/…, user or rate_limit');
+  if (words.length !== 1 || !API_PATH.test(address) || address.includes('..')) refuse(`gh api takes one path of ${orgRepo} or ${fork}: repos/…`);
+  const of = API_PATH.exec(address)[1];
+  if (!sameText(of, orgRepo) && !sameText(of, fork)) refuse(`gh api reads only ${orgRepo} and ${fork} for this job`);
   const methods = given('method').map((m) => m.toUpperCase());
   const fields = [...given('raw-field'), ...given('field')];
   if (methods.length > 1) refuse('gh api has two methods');

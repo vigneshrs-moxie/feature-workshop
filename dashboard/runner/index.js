@@ -540,7 +540,7 @@ export async function createRunner(config) {
       workspace: w, mainCheckout, featureDir: dir, stateDir: state.dir, home: os.homedir(), readRoots: [SKILLS_DIR, AGENTS_DIR].filter(Boolean),
       otherCheckouts: [...new Set([...registered, ...others])].filter((p) => p && p !== mainCheckout), otherJobs: jobs.filter((d) => d !== dir),
       env: { ...process.env, ...(orbitStoreReady ? await sessionEnv(orbitStoreReady) : {}) }, settingsFile: path.join(CLAUDE_DIR, 'settings.json'), claudeFile: CLAUDE_SETTINGS_FILE,
-      forkRemote, forkOwner: githubOwner(facts.remoteUrl(forkRemote)), orgRepo: orgOf(profile, facts).orgRepo, additionalDirectories: lockedDirs(w, dir), skillsDir: SKILLS_DIR ?? null,
+      forkRemote, forkOwner: githubOwner(facts.remoteUrl(forkRemote)), orgRepo: orgOf(profile, facts).orgRepo, additionalDirectories: lockedDirs(w, dir), skillsDir: SKILLS_DIR ?? null, sessionId: run.sessionId ?? null,
       ...(process.platform === 'darwin' ? {} : { base: fs.realpathSync(os.tmpdir()) }), // a test elsewhere says it is a Mac
     });
   }

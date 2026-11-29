@@ -387,10 +387,13 @@ function landingsOf(roots, house, closed) {
  *   temp                      the job's temp folder, makeLockTemp's when left out. lockedEnv and insidePrefix must be given
  *                             the same one.
  *   readRoots                 the skills and agents folders (~/.claude/skills and ~/.claude/agents when left out)
+ *   sessionId                 the session the reply resumes: only its own tool-results folder in ~/.claude/projects is read
+ *                             (none for a new session: its id is not known yet). The person's own Claude Code hook scripts
+ *                             are left as they are (written down: they run outside the lock as Claude Code starts them).
  * It makes the temp folder and the branch's folders in .git (the sandbox refuses to make a folder above a
  * denied path).
  */
-export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitDir, branch, stateDir, home, otherCheckouts = [], otherJobs = [], secretPaths = [], temp = null, readRoots = null, execPath = process.execPath, searchPath = process.env.PATH } = {}) {
+export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitDir, branch, stateDir, home, otherCheckouts = [], otherJobs = [], secretPaths = [], temp = null, readRoots = null, sessionId = null, execPath = process.execPath, searchPath = process.env.PATH } = {}) {
   const wt = folder(worktree, 'the worktree');
   const job = folder(featureDir, 'the job\'s folder');
   const main = folder(mainCheckout, 'the repository\'s checkout');
@@ -481,7 +484,8 @@ export function lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitD
     ...[wt, job, git, tmp].flatMap(both),
     ...gitSettings(house, git).flatMap(both),
     ...programFolders(house, { execPath, searchPath, closed: secret }),
-    ...CLAUDE_READ.map((n) => `${claude}/${n}`), ...skills, `${claude}/projects/${wt.replace(/[^A-Za-z0-9]/g, '-')}`,
+    // Of the transcripts, only this session's own tool-results (final fix wave, item 6): never another session's in the same folder.
+    ...CLAUDE_READ.map((n) => `${claude}/${n}`), ...skills, ...(typeof sessionId === 'string' && /^[\w-]{1,100}$/.test(sessionId) ? [`${claude}/projects/${wt.replace(/[^A-Za-z0-9]/g, '-')}/${sessionId}/tool-results`] : []),
     ...landingsOf(skills, house, secret), ...whereGitIs(),
   ]);
   const denyRead = unique([...both(house), ...CLOSED, `${house}/.config/git/credentials`, ...[wt, job, tmp].flatMap((d) => settingsFiles(d, trackedSamples(git)))]); // every folder the job writes: a folder holding one may be moved to another

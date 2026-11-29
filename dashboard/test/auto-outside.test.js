@@ -280,7 +280,8 @@ test('gh: the commands a job may have run, each word as gh will read it', only, 
   const gh = async (line) => { const n = ranGh(s).length; const r = await s.run(line); assert.equal(r.code, 0, `${line}: ${r.output}`); return ranGh(s)[n]; };
   assert.deepEqual(await gh('gh pr view 331 --json state -q .state'), ['pr', 'view', '--json=state', '--jq=.state', '--repo=Org/r', '--', '331']);
   assert.deepEqual(await gh('gh pr view'), ['pr', 'view', '--repo=Org/r', '--', own]);
-  assert.deepEqual(await gh('gh pr checks 3 -R o/other'), ['pr', 'checks', '--repo=o/other', '--', '3']);
+  // Changed by the final fix wave (item 6): --repo is the org's repository or the fork, nothing else.
+  assert.deepEqual(await gh('gh pr checks 3 -R me/r'), ['pr', 'checks', '--repo=me/r', '--', '3']);
   assert.deepEqual(await gh('gh pr diff https://github.com/Org/r/pull/9 --name-only'), ['pr', 'diff', '--name-only', '--repo=Org/r', '--', 'https://github.com/Org/r/pull/9']);
   assert.deepEqual(await gh('gh pr list --search "--web" --state=all'), ['pr', 'list', '--search=--web', '--state=all', '--repo=Org/r']);
   assert.deepEqual(await gh('gh pr status'), ['pr', 'status', '--repo=Org/r']);
@@ -290,7 +291,7 @@ test('gh: the commands a job may have run, each word as gh will read it', only, 
   assert.deepEqual(await gh('gh repo view --json name'), ['repo', 'view', '--json=name', '--', 'Org/r']);
   assert.deepEqual(await gh('gh auth status'), ['auth', 'status']);
   assert.deepEqual(await gh('gh api repos/Org/r/pulls/3/comments --paginate --jq ".[].body"'), ['api', '--method=GET', '--paginate', '--jq=.[].body', '--', 'repos/Org/r/pulls/3/comments']);
-  assert.deepEqual(await gh('gh api -X GET "search/issues?q=x" -f per_page=5'), ['api', '--method=GET', '--raw-field=per_page=5', '--', 'search/issues?q=x']);
+  assert.deepEqual(await gh('gh api -X GET "repos/me/r/pulls?state=open" -f per_page=5'), ['api', '--method=GET', '--raw-field=per_page=5', '--', 'repos/me/r/pulls?state=open']);
   const sha = 'a'.repeat(40);
   assert.deepEqual(await gh(`gh api -X POST repos/Org/r/git/refs -f ref=refs/heads/${s.j.branch} -f sha=${sha} --silent`), ['api', '--method=POST', `--raw-field=ref=refs/heads/${s.j.branch}`, `--raw-field=sha=${sha}`, '--silent', '--', 'repos/Org/r/git/refs']);
   assert.deepEqual(await gh(`gh pr create --base ${s.j.branch} --title "A title" --body "text && more" --draft`), ['pr', 'create', `--base=${s.j.branch}`, '--title=A title', '--body=text && more', '--draft', '--repo=Org/r', `--head=${own}`]);
@@ -305,6 +306,9 @@ test('gh: everything else is refused, and none of the line is run', only, async 
     'gh pr view 1 --web', 'gh pr view 1 -w', 'gh pr view 1 --template x', 'gh pr view 1 2', 'gh pr view https://evil.example/o/r/pull/1', 'gh pr view https://github.com/other/r/pull/1', 'gh pr view 1 -R evil.example/o/r', 'gh pr view 1 -Ro/r', 'gh pr list -dR evil.example/o/r', 'gh pr list --repo=https://github.com/o/r', 'gh pr list extra', 'gh run view x', 'gh run view', 'gh issue view', 'gh repo view https://evil.example/o/r', 'gh repo view evil.example/o/r', 'gh pr list --json', 'gh pr list --draft=x', 'gh pr list -- x',
     `gh pr create ${ok} --web`, `gh pr create ${ok} --editor`, `gh pr create ${ok} -e`, `gh pr create ${ok} --recover f`, `gh pr create ${ok} --template f`, `gh pr create ${ok} -T f`, `gh pr create ${ok} --fill`, `gh pr create ${ok} --reviewer x`, `gh pr create ${ok} --label x`, `gh pr create ${ok} --repo other/r`, `gh pr create ${ok} --head main`, `gh pr create ${ok} --head someone:${s.j.branch}`, `gh pr create ${ok} --body-file x`, 'gh pr create --title t --body b', `gh pr create --base ${s.j.branch} --title t`, `gh pr create --base ${s.j.branch} --body b`, 'gh pr create --base -x --title t --body b', `gh pr create ${ok} --title again`,
     'gh api', 'gh api graphql -f query=x', 'gh api https://evil.example/x', 'gh api //evil.example/x', 'gh api repos/o/r/../../x', 'gh api "repos/{owner}/{repo}"', 'gh api --hostname evil.example repos/o/r', 'gh api repos/o/r --input f', 'gh api repos/o/r -F body=@/etc/passwd', 'gh api repos/o/r --field=body=@x', 'gh api -X GET repos/o/r -f body=@x', 'gh api repos/o/r -f a=b', 'gh api -X DELETE repos/Org/r/git/refs/heads/x', 'gh api -X PATCH repos/Org/r -f a=b', 'gh api -X GET -X POST repos/o/r', 'gh api repos/o/r -H "Authorization: x"', 'gh api repos/o/r --template x', 'gh api repos/o/r repos/o/r2', 'gh api repos/o/r -iF body=@x', 'gh api user -X PUT',
+    // The final fix wave (item 6): only the job's own two repositories, and PR #1 only into the job's own org branch.
+    'gh pr checks 3 -R o/other', 'gh pr view 1 --repo other/r', 'gh run view 7 --log -R other/private', 'gh issue view 5 -R other/r', 'gh repo view other/r', 'gh api repos/other/private/contents/secret.txt', 'gh api -X GET "search/issues?q=x" -f per_page=5', 'gh api search/code?q=x', 'gh api user', 'gh api rate_limit',
+    'gh pr create --base main --title t --body b', 'gh pr create --base staging --title t --body b', 'gh pr create --base feature/another-job --title t --body b',
     `gh api repos/Org/r/git/refs -f ref=refs/heads/main -f sha=${'a'.repeat(40)}`, `gh api repos/other/r/git/refs -f ref=refs/heads/${s.j.branch} -f sha=${'a'.repeat(40)}`, `gh api repos/Org/r/git/refs -f ref=refs/heads/${s.j.branch} -f sha=main`, `gh api repos/Org/r/git/refs -f ref=refs/heads/${s.j.branch} -f sha=${'a'.repeat(40)} -f force=true`, `gh api -X PATCH repos/Org/r/git/refs -f ref=refs/heads/${s.j.branch} -f sha=${'a'.repeat(40)}`,
   ]) {
     const r = await s.run(line);
@@ -452,10 +456,10 @@ test('Never past red: the gate holds a push to its commit and gh pr create, is t
   assert.equal(tip(s.fork, s.j.branch), sha);
   assert.deepEqual(asked, [{ kind: 'push', commit: sha }, { kind: 'pushed', commit: sha }]);
   answer = 'PR #1 is opened only from a commit whose checks passed';
-  const pr = await s.run(`gh pr create --base main --title T --body B`, { gate });
+  const pr = await s.run(`gh pr create --base ${s.j.branch} --title T --body B`, { gate }); // the job's own org branch (item 6)
   assert.match(pr.output, /PR #1 is opened only from a commit whose checks passed/);
   assert.deepEqual(ranGh(s), []);
   assert.equal((await s.run('gh pr view 3', { gate })).code, 0, 'only pr create is held');
   answer = null;
-  assert.equal((await s.run(`gh pr create --base main --title T --body B`, { gate })).code, 0);
+  assert.equal((await s.run(`gh pr create --base ${s.j.branch} --title T --body B`, { gate })).code, 0);
 });

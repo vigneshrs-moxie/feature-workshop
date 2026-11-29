@@ -205,12 +205,13 @@ const withoutSwitches = (env) => Object.fromEntries(Object.entries(env ?? {}).fi
  *   settingsFile, claudeFile   the person's Claude Code settings, and the file that names their servers
  *   forkRemote, forkOwner, orgRepo   where the job pushes and opens its pull request (null: Starbase then runs no such line)
  *   additionalDirectories      the session's own folders; skillsDir: where the workflow's skills are installed; base: where temp folders are made (makeLockTemp)
+ *   sessionId                  the session this reply resumes, or null (lockFor: only its tool-results are read)
  */
-export function makeLock({ workspace, mainCheckout, featureDir, stateDir, home, readRoots, otherCheckouts = [], otherJobs = [], env, settingsFile, claudeFile, forkRemote = null, forkOwner = null, orgRepo = null, additionalDirectories, skillsDir = null, base }) {
+export function makeLock({ workspace, mainCheckout, featureDir, stateDir, home, readRoots, otherCheckouts = [], otherJobs = [], env, settingsFile, claudeFile, forkRemote = null, forkOwner = null, orgRepo = null, additionalDirectories, skillsDir = null, sessionId = null, base }) {
   const { worktree, gitDir, gitCommonDir, branch } = workspace;
   const parts = userParts({ settings: textOf(settingsFile), claude: textOf(claudeFile) });
   const temp = makeLockTemp({ featureDir, ...(base ? { base } : {}) });
-  const sandbox = lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitDir, branch, stateDir, home, otherCheckouts, otherJobs, readRoots, temp });
+  const sandbox = lockFor({ worktree, featureDir, mainCheckout, gitCommonDir, gitDir, branch, stateDir, home, otherCheckouts, otherJobs, readRoots, temp, sessionId });
   // Once for a temp folder, before any session of the job (the mark is where its commands can't write): later, something of the job's may still run.
   const seeded = path.join(temp, 'seeded');
   if (!fs.lstatSync(seeded, { throwIfNoEntry: false })) { seedScratch({ home, temp }); fs.writeFileSync(seeded, '', { mode: 0o600 }); }
