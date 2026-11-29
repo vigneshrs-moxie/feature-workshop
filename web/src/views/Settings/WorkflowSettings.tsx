@@ -163,7 +163,7 @@ export function WorkflowSettings({ children }: { children?: ReactNode }) {
             <Choice type="checkbox" checked={w.autoLockRecord === true} onChange={(e) => void save({ autoLockRecord: e.currentTarget.checked }, 'auto-lock')} />
             Record evidence in locked Auto jobs
           </label>
-          <p className="muted settings-note-under">Off: nothing is recorded, and Starbase never copies your settings file into the job’s folder.</p>
+          <p className="muted settings-note-under">Off: nothing is recorded, and Starbase never copies your settings file into a locked job’s worktree.</p>
         </SettingGroup>
         <SettingGroup className="workflow-choice" disabled={busy} setting="auto-effort" title="Auto effort" saved={<Saved tick={saved.tick('auto-effort')} />}>
           <Segmented<AutoEffort>

@@ -62,7 +62,7 @@ import { proofStamp } from '../lib/proof.js';
 import { suggestLevel, changedPaths, diffSummary } from '../lib/levels.js';
 import { checkDiff, chooseLevel, ownLevelStands } from '../lib/auto-level.js';
 import { crewAgents, effortOf } from '../lib/auto-effort.js';
-import { AUTO_MARK, CARRY_ON_KIND, autoAllowed, autoCardView, autoOption, autoRecord, isWorking, lockedNow, pausedByYou, saysLocked, workspaceOf, wroteWhileWaiting } from '../lib/auto.js';
+import { AUTO_MARK, CARRY_ON_KIND, LOCKED_OFF, autoAllowed, autoCardView, autoOption, autoRecord, isWorking, lockedNow, pausedByYou, saysLocked, workspaceOf, wroteWhileWaiting } from '../lib/auto.js';
 import { makeAutoWorktree } from '../lib/auto-worktree.js';
 import { NO_CHECKS, createAuto, redStop } from './auto.js';
 import { askApprover as askApproverLib, approverOptions, setApproverStateDir, approverEnv } from '../lib/approver.js';
@@ -4292,7 +4292,15 @@ export async function createRunner(config) {
       const action = body.action;
       const audit = (extra = {}) => state.audit({ action: 'local', featureDir: f.dir, slug: f.slug, what: action, ...extra });
       try {
-        if (action === 'env') { const r = await local.setupEnv(f); await audit({ changed: r.changed }); return r; }
+        if (action === 'env') {
+          // A locked job while Auto is on: nothing of the person's is copied into its worktree unless "Record evidence in locked
+          // Auto jobs" is on, and then only the locked way (no link followed). Once Auto is off, as for any job.
+          const locked = lockedNow(f.auto);
+          if (locked && (await state.getSettings().catch(() => null))?.workflow?.autoLockRecord !== true) throw new HttpError(409, LOCKED_OFF);
+          const r = await local.setupEnv(f, ...(locked ? [{ locked: true }] : []));
+          await audit({ changed: r.changed });
+          return r;
+        }
         // While the evidence recording holds the app (runner/evidence.js holdsApp), Stop is refused and
         // Start hands the running app to him: the recording then leaves it running when it ends.
         if (action === 'start') {

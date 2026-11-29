@@ -135,7 +135,7 @@ describe('Settings → Workflow', () => {
     const group = screen.getByRole('group', { name: 'Auto workspace' });
     const box = within(group).getByRole('checkbox', { name: 'Record evidence in locked Auto jobs' });
     expect(box).not.toBeChecked();
-    expect(group).toHaveTextContent('Off: nothing is recorded, and Starbase never copies your settings file into the job’s folder.');
+    expect(group).toHaveTextContent('Off: nothing is recorded, and Starbase never copies your settings file into a locked job’s worktree.');
     fireEvent.click(box);
     await waitFor(() => expect(post).toHaveBeenCalledWith('/api/settings', { workflow: { autoLockRecord: true } }));
     await waitFor(() => expect(store.getState().meta?.settings?.workflow?.autoLockRecord).toBe(true));

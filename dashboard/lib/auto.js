@@ -180,6 +180,8 @@ export function workspaceOf(record) {
  * locked: its lock can't be made (workspaceOf throws), so nothing of it runs.
  */
 export const lockedNow = (record) => saysLocked(record) && record.on === true;
+/** Why a locked job's recording, or its Try it Set up, is refused while Auto is on and "Record evidence in locked Auto jobs" is off. */
+export const LOCKED_OFF = 'Switch Auto off on this job first: its folder is locked.';
 
 const riskyOf = (record) => (Number.isInteger(record?.risky) && record.risky > 0 ? record.risky : 0);
 

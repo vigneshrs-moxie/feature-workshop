@@ -290,3 +290,12 @@ test('a locked job\'s push waits for its commit\'s checks, run under the lock in
   assert.equal(await gate({ kind: 'push', commit: none }), 'Starbase found no checks to run for this repository');
   assert.equal(w.record().stopped?.reason, 'Starbase found no checks to run for this repository, so it needs you.');
 });
+
+test('Try it\'s Set up on a locked job while Auto is on: refused unless "Record evidence in locked Auto jobs" is on; once Auto is off, as for any job', only, async (t) => {
+  const w = await world(t);
+  await w.start();
+  await w.idle();
+  await assert.rejects(w.handle({ type: 'try-it', slug: SLUG, action: 'env' }), /^.*Switch Auto off on this job first: its folder is locked\.$/);
+  await w.handle({ type: 'auto', slug: SLUG, on: false });
+  await assert.doesNotReject(w.handle({ type: 'try-it', slug: SLUG, action: 'env' }).catch((err) => { if (/Switch Auto off/.test(err.message)) throw err; }));
+});

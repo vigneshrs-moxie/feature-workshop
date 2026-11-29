@@ -78,13 +78,11 @@ import { killTree, shellFor } from '../lib/platform.js';
 import { PRODUCT } from '../lib/brand.js';
 import { AUTO_NO_FENCE, AUTO_RECORDING_APP, AUTO_RECORDING_NO_DB, AUTO_TRY_IT_RUNNING, AUTO_TRY_IT_RUNNING_NO_DB, AutoDbError } from '../lib/local.js';
 import { sandboxed } from '../lib/db-door.js';
-import { lockedNow, workspaceOf } from '../lib/auto.js';
+import { LOCKED_OFF, lockedNow, workspaceOf } from '../lib/auto.js';
 import { makeLockTemp } from '../lib/auto-lock.js';
 import { busyPorts, recordingEnv } from '../lib/build-lock.js';
 import { STAGE_IDS } from '../lib/stages.js';
 
-/** Why a locked job's recording is not made while Settings, Workflow, "Record evidence in locked Auto jobs" is off. */
-const LOCKED_OFF = 'Recording is off for Auto jobs in a locked workspace (Settings, Workflow), so nothing was recorded.';
 
 const require = createRequire(import.meta.url);
 const SERVER_WAIT_MS = 180_000;
