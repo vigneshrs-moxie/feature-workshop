@@ -117,7 +117,7 @@ export function laneFor(card, { lane = null, pending = [], handled = null, recor
     // the line it is on, else whether it waits its turn (waitingToTest) or is being made.
     const its = autoHas(card, { pending, handled });
     // Or for the checks Starbase runs before PR #1 (checksFirst, runner/auto.js).
-    if (checksFirst && its) return { lane: 'working', laneReason: 'Starbase is running the checks' };
+    if (checksFirst && its) return { lane: 'working', laneReason: checksFirst === 'queued' ? 'Waiting for its turn for the checks' : 'Starbase is running the checks' };
     if (recordingFirst && its) return { lane: 'working', laneReason: card.testing ? String(card.testing) : card.auto.waitingToTest === true ? 'Waiting for its turn to record' : 'Waiting for its recording' };
     if (its) return { lane: 'working', laneReason: `Auto is deciding: ${STAGE_WORDS[card.stage] ?? 'the next step'}` };
   }

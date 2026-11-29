@@ -304,7 +304,8 @@ test('an Auto job whose go-ahead to PR #1 waits for its recording is working, wi
   }
   // Stopped, or Auto off: the wait for the recording says nothing.
   const stopped = { reason: 'the plan adds a migration', rule: 'database', at: '2026-11-10T09:30:00.000Z' };
-  assert.deepEqual(at({}, { recordingFirst: true, checksFirst: true }), { lane: 'working', laneReason: 'Starbase is running the checks' });
+  assert.deepEqual(at({}, { recordingFirst: true, checksFirst: 'running' }), { lane: 'working', laneReason: 'Starbase is running the checks' });
+  assert.deepEqual(at({}, { checksFirst: 'queued' }), { lane: 'working', laneReason: 'Waiting for its turn for the checks' });
   assert.deepEqual(laneFor(card({ needsYou: true, waitingFor: 'approval', stage: 'implement', auto: { ...auto, stopped } }), { recordingFirst: true }), { lane: 'needs-you', laneReason: 'Auto stopped: the plan adds a migration' });
   assert.deepEqual(laneFor(card({ needsYou: true, waitingFor: 'approval', stage: 'implement', auto: { ...auto, on: false } }), { recordingFirst: true }), { lane: 'needs-you', laneReason: 'Waiting for your go-ahead on the build' });
 });

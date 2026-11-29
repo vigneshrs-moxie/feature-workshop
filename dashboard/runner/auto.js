@@ -252,7 +252,8 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
       }
       return null;
     }
-    if (c?.state === 'queued' || c?.state === 'running') return { wait: 'checks' };
+    if (c?.state === 'queued') return { wait: 'checks-queued' }; // its turn behind other jobs' checks
+    if (c?.state === 'running') return { wait: 'checks' };
     if (c?.state === 'red') {
       if (await carryOn(job, needOf.red(gate, c.failed))) checks.again(job.dir, c.sha);
       return { ok: false };
@@ -1428,7 +1429,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
 
   /** Whether this job's go-ahead to PR #1 waits for its recording (as of the last pass). */
   function waitsForRecording(dir) { return waitingRecording.has(dir); }
-  /** What a job's go-ahead to PR #1 waited for on the last pass: 'recording', 'checks', or null. */
+  /** What a job's go-ahead to PR #1 waited for on the last pass: 'recording', 'checks' (running), 'checks-queued', or null. */
   function waitsFor(dir) { return waitingRecording.get(dir) ?? null; }
 
   return { pass, onPermission, cardGone, leftCard, handlingCard, waitsForRecording, waitsFor, stopWith: (job, hit) => stop(job, hit) };

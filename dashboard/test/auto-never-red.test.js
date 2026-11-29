@@ -51,7 +51,7 @@ test('while the checks run the go-ahead waits: nobody is asked or told, and the 
     await u.pass();
     assert.deepEqual([u.asks, u.decides, u.carried, u.notes, u.rec.stopped], [[], [], [], [], null], state);
     assert.equal(u.auto.waitsForRecording('/jobs/a'), true, state);
-    assert.equal(u.auto.waitsFor('/jobs/a'), 'checks', state);
+    assert.equal(u.auto.waitsFor('/jobs/a'), state === 'queued' ? 'checks-queued' : 'checks', state);
   }
 });
 
@@ -125,4 +125,17 @@ test('a look that throws stops Auto, in words; with no workspace record or anoth
   const offState = unit({ looks: [{ state: 'off' }] });
   await offState.pass();
   assert.deepEqual(offState.decides, [4]);
+});
+
+test('a brief at the PR #1 step before PR #1 exists waits for the checks too; once PR #1 is open, nothing is looked at', async () => {
+  const u = unit({ looks: [{ state: 'running' }], over: { stage: 'pr1', gate: gate({ nextStage: 'pr2' }) } });
+  await u.pass();
+  assert.deepEqual([u.seen, u.decides, u.asks], [1, [], []]);
+  assert.equal(u.auto.waitsFor('/jobs/a'), 'checks');
+  u.looks = [{ state: 'red', failed: ['a.test.ts'] }];
+  await u.pass();
+  assert.equal(u.carried.length, 1);
+  const open = unit({ looks: [{ state: 'red', failed: ['a.test.ts'] }], over: { stage: 'pr1', prOpen: true, gate: gate({ nextStage: 'pr2' }) } });
+  await open.pass();
+  assert.equal(open.seen, 0);
 });
