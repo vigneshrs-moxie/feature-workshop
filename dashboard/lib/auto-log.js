@@ -268,7 +268,8 @@ const RECORDING_WHY = 200;
 export function recordingLine(recording) {
   const r = recording ?? { state: 'off' };
   if (r.state === 'off') return null;
-  if (r.state === 'done') return `${RECORDING_LINE}${r.passed} of ${r.total} lines recorded.`;
+  // The commit it was recorded at, short, when the recorder names one (only hex: part of what it says can be the job's).
+  if (r.state === 'done') return `${RECORDING_LINE}${r.passed} of ${r.total} lines recorded${/^[0-9a-f]{7,40}$/i.test(String(r.commit ?? '')) ? ` at ${String(r.commit).slice(0, 7).toLowerCase()}` : ''}.`;
   const why = prEscape(prText(text(r.reason).replace(/`/g, ''))).replace(/[.\s]+$/, '');
   return `${RECORDING_LINE}not made (${why.length > RECORDING_WHY ? `${cutAt(why, RECORDING_WHY - 1)}…` : why || 'it was not recorded'}).`;
 }

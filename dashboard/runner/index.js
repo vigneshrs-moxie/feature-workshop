@@ -1848,7 +1848,7 @@ export async function createRunner(config) {
     // Never the lane of a branch only guessed (ownLane); a job just starting has no record yet.
     const bySlug = new Map(list.map((f) => [f.slug, f]));
     return cards.map((c) => {
-      const waits = { pending: pending.filter((p) => p.slug === c.slug), handled: (id) => auto.handlingCard(id), recordingFirst: auto.waitsForRecording(bySlug.get(c.slug)?.dir) };
+      const waits = { pending: pending.filter((p) => p.slug === c.slug), handled: (id) => auto.handlingCard(id), recordingFirst: auto.waitsForRecording(bySlug.get(c.slug)?.dir), checksFirst: auto.waitsFor(bySlug.get(c.slug)?.dir) === 'checks' };
       // autoHas: what waits here is Auto's to answer, so nothing counts it as waiting for the person (lib/snapshot.js).
       return { ...c, ...(autoHas(c, waits) ? { autoHas: true } : {}), ...laneFor(c, { lane: ownLane(bySlug.get(c.slug) ?? c, flowLanes), ...waits }) };
     });

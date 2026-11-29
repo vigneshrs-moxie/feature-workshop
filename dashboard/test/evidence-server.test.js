@@ -1690,7 +1690,9 @@ test('two Auto recordings: the second waits its turn, and the place and Auto\'s 
     assert.deepEqual(w.steps, ['copy first-job', 'copied first-job', 'stopped first-job', 'copy next-job', 'copied next-job', 'stopped next-job']);
     assert.equal(w.door.testHolder(), null, 'let go at the end');
     assert.equal(w.door.waitsTurn('next-job'), false);
-    assert.deepEqual(await w.door.recordingState('next-job'), { state: 'done', passed: 1, total: 3 }, 'the stand-in records one of three lines');
+    const made = await w.door.recordingState('next-job');
+    assert.deepEqual({ ...made, commit: null }, { state: 'done', passed: 1, total: 3, commit: null }, 'the stand-in records one of three lines');
+    assert.match(made.commit, /^[0-9a-f]{7,40}$/, 'at the commit it recorded');
     onAutoOnly(await w.log());
   } finally { await w.done(); }
 });

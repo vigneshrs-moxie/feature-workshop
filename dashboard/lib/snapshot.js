@@ -55,7 +55,7 @@ export function groupCards(cards) {
 //   ready      a PR's checks passed and its approvals are in: merging is the next step
 // and two folded under the board: resting (nothing happening, nothing asked) and done.
 //
-// laneFor(card, { lane, pending, handled, recordingFirst }) → { lane, laneReason, paused? }. card: as boardCard builds it;
+// laneFor(card, { lane, pending, handled, recordingFirst, checksFirst }) → { lane, laneReason, paused? }. card: as boardCard builds it;
 // lane: the job's flow lane (lib/flow.js laneOf: pr1, pr2 with state, review and checks), if known;
 // pending: the job's pending permission and question cards (driver.pendingPermissions()). Every
 // reason is a plain sentence the card shows, so the lane is never told by its colour alone.
@@ -100,7 +100,7 @@ export function autoHas(card, { pending = [], handled = null } = {}) {
   return Boolean(cards.length || card.needsYou) && !leftToPerson(cards, handled);
 }
 
-export function laneFor(card, { lane = null, pending = [], handled = null, recordingFirst = false } = {}) {
+export function laneFor(card, { lane = null, pending = [], handled = null, recordingFirst = false, checksFirst = false } = {}) {
   const needs = (laneReason) => ({ lane: 'needs-you', laneReason });
   if (card.closed) return { lane: 'done', laneReason: card.closed.as === 'dropped' ? 'Dropped' : 'Marked done' };
 
@@ -116,6 +116,8 @@ export function laneFor(card, { lane = null, pending = [], handled = null, recor
     // Its go-ahead to PR #1 waits for its recording (recordingFirst, runner/auto.js): not waiting for the person. In words:
     // the line it is on, else whether it waits its turn (waitingToTest) or is being made.
     const its = autoHas(card, { pending, handled });
+    // Or for the checks Starbase runs before PR #1 (checksFirst, runner/auto.js).
+    if (checksFirst && its) return { lane: 'working', laneReason: 'Starbase is running the checks' };
     if (recordingFirst && its) return { lane: 'working', laneReason: card.testing ? String(card.testing) : card.auto.waitingToTest === true ? 'Waiting for its turn to record' : 'Waiting for its recording' };
     if (its) return { lane: 'working', laneReason: `Auto is deciding: ${STAGE_WORDS[card.stage] ?? 'the next step'}` };
   }
@@ -139,6 +141,9 @@ export function laneFor(card, { lane = null, pending = [], handled = null, recor
 
   if (card.working || card.starting) {
     const doing = (Array.isArray(card.nowDoing) ? card.nowDoing : []).find((d) => d?.doing)?.doing;
+    // An Auto job carried on after red checks before PR #1: what failed, while it works on it.
+    const failed = card.auto?.on === true && Array.isArray(card.auto.checksFailed) ? card.auto.checksFailed : [];
+    if (failed.length && !card.starting) return { lane: 'working', laneReason: `Checks failed: ${failed.slice(0, 3).join(', ')}${failed.length > 3 ? ` and ${failed.length - 3} more` : ''}` };
     return { lane: 'working', laneReason: doing ? String(doing) : card.starting ? 'Starting the job' : 'The crew is at work' };
   }
   if (card.limitPaused) {

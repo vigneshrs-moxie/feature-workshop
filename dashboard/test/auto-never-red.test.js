@@ -51,6 +51,7 @@ test('while the checks run the go-ahead waits: nobody is asked or told, and the 
     await u.pass();
     assert.deepEqual([u.asks, u.decides, u.carried, u.notes, u.rec.stopped], [[], [], [], [], null], state);
     assert.equal(u.auto.waitsForRecording('/jobs/a'), true, state);
+    assert.equal(u.auto.waitsFor('/jobs/a'), 'checks', state);
   }
 });
 
@@ -61,6 +62,11 @@ test('green: the decisions file is written once, then the Approver is asked as t
   await u.pass();
   assert.deepEqual([u.decisions, u.asks, u.decides], [['a'], ['a'], [4]]);
   assert.equal(u.bodies[0].note, `Why: Fine.\n${AUTO_MARK}`);
+  // What a red named before is taken off the record once green.
+  const was = unit({ looks: [{ state: 'green' }] });
+  was.rec = { ...was.rec, carry: { total: 1, stage: 'review', mark: 'm', here: 1, idle: false, red: 1, failed: ['a.test.ts'] } };
+  await was.pass();
+  assert.deepEqual(was.rec.carry, { total: 1, stage: 'review', mark: 'm', here: 1, idle: false, red: 1 });
   const bad = unit({ looks: [{ state: 'green' }] });
   bad.decisionsThrow = true;
   await bad.pass();
@@ -76,6 +82,7 @@ test('red: Carry on with the names, the commit is let go to run again; the third
   assert.match(u.carried[0], /These checks failed on the branch: .*a\.test\.ts/);
   assert.deepEqual(u.again, [['a', SHA]]);
   assert.equal(u.rec.carry.red, 1);
+  assert.deepEqual(u.rec.carry.failed, ['a.test.ts', 'src/b.ts TS2322'], 'for the card');
   u.mark = 'm2'; u.over.gate = gate({ briefNumber: 5 });
   await u.pass();
   assert.equal(u.rec.carry.red, 2);

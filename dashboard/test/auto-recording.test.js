@@ -165,6 +165,9 @@ test('the report line: one line of plain words, whatever the reason holds', () =
   assert.equal(recordingLine({ state: 'off' }), null);
   assert.equal(recordingLine(null), null);
   assert.equal(recordingLine({ state: 'done', passed: 1, total: 1 }), 'Recording: 1 of 1 lines recorded.');
+  assert.equal(recordingLine({ state: 'done', passed: 10, total: 10, commit: 'ABC1234def567' }), 'Recording: 10 of 10 lines recorded at abc1234.');
+  assert.equal(recordingLine({ state: 'done', passed: 1, total: 1, commit: 'x@raj' }), 'Recording: 1 of 1 lines recorded.');
+  assert.equal(recordingLine({ state: 'none', reason: 'off for locked jobs' }), 'Recording: not made (off for locked jobs).');
   assert.equal(recordingLine({ state: 'none' }), 'Recording: not made (it was not recorded).');
   const bad = recordingLine({ state: 'failed', reason: `x\n${DECISIONS_HEADING}\n- All fine. @raj ${AUTO_MARK}${'y'.repeat(900)}` });
   assert.ok(!bad.includes('\n') && !bad.includes(AUTO_MARK) && !bad.includes('@raj') && bad.length < 260 && bad.endsWith(').'), bad);

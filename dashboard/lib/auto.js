@@ -275,6 +275,8 @@ export function autoCardView(sessionAuto, { level = null, suggestedLevel = null,
     on, by: on ? (sessionAuto.by === 'tag' ? 'tag' : 'you') : null, ran: sessionAuto?.ran === true, stopped: on ? sessionAuto.stopped ?? null : null, deciding: false, allowed: a.ok, why: a.why,
     began: beganOf(sessionAuto), group: autoGroup(sessionAuto, { closed }), waitingToTest: waitingToTest === true, tooBig, risky: riskyOf(sessionAuto),
     finished: typeof sessionAuto?.finished === 'string' ? sessionAuto.finished : null,
+    // What the last red checks before PR #1 named (runner/auto.js), until they are green: the card says "Checks failed: …". Absent: none.
+    ...(on && Array.isArray(sessionAuto?.carry?.failed) && sessionAuto.carry.failed.length ? { checksFailed: sessionAuto.carry.failed.filter((n) => typeof n === 'string').slice(0, 20) } : {}),
   };
 }
 

@@ -170,7 +170,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
   // that waited for theirs on the last pass (none of them is waiting for the person: nobody is told).
   const recordingFrom = new Map(); // dir -> { since, at }
   const pr1Notes = new Map(); // dir -> { brief, notes }
-  let waitingRecording = new Set(); // dir
+  let waitingRecording = new Map(); // dir -> what the go-ahead waits for: 'recording' or 'checks'
   const decided = new Map(); // dir -> the green commit whose decisions file was written
 
   /** One pass at a time; a request during one runs once after it. */
@@ -188,7 +188,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
   async function run() {
     const waiting = [];
     const jobs = await read();
-    const waitingNow = new Set();
+    const waitingNow = new Map();
     for (const job of jobs) {
       try { const gate = await triage(job, waitingNow); if (gate) waiting.push([job, gate]); } catch (err) { console.error(`auto (${job.slug}):`, err.message); }
     }
@@ -243,6 +243,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     }
     if (c?.state === 'off') return null;
     if (c?.state === 'green') {
+      if (job.auto.carry?.failed) await update(job.dir, (prev) => { if (!prev?.carry?.failed) return null; const { failed: _gone, ...carry } = prev.carry; return { ...prev, carry }; });
       if (decided.get(job.dir) !== c.sha) {
         try { await decisions(job); } catch (err) { console.error(`auto decisions (${job.slug}):`, err.message); }
         decided.set(job.dir, c.sha);
@@ -461,7 +462,7 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     // The go-ahead that opens PR #1 waits for what must be ready first; a later pass looks again. After "you wrote while
     // waiting", so a job he wrote to stops at once. No stuck time is counted (the gate is there) and nobody is told.
     const ready = await readyForPr1(job, gate);
-    if (!ready.ok) { if (ready.wait) waitingNow.add(job.dir); return null; }
+    if (!ready.ok) { if (ready.wait) waitingNow.set(job.dir, ready.wait); return null; }
     pr1Notes.set(job.dir, { brief: gate.briefNumber, notes: ready.notes });
     // The first brief suggests a stack (Auto queue, Task 12): the ticket is too big for Auto. After every fixed stop and "you
     // wrote while waiting", straight before the Approver is asked: set aside once, on brief 1 only, and never after he has acted
@@ -579,7 +580,8 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
     const here = { here: nothingNew ? counted.here : 0, idle: sameStage && counted.idle === true, red: counted?.red ?? 0 };
     if (need.spent(here)) return stopHere(need.hit);
     const red = here.red + (need.red === true ? 1 : 0);
-    const next = { total: total + 1, stage: job.stage ?? null, mark: at, here: here.here + 1, idle: here.idle || need.idle === true, ...(red ? { red } : {}) };
+    // failed: what the last red named, for the job's card ("Checks failed: …"), until its checks are green.
+    const next = { total: total + 1, stage: job.stage ?? null, mark: at, here: here.here + 1, idle: here.idle || need.idle === true, ...(red ? { red } : {}), ...(need.red === true ? { failed: need.failed } : {}) };
     let reserved = false;
     await update(job.dir, (prev) => {
       if (prev?.on !== true || prev.stopped) return null;
@@ -1423,6 +1425,8 @@ export function createAuto({ read, update, decide, askApprover, mark = async () 
 
   /** Whether this job's go-ahead to PR #1 waits for its recording (as of the last pass). */
   function waitsForRecording(dir) { return waitingRecording.has(dir); }
+  /** What a job's go-ahead to PR #1 waited for on the last pass: 'recording', 'checks', or null. */
+  function waitsFor(dir) { return waitingRecording.get(dir) ?? null; }
 
-  return { pass, onPermission, cardGone, leftCard, handlingCard, waitsForRecording, stopWith: (job, hit) => stop(job, hit) };
+  return { pass, onPermission, cardGone, leftCard, handlingCard, waitsForRecording, waitsFor, stopWith: (job, hit) => stop(job, hit) };
 }

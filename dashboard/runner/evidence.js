@@ -711,7 +711,7 @@ export function evidenceRunner({ jobs, local, state, events, on, demo = false, e
       const commit = await reportCommit(f.dir);
       const ev = await readEvidence(f.dir);
       if (commit && ev?.commit && (ev.commit.startsWith(commit) || commit.startsWith(ev.commit))) {
-        return { state: 'done', passed: ev.criteria.filter((c) => c.status === 'passed').length, total: ev.criteria.length };
+        return { state: 'done', passed: ev.criteria.filter((c) => c.status === 'passed').length, total: ev.criteria.length, commit: ev.commit };
       }
       const p = problems.get(f.slug);
       if (p && p.commit === commit) return p.waiting ? { state: 'queued' } : { state: 'failed', reason: p.message.split(': ')[0] };

@@ -176,6 +176,11 @@ test('lanes: the four lanes and the two under the board, in order', () => {
 
 test('lanes: Working is a job the Foreman or the crew is at, with what it is doing in words', () => {
   assert.deepEqual(laneFor(card({ working: true, nowDoing: [{ who: 'feature-implementer', doing: 'Writing step 3 of 6' }] })), { lane: 'working', laneReason: 'Writing step 3 of 6' });
+  // Never past red (hands-off Auto): the checks before PR #1 run, or failed and the crew works on them.
+  const autoOn = { on: true, stopped: null };
+  assert.deepEqual(laneFor(card({ auto: { ...autoOn, checksFailed: ['a.test.ts', 'b.ts TS2322', 'c', 'd', 'e'] }, working: true, nowDoing: [{ doing: 'Writing step 3 of 6' }] })), { lane: 'working', laneReason: 'Checks failed: a.test.ts, b.ts TS2322, c and 2 more' });
+  assert.deepEqual(laneFor(card({ auto: { ...autoOn, checksFailed: ['a.test.ts'] }, working: true })), { lane: 'working', laneReason: 'Checks failed: a.test.ts' });
+  assert.deepEqual(laneFor(card({ auto: { on: false, checksFailed: ['a.test.ts'] }, working: true })).laneReason, 'The crew is at work');
   assert.deepEqual(laneFor(card({ working: true })), { lane: 'working', laneReason: 'The crew is at work' });
   assert.deepEqual(laneFor(card({ starting: true })), { lane: 'working', laneReason: 'Starting the job' });
 });
@@ -299,6 +304,7 @@ test('an Auto job whose go-ahead to PR #1 waits for its recording is working, wi
   }
   // Stopped, or Auto off: the wait for the recording says nothing.
   const stopped = { reason: 'the plan adds a migration', rule: 'database', at: '2026-11-10T09:30:00.000Z' };
+  assert.deepEqual(at({}, { recordingFirst: true, checksFirst: true }), { lane: 'working', laneReason: 'Starbase is running the checks' });
   assert.deepEqual(laneFor(card({ needsYou: true, waitingFor: 'approval', stage: 'implement', auto: { ...auto, stopped } }), { recordingFirst: true }), { lane: 'needs-you', laneReason: 'Auto stopped: the plan adds a migration' });
   assert.deepEqual(laneFor(card({ needsYou: true, waitingFor: 'approval', stage: 'implement', auto: { ...auto, on: false } }), { recordingFirst: true }), { lane: 'needs-you', laneReason: 'Waiting for your go-ahead on the build' });
 });
