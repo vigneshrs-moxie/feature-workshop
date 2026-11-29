@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PRODUCT, stateDirFor } from './state.js';
 import { writeFileAtomic } from './atomic-write.js';
+import { inPlace } from './plain-read.js';
 import { cleanTicketText } from './ticket-file.js';
 import { AUTO_MARK } from './auto.js';
 import { DECISIONS_HEADING, PR1_ONLY_LINE, RECORDING_LINE } from './auto-log.js';
@@ -525,21 +526,30 @@ export function indexText({ files = [], general = [] } = {}) {
   return out.join('\n');
 }
 
-// The .md files in a folder that are plain files (no links, no index), with their text.
-async function markdownFiles(dir, prefix = '') {
+// The .md files in a folder that are plain files (no links, no index), with their text. root: a locked job's worktree, whose
+// files are each opened with no link followed and never waited on (lib/plain-read.js inPlace); one that isn't plain is left out.
+async function markdownFiles(dir, prefix = '', root = null) {
   let list = [];
   try { list = await fs.readdir(dir, { withFileTypes: true }); } catch { return []; }
   const out = [];
   for (const d of list) {
     if (!d.isFile() || !/\.md$/i.test(d.name) || d.name.startsWith('.') || isIndexName(d.name)) continue;
-    out.push({ name: `${prefix}${d.name}`, text: await fs.readFile(path.join(dir, d.name), 'utf8') });
+    let text = null;
+    try { text = root ? inPlace(root, path.join(dir, d.name)) : await fs.readFile(path.join(dir, d.name), 'utf8'); } catch (err) { if (!root) throw err; }
+    if (text !== null) out.push({ name: `${prefix}${d.name}`, text });
   }
   return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 // Write a plain file by a temp file and a rename, only when the text changed; never through a link
 // or over anything but a plain file. Returns { file, text, changed }.
-async function writePlain(file, text) {
+async function writePlain(file, text, root = null) {
+  if (root) {
+    const now = inPlace(root, file);
+    if (now === text) return { file, text, changed: false };
+    inPlace(root, file, text);
+    return { file, text, changed: true };
+  }
   const st = await fs.lstat(file).catch(() => null);
   if (st && !st.isFile()) throw Object.assign(new Error(`${file} isn’t a plain file, so it was left alone.`), { plain: true });
   const now = st ? await fs.readFile(file, 'utf8') : null;
@@ -552,9 +562,9 @@ async function writePlain(file, text) {
  * Rebuild dir/README.md (dir is the decisions folder itself, like <repo>/docs/decisions) from every
  * dir/*.md and dir/general/*.md except README.md. Returns { file, text, changed }.
  */
-export async function renderIndex(dir) {
-  const text = indexText({ files: await markdownFiles(dir), general: await markdownFiles(path.join(dir, GENERAL_FOLDER), `${GENERAL_FOLDER}/`) });
-  return writePlain(path.join(dir, INDEX_FILE), text);
+export async function renderIndex(dir, { root = null } = {}) {
+  const text = indexText({ files: await markdownFiles(dir, '', root), general: await markdownFiles(path.join(dir, GENERAL_FOLDER), `${GENERAL_FOLDER}/`, root) });
+  return writePlain(path.join(dir, INDEX_FILE), text, root);
 }
 
 // ---------- Writing the copy into a worktree ----------
@@ -636,15 +646,20 @@ const refuse = (code, reason) => ({ ok: false, code, reason });
  * { file, index } }, or { ok: false, code, reason } with the reason in plain words: no ticket,
  * no decisions.md, not a git checkout, the folder is ignored, or something in the way.
  */
-export async function writeRepoCopy({ jobDir, worktree, ticket = null } = {}) {
+export async function writeRepoCopy({ jobDir, worktree, ticket = null, locked = false } = {}) {
   if (!jobDir || !worktree) return refuse('missing', 'Say which job and which worktree.');
-  const status = await readJson(path.join(jobDir, 'status.json'));
+  // A locked job (Starbase writes it, before PR #1): the job folder's files and the worktree's are opened with no link followed
+  // and never waited on (lib/plain-read.js inPlace), and the folders made are checked to be where they say.
+  const ownText = (file) => { try { return inPlace(jobDir, file, null, { max: 4 * 1024 * 1024 }); } catch { return null; } };
+  let status = null;
+  if (locked) { try { status = JSON.parse(ownText(path.join(jobDir, 'status.json')) ?? 'null'); } catch { status = null; } } else status = await readJson(path.join(jobDir, 'status.json'));
   const t = ticketOf(ticket, status, path.basename(jobDir));
   const name = repoFileName({ ticketKey: t.key, title: t.title, slug: path.basename(jobDir) });
   if (!name) return refuse('no-ticket', 'This job has no ticket, so its decisions aren’t written into the repository: only a job for a ticket gets a file in docs/decisions/.');
   const src = path.join(jobDir, DECISIONS_FILE);
-  const srcStat = await fs.lstat(src).catch(() => null);
-  if (!srcStat?.isFile()) return refuse('no-file', 'This job has no decisions.md yet. It is written after the first gate.');
+  const srcText = locked ? ownText(src) : null;
+  const srcStat = locked ? null : await fs.lstat(src).catch(() => null);
+  if (locked ? srcText === null : !srcStat?.isFile()) return refuse('no-file', 'This job has no decisions.md yet. It is written after the first gate.');
   const wtStat = await fs.stat(worktree).catch(() => null);
   if (!wtStat?.isDirectory()) return refuse('not-git', `${worktree} isn’t a folder, so there is nowhere to write the decisions.`);
   const top = await git(worktree, ['rev-parse', '--show-toplevel']);
@@ -663,9 +678,13 @@ export async function writeRepoCopy({ jobDir, worktree, ticket = null } = {}) {
   if (ignored.code !== 1) return refuse('git', `Git couldn’t say whether docs/decisions/ is ignored there: ${oneLine(ignored.err) || 'no reason given'}.`);
   const dir = folders.at(-1);
   for (const f of folders) await fs.mkdir(f).catch((err) => { if (err.code !== 'EEXIST') throw err; });
+  if (locked) {
+    const real = await fs.realpath(root).catch(() => null);
+    if (!real || (await fs.realpath(dir).catch(() => null)) !== path.join(real, ...REPO_FOLDER.split('/'))) return refuse('in-the-way', `${dir} isn’t a plain folder, so nothing was written.`);
+  }
   try {
-    const file = await writePlain(path.join(dir, name), withoutAgentNotes(await fs.readFile(src, 'utf8')));
-    const index = await renderIndex(dir);
+    const file = await writePlain(path.join(dir, name), withoutAgentNotes(locked ? srcText : await fs.readFile(src, 'utf8')), locked ? root : null);
+    const index = await renderIndex(dir, { root: locked ? root : null });
     return { ok: true, name, file: file.file, index: index.file, paths: rel, changed: { file: file.changed, index: index.changed } };
   } catch (err) {
     if (err?.plain) return refuse('in-the-way', err.message);

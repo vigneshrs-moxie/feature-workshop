@@ -138,6 +138,40 @@ test('with docs/decisions/ tracked it writes the file and the index, and stages 
   assert.deepEqual(again.changed, { file: false, index: false });
 });
 
+test('locked (Starbase writes it for a locked job): the same files, and a link or a pipe anywhere is never followed or waited on', { skip: process.platform !== 'darwin' && 'macOS only' }, async () => {
+  const wt = repo();
+  const { dir } = job();
+  const r = await writeRepoCopy({ jobDir: dir, worktree: wt, locked: true });
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(fs.readFileSync(r.file, 'utf8'), withoutAgentNotes(DECISIONS));
+  assert.match(fs.readFileSync(r.index, 'utf8'), /ORBIT-0479-feedback-api\.md/);
+  assert.deepEqual((await writeRepoCopy({ jobDir: dir, worktree: wt, locked: true })).changed, { file: false, index: false });
+  // The job's decisions.md swapped for a link to a secret: nothing of it goes into the worktree.
+  const secret = path.join(tmp('gc-o-secret-'), 'key');
+  fs.writeFileSync(secret, 'made-up secret');
+  const s = job({ features: tmp('gc-o-features-') });
+  fs.rmSync(path.join(s.dir, 'decisions.md'));
+  fs.symlinkSync(secret, path.join(s.dir, 'decisions.md'));
+  const wt2 = repo();
+  assert.equal((await writeRepoCopy({ jobDir: s.dir, worktree: wt2, locked: true })).code, 'no-file');
+  // docs/decisions a link elsewhere: nothing written there.
+  const wt3 = repo();
+  const away = tmp('gc-o-away-');
+  fs.mkdirSync(path.join(wt3, 'docs'));
+  fs.symlinkSync(away, path.join(wt3, 'docs', 'decisions'));
+  const r3 = await writeRepoCopy({ jobDir: dir, worktree: wt3, locked: true });
+  assert.equal(r3.ok, false);
+  assert.deepEqual(fs.readdirSync(away), []);
+  // The index file a link, another file a pipe: refused, and nothing waits.
+  const wt4 = repo();
+  fs.mkdirSync(path.join(wt4, 'docs', 'decisions'), { recursive: true });
+  fs.symlinkSync(secret, path.join(wt4, 'docs', 'decisions', 'README.md'));
+  execFileSync('mkfifo', [path.join(wt4, 'docs', 'decisions', 'other.md')]);
+  const r4 = await writeRepoCopy({ jobDir: dir, worktree: wt4, locked: true });
+  assert.equal(r4.ok, false);
+  assert.equal(fs.readFileSync(secret, 'utf8'), 'made-up secret');
+});
+
 test('the ticket comes from the argument, status.json or the slug; no ticket, no file, no checkout are refused', async () => {
   const wt = repo();
   // status.json without a ticket, a slug made from one: the slug's key, the job's title.

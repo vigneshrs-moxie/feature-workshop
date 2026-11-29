@@ -2577,7 +2577,7 @@ export async function createRunner(config) {
     decisions: async (job) => {
       const f = await jobOf(job.slug);
       await writeDecisions(f);
-      const r = await writeRepoCopy({ jobDir: f.dir, worktree: workspaceOf(f.auto ?? job.auto).worktree });
+      const r = await writeRepoCopy({ jobDir: f.dir, worktree: workspaceOf(f.auto ?? job.auto).worktree, locked: true });
       if (!r.ok && r.code !== 'no-ticket') console.warn(`Auto: the decisions file of ${f.slug} was not written into its worktree: ${r.reason}`);
     },
     raiseLevel: async (job, level) => {
