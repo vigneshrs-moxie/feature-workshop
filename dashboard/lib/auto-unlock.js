@@ -1,0 +1,176 @@
+// A clean worktree when the lock drops (hands-off Auto, final review). What locked code leaves in its worktree must never run
+// unlocked: a gitignored hook file, a program planted in node_modules/.bin, a rebase left half done with exec lines in it, a
+// HEAD that names main. So when a locked job's Auto ends, Starbase swaps the job's worktree for a fresh one before anything
+// runs there unlocked:
+//
+//   1. the job's branch is read from git's own files: a plain commit (a loose file of one line, or packed-refs), never a link
+//      or a ref that names another, and the recorded base must be in its history (a rebase onto a newer main keeps it there);
+//   2. the old folder is renamed aside into Starbase's state folder, <stateDir>/locked-leftovers/<slug>-<time>/folder, and the
+//      worktree's git record (.git/worktrees/<id>, with its HEAD, index and any rebase, merge or sequencer state) goes with
+//      it, as git-record. Nothing is deleted; no link is followed (a rename moves the name, never what it points at); the
+//      state folder is on the same volume, or the rename fails and nothing moved;
+//   3. a fresh worktree is made at the same path on the job's branch at its tip, with git's hooks, fsmonitor and submodules
+//      off, so it holds only the branch's tracked files. A folder that is gone already (the job was closed with its
+//      worktree removed) is not made again: only a record left behind goes aside.
+//
+// Committed work is never lost: the branch's ref is only read. Work not committed is in the old folder, kept. Where the ruling
+// said `git worktree prune`, the record is moved aside instead: prune would delete it (and every other stale record the person
+// has), and the record is the only place a commit made on a detached HEAD is still named.
+//
+// Anything that can't be told is a throw, in words for the person, and the caller keeps the job locked. When the fresh
+// worktree can't be made, what was moved is put back if it can be (the old folder, then its record), so the job is as it was.
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { isJobBranch } from './auto-worktree.js';
+import { runGit } from './git.js';
+
+/** The folder in Starbase's state folder that keeps what a locked job left in its worktree. */
+export const LEFTOVERS_DIR = 'locked-leftovers';
+
+const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', '-c', 'submodule.recurse=false', '-c', 'safe.bareRepository=explicit'];
+const SHA = /^[0-9a-f]{40}$/;
+const SLOW_MS = 180_000;
+const NAME = /^[A-Za-z0-9][\w.-]{0,99}$/;
+
+const fail = (why) => { throw new Error(why); };
+const lstat = (p) => { try { return fs.lstatSync(p); } catch (err) { if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null; throw err; } };
+const real = (p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
+
+/** git's own environment without anything that names another repository, and with no prompt. */
+function gitEnv() {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/.test(k)));
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
+}
+
+/** A small plain file's one line (no link, no pipe), or null. */
+function lineOf(file) {
+  const st = lstat(file);
+  if (!st?.isFile() || st.size > 4096) return null;
+  const text = fs.readFileSync(file, 'utf8').replace(/\r?\n$/, '');
+  return text.includes('\n') ? null : text;
+}
+
+/**
+ * The job's branch, read from git's files with no git: a loose ref that is a plain file of one commit, in plain folders, or
+ * a packed-refs line (locked code can't write packed-refs). A link, a ref that names another ref, or anything else: null.
+ */
+export function plainBranchTip(gitCommonDir, branch) {
+  const parts = branch.split('/');
+  let at = path.join(gitCommonDir, 'refs', 'heads');
+  for (const p of parts.slice(0, -1)) {
+    at = path.join(at, p);
+    const st = lstat(at);
+    if (st === null) { at = null; break; }
+    if (!st.isDirectory()) return null;
+  }
+  const file = path.join(gitCommonDir, 'refs', 'heads', ...parts);
+  const st = at === null ? null : lstat(file);
+  if (st !== null) {
+    const line = lineOf(file);
+    return line !== null && SHA.test(line) ? line : null;
+  }
+  const packed = lstat(path.join(gitCommonDir, 'packed-refs'));
+  if (!packed?.isFile() || packed.size > 64 * 1024 * 1024) return null;
+  const line = fs.readFileSync(path.join(gitCommonDir, 'packed-refs'), 'utf8').split('\n').find((l) => l.slice(41) === `refs/heads/${branch}`);
+  return line && SHA.test(line.slice(0, 40)) ? line.slice(0, 40) : null;
+}
+
+/** A name for now that a folder can carry: 2026-11-28T10-15-00-000Z. */
+const stamp = (now) => now.toISOString().replace(/[:.]/g, '-');
+
+/** A new folder of Starbase's own under the leftovers folder; never an existing one. */
+function newAside(stateDir, slug, now) {
+  const top = path.join(stateDir, LEFTOVERS_DIR);
+  fs.mkdirSync(top, { recursive: true, mode: 0o700 });
+  const st = lstat(top);
+  if (!st?.isDirectory() || real(top) !== path.resolve(top)) fail(`${top} is not a plain folder of Starbase's.`);
+  for (let i = 0; i < 100; i++) {
+    const dir = path.join(top, `${slug}-${stamp(now)}${i ? `-${i}` : ''}`);
+    try { fs.mkdirSync(dir, { mode: 0o700 }); return dir; } catch (err) { if (err?.code !== 'EEXIST') throw err; }
+  }
+  return fail('Starbase could not find a free name for the folder that keeps what was left.');
+}
+
+/** What a failed git said, on one line. */
+function said(err) {
+  if (err?.killed) return 'it took too long';
+  const line = String(err?.stderr || err?.message || err || '').split('\n').map((l) => l.trim()).find(Boolean) ?? 'it failed';
+  return line.replace(/^(fatal|error):\s*/i, '').slice(0, 300).replace(/[.\s]+$/, '');
+}
+
+/**
+ * Swaps a locked job's worktree for a fresh one (see the top of this file). in:
+ *   workspace   the job's, from its record (lib/auto.js workspaceOf): { worktree, branch, base, gitDir, gitCommonDir }
+ *   stateDir    Starbase's state folder (the leftovers go in it)        slug   the job's name, for the folder's name
+ *   now         a Date                                                  git    lib/git.js runGit
+ * out: { aside (the folder that keeps the old worktree and its record), tip (the branch's commit), gitDir (the new record;
+ * null with gone: true when the folder was gone and nothing was made) }.
+ * Throws an Error whose message is for a person.
+ */
+export async function freshWorktree({ workspace, stateDir, slug, now = new Date(), git = runGit }) {
+  const { worktree, branch, base, gitDir, gitCommonDir } = workspace ?? {};
+  for (const p of [worktree, gitDir, gitCommonDir, stateDir]) if (typeof p !== 'string' || !path.isAbsolute(p)) fail('Starbase\'s record of the job\'s worktree is not whole.');
+  if (!isJobBranch(branch) || !SHA.test(String(base))) fail('Starbase\'s record of the job\'s branch is not whole.');
+  if (typeof slug !== 'string' || !NAME.test(slug)) fail('The job\'s name can\'t be used for a folder\'s name.');
+  if (path.basename(gitCommonDir) !== '.git' || !lstat(gitCommonDir)?.isDirectory() || real(gitCommonDir) !== gitCommonDir) fail('The job\'s repository is not where Starbase recorded it.');
+  const main = path.dirname(gitCommonDir);
+  const env = gitEnv();
+  const run = async (dir, args) => String((await git(['-C', dir, ...SAFE, ...args], { timeout: SLOW_MS, env, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })).stdout ?? '');
+
+  // 1. The branch: plain, a commit, with the recorded base in its history.
+  const tip = plainBranchTip(gitCommonDir, branch);
+  if (!tip) fail(`The branch ${branch} is not a plain branch (it is missing, a link, or names another ref).`);
+  let kind = '';
+  try { kind = (await run(main, ['cat-file', '-t', tip])).trim(); } catch { kind = ''; }
+  if (kind !== 'commit') fail(`The branch ${branch} does not point at a commit.`);
+  try { await run(main, ['merge-base', '--is-ancestor', base, tip]); } catch { fail(`The branch ${branch} does not start from the commit the job was made from, so it may not be the job's.`); }
+
+  // 2. What is there: the folder (a plain folder, or gone) and the record (a plain folder in the repository's worktrees).
+  const folder = lstat(worktree);
+  if (folder && !folder.isDirectory()) fail(`What is at ${worktree} is not a plain folder.`);
+  if (real(path.dirname(worktree)) !== path.dirname(worktree)) fail(`The folder that holds ${worktree} is not where Starbase recorded it.`);
+  if (path.dirname(gitDir) !== path.join(gitCommonDir, 'worktrees')) fail('The worktree\'s git record is not in the repository.');
+  const record = lstat(gitDir);
+  if (record && !record.isDirectory()) fail('The worktree\'s git record is not a plain folder.');
+
+  // 3. Aside, renames only: the folder, then its record. A rename that fails puts back what moved before it.
+  const aside = newAside(stateDir, slug, now);
+  const moved = [];
+  const putBack = () => { for (const [from, to] of moved.reverse()) { try { if (!lstat(from)) fs.renameSync(to, from); } catch { /* left where it is; the words say so */ } } };
+  try {
+    if (folder) { fs.renameSync(worktree, path.join(aside, 'folder')); moved.push([worktree, path.join(aside, 'folder')]); }
+    if (record) { fs.renameSync(gitDir, path.join(aside, 'git-record')); moved.push([gitDir, path.join(aside, 'git-record')]); }
+  } catch (err) {
+    putBack();
+    fail(`The job's worktree could not be moved aside (${err?.code === 'EXDEV' ? 'Starbase\'s state folder is on another disk' : said(err)}).`);
+  }
+
+  // The folder is gone already (closing the job removed it): nothing is made in its place; its record, if left, goes aside.
+  if (!folder) return { aside, tip, gitDir: null, gone: true };
+
+  // 4. A fresh worktree at the same path, on the branch at its tip: the branch's tracked files only.
+  try {
+    await run(main, ['worktree', 'add', worktree, branch]);
+  } catch (err) {
+    if (lstat(worktree)) { try { fs.renameSync(worktree, path.join(aside, 'fresh-failed')); } catch { /* the words say what is where */ } }
+    for (const n of fs.readdirSync(path.join(gitCommonDir, 'worktrees'))) {
+      const back = lineOf(path.join(gitCommonDir, 'worktrees', n, 'gitdir'));
+      if (back && path.dirname(path.resolve(gitCommonDir, 'worktrees', n, back)) === worktree && path.join(gitCommonDir, 'worktrees', n) !== gitDir) {
+        try { fs.renameSync(path.join(gitCommonDir, 'worktrees', n), path.join(aside, 'fresh-failed-record')); } catch { /* as above */ }
+      }
+    }
+    putBack();
+    fail(`A fresh worktree could not be made at ${worktree} (${said(err)}). What was there is ${lstat(worktree) ? 'back in place' : `in ${aside}`}.`);
+  }
+
+  // 5. As it is now: a plain folder, this repository's record, on the branch at its tip, with nothing but the checkout.
+  const pointer = lineOf(path.join(worktree, '.git'));
+  const newGitDir = pointer?.startsWith('gitdir: ') ? real(path.resolve(worktree, pointer.slice(8))) : null;
+  if (!newGitDir || path.dirname(newGitDir) !== path.join(gitCommonDir, 'worktrees')) fail(`The fresh worktree at ${worktree} does not point at this repository.`);
+  if ((await run(worktree, ['symbolic-ref', 'HEAD']).catch(() => '')).trim() !== `refs/heads/${branch}`) fail(`The fresh worktree at ${worktree} is not on the branch ${branch}.`);
+  if ((await run(worktree, ['rev-parse', 'HEAD']).catch(() => '')).trim() !== tip) fail(`The fresh worktree at ${worktree} is not at the branch's commit.`);
+  if ((await run(worktree, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=all']).catch(() => 'x')).trim() !== '') fail(`The fresh worktree at ${worktree} has more in it than the checkout.`);
+  return { aside, tip, gitDir: newGitDir };
+}

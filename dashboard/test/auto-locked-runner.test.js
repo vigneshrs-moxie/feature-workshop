@@ -312,3 +312,66 @@ test('Try it\'s Set up on a locked job while Auto is on: refused unless "Record 
   await w.handle({ type: 'auto', slug: SLUG, on: false });
   await assert.doesNotReject(w.handle({ type: 'try-it', slug: SLUG, action: 'env' }).catch((err) => { if (/Switch Auto off/.test(err.message)) throw err; }));
 });
+
+test('when Auto ends, the worktree is swapped for a fresh one on the branch before anything runs there unlocked: what was planted goes aside, never deleted', only, async (t) => {
+  const w = await world(t);
+  await w.start();
+  await w.idle();
+  const place = path.join(w.root, SLUG);
+  const rec = w.record();
+  // What locked code could leave: an ignored hook, a planted program, a rebase with an exec line, HEAD at main, and work.
+  await fs.writeFile(path.join(place, 'work.txt'), 'committed\n');
+  w.g(place, 'add', 'work.txt'); w.g(place, 'commit', '-qm', 'the work');
+  const tip = w.g(place, 'rev-parse', 'HEAD');
+  await fs.mkdir(path.join(place, '.husky', '_'), { recursive: true });
+  await fs.writeFile(path.join(place, '.husky', '_', 'pre-commit'), '#!/bin/sh\necho planted\n', { mode: 0o755 });
+  await fs.mkdir(path.join(place, 'node_modules', '.bin'), { recursive: true });
+  await fs.writeFile(path.join(place, 'node_modules', '.bin', 'next'), '#!/bin/sh\necho planted\n', { mode: 0o755 });
+  await fs.mkdir(path.join(rec.gitDir, 'rebase-merge'));
+  await fs.writeFile(path.join(rec.gitDir, 'rebase-merge', 'git-rebase-todo'), 'exec touch /tmp/never\n');
+  await fs.writeFile(path.join(rec.gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+  await w.handle({ type: 'auto', slug: SLUG, on: false });
+  const after = w.record();
+  assert.match(after.cleaned, /^\d{4}-/);
+  assert.equal(path.dirname(after.leftovers), path.join(w.dirs.state, 'locked-leftovers'));
+  assert.deepEqual((await fs.readdir(place)).sort(), ['.git', 'README.md', 'work.txt']);
+  assert.equal(w.g(place, 'symbolic-ref', 'HEAD'), `refs/heads/${rec.branch}`);
+  assert.equal(w.g(place, 'rev-parse', 'HEAD'), tip, 'committed work is there');
+  assert.ok(fsSync.existsSync(path.join(after.leftovers, 'folder', 'node_modules', '.bin', 'next')));
+  assert.ok(fsSync.existsSync(path.join(after.leftovers, 'git-record', 'rebase-merge', 'git-rebase-todo')));
+  assert.equal(fsSync.existsSync(path.join(after.gitDir, 'rebase-merge')), false);
+  // The next reply resumes in the same path, unlocked and clean.
+  await w.handle({ type: 'reply', slug: SLUG, text: 'Yours now.' });
+  await w.until(() => w.seen.length === 2, 'the second reply');
+  await w.idle();
+  assert.equal(w.seen[1].cwd, place);
+  assert.ok(w.seen[1].resume);
+  assert.equal('sandbox' in w.seen[1], false);
+  // On again: locked again, and the next off swaps again.
+  await w.handle({ type: 'auto', slug: SLUG, on: true });
+  assert.equal(w.record().cleaned, undefined);
+  await w.handle({ type: 'auto', slug: SLUG, on: false });
+  assert.notEqual(w.record().leftovers, after.leftovers);
+});
+
+test('a swap that fails keeps the job locked and tells the owner once', only, async (t) => {
+  const w = await world(t);
+  await w.start();
+  await w.idle();
+  const rec = w.record();
+  // The branch names another ref: refused, nothing moved.
+  await fs.writeFile(path.join(rec.gitCommonDir, 'refs', 'heads', ...rec.branch.split('/')), 'ref: refs/heads/main\n');
+  await fs.mkdir(path.join(rec.worktree, 'node_modules'), { recursive: true });
+  await w.handle({ type: 'auto', slug: SLUG, on: false });
+  const after = w.record();
+  assert.equal(after.cleaned, undefined);
+  assert.match(after.cleanFailed.why, /not a plain branch/);
+  assert.ok(fsSync.existsSync(path.join(rec.worktree, 'node_modules')), 'nothing moved');
+  await w.until(() => w.notes.some((n) => /could not clean this job's folder after Auto, so it stays locked: The branch/.test(JSON.stringify(n))), 'the notice');
+  // Still locked: the next reply runs in the lock.
+  await w.handle({ type: 'reply', slug: SLUG, text: 'Still locked?' });
+  await w.until(() => w.seen.length === 2, 'the second reply');
+  await w.idle();
+  assert.equal(w.seen[1].sandbox?.enabled, true);
+  assert.equal(w.notes.filter((n) => /could not clean/.test(JSON.stringify(n))).length, 1, 'told once');
+});

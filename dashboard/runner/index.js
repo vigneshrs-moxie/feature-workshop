@@ -62,8 +62,9 @@ import { proofStamp } from '../lib/proof.js';
 import { suggestLevel, changedPaths, diffSummary } from '../lib/levels.js';
 import { checkDiff, chooseLevel, ownLevelStands } from '../lib/auto-level.js';
 import { crewAgents, effortOf } from '../lib/auto-effort.js';
-import { AUTO_MARK, CARRY_ON_KIND, LOCKED_OFF, autoAllowed, autoCardView, autoOption, autoRecord, isWorking, lockedNow, pausedByYou, saysLocked, workspaceOf, wroteWhileWaiting } from '../lib/auto.js';
+import { AUTO_MARK, CARRY_ON_KIND, LOCKED_OFF, autoAllowed, autoCardView, autoOption, autoRecord, isWorking, lockedNow, needsUnlock, pausedByYou, saysLocked, workspaceOf, wroteWhileWaiting } from '../lib/auto.js';
 import { makeAutoWorktree } from '../lib/auto-worktree.js';
+import { freshWorktree } from '../lib/auto-unlock.js';
 import { NO_CHECKS, createAuto } from './auto.js';
 import { askApprover as askApproverLib, approverOptions, setApproverStateDir, approverEnv } from '../lib/approver.js';
 import { NAME_PROBLEM, NAME_TIMEOUT_MS, ownName, suggestName, validName } from '../lib/branch-name.js';
@@ -509,6 +510,8 @@ export async function createRunner(config) {
     let there = false;
     try { there = fs.lstatSync(w.worktree).isDirectory(); } catch { there = false; }
     if (!there) throw new HttpError(409, `This job's Foreman works in its own worktree, ${w.worktree}, and that folder is not there any more, so the conversation can't go on. Nothing was sent.`, { code: 'no-workspace' });
+    // Last, with nothing awaited after it: Starbase is swapping the folder for a fresh one (unlockJob), so no reply starts in it.
+    if (unlocking.has(dir)) throw new HttpError(409, 'Starbase is cleaning this job\'s folder after Auto. Try again in a moment. Nothing was sent.', { code: 'busy' });
     return { cwd: w.worktree, ...(lockedNow(record) ? { additionalDirectories: lockedDirs(w, dir) } : {}) };
   }
   /**
@@ -2371,6 +2374,63 @@ export async function createRunner(config) {
     return wasOn;
   }
 
+  // ---------- A clean worktree when the lock drops (lib/auto-unlock.js) ----------
+  // A locked job stays locked after its Auto ends (finished at PR #1, switched off, set aside, closed, restarted) until
+  // Starbase has swapped its worktree for a fresh one on its branch (lib/auto.js lockedNow, needsUnlock): what locked code
+  // left there (a gitignored hook, node_modules, a half-done rebase, a HEAD that names main) never runs unlocked. The swap runs
+  // under the job's Auto lock with no reply running, and no reply starts while it runs (workspacePlace). Done: the record gets
+  // cleaned (when) and leftovers (where the old folder went). Failed: cleanFailed { at, why }, the job stays locked, and the
+  // owner is told once; switching Auto on and off again tries again. A job that was never locked is never touched.
+  const unlocking = new Set();
+  const UNLOCK_FAILED = 'Starbase could not clean this job\'s folder after Auto, so it stays locked:';
+  /** Swaps one job's worktree if it needs it. { ok: true } when done or not needed, { later: true } while something runs in it, { ok: false, why } when it failed (marked and told). */
+  async function unlockJob(dir) {
+    if (unlocking.has(dir)) return { later: true };
+    unlocking.add(dir);
+    try {
+      return await autoLocked(dir, async () => {
+        const rec = (await state.sessionFor(dir))?.auto ?? null;
+        if (!needsUnlock(rec)) return { ok: true };
+        // A reply whose place was asked for before `unlocking` was set is listed within this turn: wait it out, then look.
+        await new Promise((r) => setImmediate(r));
+        const slug = path.basename(dir);
+        if (driver.activeRunFor({ featureDir: dir }) || local.busy(slug) || local_.evidence.holdsApp(slug)) return { later: true };
+        const at = new Date().toISOString();
+        try {
+          const w = workspaceOf(rec);
+          await local.stopServerAndWait(slug).catch(() => {}); // Try it's app runs from that folder
+          const out = await freshWorktree({ workspace: w, stateDir: state.dir, slug, now: new Date(at) });
+          await state.setSession(dir, { auto: { ...rec, cleaned: at, leftovers: out.aside, ...(out.gitDir ? { gitDir: out.gitDir } : {}), cleanFailed: null } });
+          await state.audit({ action: 'auto-unlocked', featureDir: dir, slug, leftovers: out.aside, tip: out.tip });
+          autoGitCache.delete(`worktrees\u0000${path.dirname(w.gitCommonDir)}`);
+          return { ok: true };
+        } catch (err) {
+          const why = String(err?.message ?? err).replace(/\s+/g, ' ').trim().slice(0, 400) || 'no reason given.';
+          await state.setSession(dir, { auto: { ...rec, cleanFailed: { at, why } } });
+          await state.audit({ action: 'auto-unlock-failed', featureDir: dir, slug, why });
+          tell({ level: 'needs', title: knownTitle.get(dir) ?? slug, body: `${UNLOCK_FAILED} ${why}`, slug, key: `auto-unlock-failed:${slug}:${at}` });
+          return { ok: false, why };
+        }
+      });
+    } finally {
+      unlocking.delete(dir);
+      invalidate();
+    }
+  }
+  let unlockRun = null;
+  /** Every job that needs its swap gets it, one after another; one pass at a time. Called with Auto's pass. */
+  function unlockPass() {
+    unlockRun ??= (async () => {
+      try {
+        for (const [dir, saved] of Object.entries(await state.allSessions())) {
+          if (!needsUnlock(saved?.auto) || restarting.has(dir) || closing.has(dir)) continue;
+          await unlockJob(dir).catch((err) => console.error(`unlock (${path.basename(dir)}):`, err.message));
+        }
+      } finally { unlockRun = null; }
+    })();
+    return unlockRun;
+  }
+
   // The Mac is kept awake while any open job's Auto is working (lib/awake.js): looked at by each pass, so at least
   // once a minute, and let go at the stop. Not in the demo (its jobs do no work) unless a test hands one in.
   const awake = config.awake && typeof config.awake === 'object' ? config.awake : DEMO || config.awake === false ? null : new Awake();
@@ -2601,7 +2661,7 @@ export async function createRunner(config) {
     // A record changed that other parts show: a reply in progress changes its permission mode, the pages fetch again.
     changed: () => { driver.applyModes().catch(() => {}); settingsChanged(); invalidate(); },
     // A job stopped or finished: its Auto start place is free, so a waiting tagged ticket starts now, not at the next Inbox poll.
-    freed: () => { invalidate(); runAutoStart(); },
+    freed: () => { invalidate(); runAutoStart(); unlockPass(); },
     // Auto is done with a card that still waits: it is the person's now, and the pages are told.
     left: (card) => { invalidate(); showPermission(card); },
   });
@@ -2697,7 +2757,7 @@ export async function createRunner(config) {
   driver.on('run', (run) => {
     // A reply ended: the job may now wait for your go-ahead (its card shows only once nothing runs).
     // A reply holds no Auto start place (the record alone does), but its end asks Auto start to look again: an extra look, not a freed place (F5).
-    if (!ACTIVE_RUN.has(run.status) && !endedRuns.has(run.id)) { endedRuns.add(run.id); setTimeout(() => { checkWaiting(); auto.pass(); runAutoStart(); }, 1000); }
+    if (!ACTIVE_RUN.has(run.status) && !endedRuns.has(run.id)) { endedRuns.add(run.id); setTimeout(() => { checkWaiting(); auto.pass(); runAutoStart(); unlockPass(); }, 1000); }
     if (run.status !== 'error' || toldErrors.has(run.id)) return;
     toldErrors.add(run.id);
     const problem = () => tell({ level: 'problem', title: run.title ?? run.slug, body: noticeBody({ stage: stageOfSlug(run.slug), what: 'The reply ended with an error. Open the job to see it.' }), slug: run.slug, key: `error:${run.id}` });
@@ -4054,6 +4114,8 @@ export async function createRunner(config) {
         // A closed or finished job is out of Auto, so reopening it does not start Auto again by itself. Switched off while
         // the job is still marked as closing, so an answer of Auto's on its way is refused at its last check (autoMaySend).
         try { await autoOff(f, 'close'); } catch (err) { console.warn(`Auto: ${f.slug} not switched off at close: ${err.message}`); }
+        // A locked job's folder is swapped for a fresh one (only its record goes aside when the folder was removed above).
+        await unlockJob(f.dir);
       } finally {
         closing.delete(f.dir);
       }
@@ -4164,7 +4226,12 @@ export async function createRunner(config) {
             // first tool call never runs under them; put back when the restart is undone.
             // Auto goes off only once no refusal can come any more (restartJob calls this just before it moves anything).
             // The job page's app is stopped here too, once no refusal can come, so a refusal leaves it running.
-            beforeMoves: async () => { await local.stopServerAndWait(f.slug); autoWasOn = await autoOff(f, 'restart'); },
+            beforeMoves: async () => {
+              await local.stopServerAndWait(f.slug); autoWasOn = await autoOff(f, 'restart');
+              // A locked job's folder is swapped for a fresh one before the restart moves it aside, or the restart stops here.
+              const u = await unlockJob(f.dir);
+              if (u.ok !== true) throw new HttpError(409, u.why ? `${UNLOCK_FAILED} ${u.why}` : 'Starbase could not clean this job\'s folder after Auto yet: something still runs in it. Try again in a moment.');
+            },
             clearOldState: async () => {
               // The boundary: the old folder is archived, nothing of the new job is written yet. Every reader of this
               // folder's lines starts here (state.auditFor). If it can't be written the restart is put back.
@@ -4255,6 +4322,8 @@ export async function createRunner(config) {
       settingsChanged();
       invalidate();
       if (!body.on) runAutoStart(); // switched off: its Auto start place is free now
+      // Switched off: a locked job's folder is swapped for a fresh one now, or once its reply ends (unlockPass).
+      if (!body.on && needsUnlock(record)) await unlockJob(f.dir);
       return { ok: true, auto: { ...autoCardView(record, { level: f.level, suggestedLevel: f.suggestedLevel, closed: Boolean(f.closed) }), tag: record.tag ?? null } };
     },
 
@@ -5097,7 +5166,7 @@ export async function createRunner(config) {
     // What waits for you now: later changes are told as notifications, these never are.
     checkWaiting().catch(() => {});
     // A gate Auto can't act on stops it after ten minutes (runner/auto.js): the pass looks about once a minute even when nothing changes.
-    setInterval(() => { auto.pass(); }, 60_000).unref?.();
+    setInterval(() => { auto.pass(); unlockPass(); }, 60_000).unref?.();
     // Replies the last clean stop paused carry on.
     startCarryingOn();
     // Messages waiting for the Foreman at the last stop go now (one whose reply carries on first goes when it ends).

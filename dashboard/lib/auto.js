@@ -48,6 +48,9 @@
 //              session; on and off and on again keep it, and nothing else ever writes it: a job switched to Auto later is
 //              never locked, and one that is stays so to its end, whatever Settings says by then (workspaceOf, lockedNow).
 //              options.json mirrors it as `locked: true`, which tells the skills that the worktree is there.
+//   cleaned    (a locked job whose Auto is off) when Starbase swapped its worktree for a fresh one (lib/auto-unlock.js), with
+//              leftovers, where the old folder went; cleanFailed { at, why } when that failed (the job stays locked). Any on drops
+//              all three, so the next off swaps again. The swap may write a new gitDir (the fresh worktree's record).
 // finished is cleared by on as well. Which group a record shows in under Auto: autoGroup.
 
 import { PRODUCT } from './brand.js';
@@ -173,13 +176,19 @@ export function workspaceOf(record) {
   return Object.fromEntries(LOCK_FIELDS.map((k) => [k, record[k]]));
 }
 
+/** Has Starbase swapped a locked job's worktree for a fresh one since its Auto ended (lib/auto-unlock.js)? The record's cleaned. */
+const cleanedOf = (record) => typeof record?.cleaned === 'string' && record.cleaned !== '';
+
 /**
- * Does this job's session run inside the lock now? Only while it is locked and its Auto is on, stopped or not. Once Auto is
- * off (the person switched it off, or it finished at PR #1) the job is theirs: the lock is off and today's rules apply,
- * though its replies still run in its worktree. Switched on again, it is locked again. A record that is not whole counts as
- * locked: its lock can't be made (workspaceOf throws), so nothing of it runs.
+ * Does this job's session run inside the lock now? While it is locked and its Auto is on, stopped or not; and once Auto is off
+ * (the person switched it off, it finished at PR #1, it was set aside, closed or restarted) until Starbase has swapped its
+ * worktree for a fresh one (cleaned, set by the runner; a failed swap leaves it locked). Then the job is theirs: the lock is off
+ * and today's rules apply, in the fresh worktree. Switched on again, it is locked again (autoRecord's on drops cleaned). A
+ * record that is not whole counts as locked: its lock can't be made (workspaceOf throws), so nothing of it runs.
  */
-export const lockedNow = (record) => saysLocked(record) && record.on === true;
+export const lockedNow = (record) => saysLocked(record) && (record.on === true || !cleanedOf(record));
+/** A locked job whose Auto is off, whose worktree has not been swapped yet, and whose last swap did not fail (cleanFailed waits for him). */
+export const needsUnlock = (record) => saysLocked(record) && record.on !== true && !cleanedOf(record) && !record.cleanFailed;
 /** Why a locked job's recording, or its Try it Set up, is refused while Auto is on and "Record evidence in locked Auto jobs" is off. */
 export const LOCKED_OFF = 'Switch Auto off on this job first: its folder is locked.';
 
