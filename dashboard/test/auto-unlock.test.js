@@ -138,6 +138,24 @@ test('a fresh worktree that can\'t be made puts the old folder and its record ba
   assert.ok(fs.existsSync(path.join(w.gitDir, 'rebase-merge')));
 });
 
+test('an ignored file the base already tracked counts only when the job changes it (Nov 30)', { skip }, async () => {
+  const fromMain = (change) => {
+    const w = world();
+    // Main force-tracks an ignored file before the job starts: the job's recorded base holds it.
+    fs.mkdirSync(path.join(w.repo, 'node_modules'), { recursive: true });
+    fs.writeFileSync(path.join(w.repo, 'node_modules', 'seed.ts'), 'from main\n');
+    w.g(w.repo, 'add', '-f', 'node_modules/seed.ts'); w.g(w.repo, 'commit', '-qm', 'main forces a file');
+    const base = w.g(w.repo, 'rev-parse', 'HEAD');
+    w.g(w.worktree, 'reset', '-q', '--hard', base);
+    fs.writeFileSync(path.join(w.worktree, 'README.md'), 'job work\n');
+    if (change) fs.writeFileSync(path.join(w.worktree, 'node_modules', 'seed.ts'), 'changed by the job\n');
+    w.g(w.worktree, 'add', '-f', 'README.md', ...(change ? ['node_modules/seed.ts'] : [])); w.g(w.worktree, 'commit', '-qm', 'job');
+    return w.swap({ workspace: { ...w.workspace, base } });
+  };
+  assert.deepEqual((await fromMain(false)).ignoredTracked, []);
+  assert.deepEqual((await fromMain(true)).ignoredTracked, ['node_modules/seed.ts']);
+});
+
 test('plainBranchTip: a loose ref, a packed one, and nothing for what is not plain', { skip }, () => {
   const w = world();
   assert.equal(plainBranchTip(w.gitCommonDir, BRANCH), w.base);

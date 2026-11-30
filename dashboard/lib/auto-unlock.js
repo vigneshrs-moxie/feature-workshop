@@ -189,8 +189,16 @@ export async function freshWorktree({ workspace, stateDir, slug, now = new Date(
   if ((await run(worktree, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=all']).catch(() => 'x')).trim() !== '') fail(`The fresh worktree at ${worktree} has more in it than the checkout.`);
   // Tracked files that git is told to ignore (a hook forced into husky's folder, a program into node_modules): the caller keeps
   // the job locked when there are any (second fix wave, B). A list that can't be read counts as one.
+  // Only the ones the job's branch added or changed since its recorded base count: a file the repository's own main already
+  // tracks that way, unchanged, came from there and not from the lock (a repository
+  // that force-tracks one past its own rule made every job fail here, Nov 30). The base is Starbase's record, not anything the job wrote.
   let ignoredTracked;
-  try { ignoredTracked = (await run(worktree, ['ls-files', '-ci', '--exclude-standard', '-z'])).split('\0').filter(Boolean); } catch { ignoredTracked = ['(git could not list them)']; }
+  try {
+    const listed = (await run(worktree, ['ls-files', '-ci', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
+    ignoredTracked = listed.length
+      ? (await run(main, ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--name-only', '-z', base, tip, '--', ...listed.map((f) => `:(literal)${f}`)])).split('\0').filter(Boolean)
+      : [];
+  } catch { ignoredTracked = ['(git could not list them)']; }
   return { aside, tip, gitDir: newGitDir, ignoredTracked };
 }
 
