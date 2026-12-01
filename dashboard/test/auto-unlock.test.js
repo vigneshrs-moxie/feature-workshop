@@ -14,7 +14,7 @@ const SLUG = 'orbit-526-status-filter';
 const BRANCH = `feature/${SLUG}`;
 
 /** A repository with a .gitignore, a job worktree on its branch from main, and a state folder. */
-function world() {
+function world(branch = BRANCH) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-unlock-')));
   const repo = path.join(root, 'orbit');
   const state = path.join(root, 'state');
@@ -26,10 +26,10 @@ function world() {
   g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'base');
   const base = g(repo, 'rev-parse', 'HEAD');
   const worktree = path.join(root, SLUG);
-  g(repo, 'worktree', 'add', '-q', '-b', BRANCH, worktree, base);
+  g(repo, 'worktree', 'add', '-q', '-b', branch, worktree, base);
   const gitCommonDir = path.join(repo, '.git');
   const gitDir = path.join(gitCommonDir, 'worktrees', SLUG);
-  const workspace = { worktree, branch: BRANCH, base, gitDir, gitCommonDir };
+  const workspace = { worktree, branch, base, gitDir, gitCommonDir };
   return { root, repo, state, g, base, worktree, gitDir, gitCommonDir, workspace, swap: (over = {}) => freshWorktree({ workspace, stateDir: state, slug: SLUG, now: new Date('2026-11-28T10:00:00Z'), ...over }) };
 }
 
@@ -91,6 +91,19 @@ test('no hook runs: a post-checkout in the repository\'s hooks folder (as Orbit\
   w.g(w.repo, 'config', 'core.hooksPath', hooks);
   await w.swap();
   assert.equal(fs.existsSync(marker), false);
+});
+
+test('a hotfix lane job\'s own hotfix/<slug> branch is swapped like any job branch; another hotfix/ name is refused', { skip }, async () => {
+  const w = world(`hotfix/${SLUG}`);
+  fs.writeFileSync(path.join(w.worktree, 'fix.txt'), 'fixed\n');
+  w.g(w.worktree, 'add', '.'); w.g(w.worktree, 'commit', '-qm', 'the fix');
+  const tip = w.g(w.worktree, 'rev-parse', 'HEAD');
+  const out = await w.swap();
+  assert.equal(out.tip, tip);
+  assert.equal(w.g(w.worktree, 'symbolic-ref', 'HEAD'), `refs/heads/hotfix/${SLUG}`);
+  const other = world('hotfix/orbit-1-someone-else');
+  await assert.rejects(other.swap(), /record of the job's branch is not whole/);
+  assert.equal(fs.existsSync(path.join(other.state, LEFTOVERS_DIR)), false, 'nothing moved aside');
 });
 
 test('a branch that is not plain, or does not start from the base, is refused and nothing moves', { skip }, async () => {

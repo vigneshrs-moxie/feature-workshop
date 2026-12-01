@@ -123,8 +123,9 @@ function said(err) {
 export async function freshWorktree({ workspace, stateDir, slug, now = new Date(), git = runGit }) {
   const { worktree, branch, base, gitDir, gitCommonDir } = workspace ?? {};
   for (const p of [worktree, gitDir, gitCommonDir, stateDir]) if (typeof p !== 'string' || !path.isAbsolute(p)) fail('Starbase\'s record of the job\'s worktree is not whole.');
-  if (!isJobBranch(branch) || !SHA.test(String(base))) fail('Starbase\'s record of the job\'s branch is not whole.');
   if (typeof slug !== 'string' || !NAME.test(slug)) fail('The job\'s name can\'t be used for a folder\'s name.');
+  // The slug lets a hotfix lane job's own hotfix/<slug> through (lib/lane.js); any other hotfix/ name stays refused.
+  if (!isJobBranch(branch, [], { slug }) || !SHA.test(String(base))) fail('Starbase\'s record of the job\'s branch is not whole.');
   if (path.basename(gitCommonDir) !== '.git' || !lstat(gitCommonDir)?.isDirectory() || real(gitCommonDir) !== gitCommonDir) fail('The job\'s repository is not where Starbase recorded it.');
   const main = path.dirname(gitCommonDir);
   const env = gitEnv();
