@@ -91,7 +91,7 @@ import { MCP_NAME, OrbitError, OrbitInbox, canonicalKey, clearToken, jobsByTicke
 import { tokenStore } from '../lib/orbit-token.js';
 import { InboxSuggester, SUGGEST_MODEL, askHaiku, demoAsk, suggestPrompt } from '../lib/inbox-suggest.js';
 import { TICKET_FILE, readTicket, ticketDescription } from '../lib/ticket-file.js';
-import { hotfixView, laneFor as releaseLaneFor } from '../lib/lane.js'; // the job's way to main (release or hotfix), not the Jobs board's lane
+import { hotfixView, laneFor as releaseLaneFor, laneUnsure, restartLane } from '../lib/lane.js'; // the job's way to main (release or hotfix), not the Jobs board's lane
 import { readAcceptance, stepDocs, stepTimes } from '../lib/job-page.js';
 import { planView, prRows } from '../lib/job-page.js';
 import { keepLatest, planDone } from '../lib/job-page.js';
@@ -3737,7 +3737,8 @@ export async function createRunner(config) {
     // POST /api/jobs: a new job.
     // `internal` is only ever passed by Auto start and the restart (never from a request): { autoStart: { tag } } turns Auto
     // on by that tag; { restartOf: featureDir } is the job a restart starts again, whose name the new job keeps, and
-    // lockedBefore: true when that job was ever locked: the new one starts locked too, whatever Auto says (third look, G).
+    // lockedBefore: true when that job was ever locked: the new one starts locked too, whatever Auto says (third look, G);
+    // laneBefore: that job's lane_decided, kept when the new read of the ticket gives no severity (lib/lane.js restartLane).
     async start(body, internal = {}) {
       const description = str(body.description, 600).replace(/\s+/g, ' ').trim();
       if (description.length < 4) throw new HttpError(400, 'Describe the job in a few words.');
@@ -3847,7 +3848,10 @@ export async function createRunner(config) {
         // read writes ticket.md below. Orbit being slow or down never stops a start: the severity is not known, and the job
         // goes in the release lane unless the start asked for the hotfix lane.
         const read = ticket ? await readTicket(orbit, ticket) : null;
-        const lane = releaseLaneFor({ kind, severity: read?.facts?.severity ?? null, choice: options.lane });
+        // A restart whose new read gives nothing to go on keeps the old job's lane (lib/lane.js restartLane). A job with no
+        // ticket is never a hotfix.
+        const decided = releaseLaneFor({ kind, severity: read?.facts?.severity ?? null, choice: options.lane, ticket: Boolean(ticket) });
+        const lane = internal.restartOf ? restartLane(decided, internal.laneBefore) : decided;
         options = { ...options, lane_decided: lane };
         const branch = ticket ? ticketBranch(kind, slug, { profile, ticket, name: named.name, lane: lane.lane }) : ticketBranch(kind, slug, { lane: lane.lane });
         // The locked workspace, before anything of the job is written: a new session of a job that starts in Auto. Never a
@@ -3909,7 +3913,7 @@ export async function createRunner(config) {
         const tail = from?.mode === 'continue'
           ? `\n\nThis conversation is now a ${PRODUCT} job: carry it on through the feature workflow from here. Everything said earlier in it is background, not approval.`
           : '';
-        const text = `${conductor} ${description}${kind === 'bug' && conductor === '/feature' ? ' (This is a bug fix.)' : ''} Private folder: ${featureDir}\n\nJob options (also in options.json in that folder; read it before every stage):\n${kind === 'bug' ? '- Kind: bug fix.\n' : ''}${describeOptions(ticket || lock ? { ...optionsOut, branch } : optionsOut).map((l) => `- ${l}`).join('\n')}${fromTicket ? `\n\n${fromTicket.brief}` : ''}${lock ? `\n\n${lock.words}` : ''}${tail}`;
+        const text = `${conductor} ${description}${kind === 'bug' && conductor === '/feature' ? ' (This is a bug fix.)' : ''} Private folder: ${featureDir}\n\nJob options (also in options.json in that folder; read it before every stage):\n${kind === 'bug' ? '- Kind: bug fix.\n' : ''}${describeOptions(ticket || lock ? { ...optionsOut, branch, kind } : { ...optionsOut, kind }).map((l) => `- ${l}`).join('\n')}${fromTicket ? `\n\n${fromTicket.brief}` : ''}${lock ? `\n\n${lock.words}` : ''}${tail}`;
         const run = await driver.start({ featureDir, slug, title: description, cwd, sessionId, model, text, kind, newJob: true, additionalDirectories: lock ? lockedDirs(lock.workspace, featureDir) : await readDirs() });
         started = true; // its folder and record stay, whatever fails after
         await newJobLines();
@@ -3942,7 +3946,7 @@ export async function createRunner(config) {
       }
     },
 
-    // POST /api/jobs/name: the New job form's branch name for a ticket, { name, by, slug, branch }: the model's name
+    // POST /api/jobs/name: the New job form's branch name for a ticket, { name, by, slug, branch, laneOpen?, hotfixBranch? }: the model's name
     // (else today's short title, by: 'title'), and the slug and branch a start would get right now. Nothing is held
     // or written; it answers within about five seconds whatever the model does. The demo asks no model.
     async name(body) {
@@ -3973,7 +3977,13 @@ export async function createRunner(config) {
       // The lane the start would decide (lib/lane.js): the form's choice, and the severity the Inbox row showed (Orbit is
       // not read here; the start reads it again and decides for itself).
       const lane = releaseLaneFor({ kind, severity: typeof body.severity === 'string' ? body.severity : null, choice: body.lane });
-      return { name: asked ?? shortTitle(ticket.title), by: asked ? 'model' : 'title', slug, branch: ticketBranch(kind, slug, { profile, ticket, name: asked, lane: lane.lane }) };
+      // A bug whose severity the form doesn't know, on Auto: fix/ or hotfix/ is decided at the start, from the ticket's
+      // severity. laneOpen says so, and hotfixBranch is the other name it may get.
+      const laneOpen = laneUnsure(lane, kind);
+      return {
+        name: asked ?? shortTitle(ticket.title), by: asked ? 'model' : 'title', slug, branch: ticketBranch(kind, slug, { profile, ticket, name: asked, lane: lane.lane }),
+        ...(laneOpen ? { laneOpen: true, hotfixBranch: ticketBranch(kind, slug, { profile, ticket, name: asked, lane: 'hotfix' }) } : {}),
+      };
     },
 
     // POST /api/job/:slug/send (via 'box'), or the gate card's own message (via 'card').
@@ -4299,7 +4309,8 @@ export async function createRunner(config) {
                 invalidate();
               };
             },
-            start: async (startBody) => { invalidate(); return HANDLERS.start(startBody, { restartOf: f.dir, lockedBefore: saysLocked(f.auto) }); },
+            // laneBefore comes from the restart (lib/restart.js), never from a request's body: it goes in `internal`.
+            start: async ({ laneBefore, ...startBody }) => { invalidate(); return HANDLERS.start(startBody, { restartOf: f.dir, lockedBefore: saysLocked(f.auto), laneBefore: laneBefore ?? null }); },
           });
         } catch (err) {
           // A refusal or a failure (put back, or part way) is on the record too, with what it says.

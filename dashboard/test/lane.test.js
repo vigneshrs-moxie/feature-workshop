@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { LANES, LANE_CHOICES, laneFor, laneLine, laneDecidedOf, laneChoiceOf } from '../lib/lane.js';
+import { LANES, LANE_CHOICES, laneFor, laneLine, laneDecidedOf, laneChoiceOf, laneUnsure, restartLane } from '../lib/lane.js';
 
 test('lane: the lists', () => {
   assert.deepEqual(LANES, ['release', 'hotfix']);
@@ -74,4 +74,41 @@ test('lane: what a card shows: a hotfix and why, else nothing', async () => {
   assert.deepEqual(hotfixView(null, 'hotfix/orbit-1-x'), { why: 'its branch is a hotfix/ branch' });
   assert.equal(hotfixView(null, 'fix/orbit-1-x'), null);
   assert.equal(hotfixView(undefined, null), null);
+});
+
+test('lane: a job with no Orbit ticket is never a hotfix, whatever it asks', () => {
+  assert.deepEqual(laneFor({ kind: 'bug', choice: 'hotfix', ticket: false }), { lane: 'release', by: 'no-ticket', why: 'the hotfix lane needs an Orbit ticket' });
+  assert.deepEqual(laneFor({ kind: 'bug', severity: 'critical', ticket: false }), { lane: 'release', by: 'no-ticket', why: 'the hotfix lane needs an Orbit ticket' });
+  assert.equal(laneFor({ kind: 'bug', choice: 'release', ticket: false }).by, 'you');
+  assert.match(laneLine(laneFor({ kind: 'bug', ticket: false }), null, { kind: 'bug' }), /^Lane: release \(the hotfix lane needs an Orbit ticket\)\./);
+  assert.equal(laneUnsure(laneFor({ kind: 'bug', ticket: false }), 'bug'), false, 'not unsure: no ticket, no hotfix');
+  assert.equal(laneDecidedOf({ lane: 'release', by: 'no-ticket', why: 'x' }).by, 'no-ticket');
+});
+
+test('lane: a bug whose severity could not be read is release, and the Foreman is told to stop and ask', () => {
+  const d = laneFor({ kind: 'bug', severity: null });
+  assert.equal(laneUnsure(d, 'bug'), true);
+  assert.equal(laneUnsure(d, 'feature'), false);
+  assert.equal(laneUnsure(laneFor({ kind: 'feature' }), 'feature'), false);
+  assert.equal(laneUnsure(laneFor({ kind: 'bug', severity: 'low' }), 'bug'), false);
+  assert.equal(laneLine(d, null, { kind: 'bug' }), 'Lane: release (the ticket\'s severity could not be read; if this is a critical or high production bug, stop and ask before the branch exists). PR #2 goes into staging; the Monday release takes it to main.');
+  // A feature's default says nothing more.
+  assert.equal(laneLine(laneFor({ kind: 'feature' }), null, { kind: 'feature' }), 'Lane: release. PR #2 goes into staging; the Monday release takes it to main.');
+});
+
+test('lane: a restart keeps the old lane only when the new read gives nothing to go on', () => {
+  const unread = laneFor({ kind: 'bug', severity: null });
+  const oldHot = { lane: 'hotfix', by: 'severity', why: 'ticket severity is high' };
+  assert.deepEqual(restartLane(unread, oldHot), { lane: 'hotfix', by: 'kept', why: 'kept from before the restart: ticket severity is high' });
+  // Kept twice says the first why, not "kept from before the restart" twice.
+  assert.deepEqual(restartLane(unread, restartLane(unread, oldHot)), { lane: 'hotfix', by: 'kept', why: 'kept from before the restart: ticket severity is high' });
+  // The new read decided, or you did: that wins.
+  const low = laneFor({ kind: 'bug', severity: 'low' });
+  assert.deepEqual(restartLane(low, oldHot), low);
+  const chosen = laneFor({ kind: 'bug', choice: 'release' });
+  assert.deepEqual(restartLane(chosen, oldHot), chosen);
+  // Nothing worth keeping: no old decision, or one that was itself only a default.
+  assert.deepEqual(restartLane(unread, null), unread);
+  assert.deepEqual(restartLane(unread, { lane: 'release', by: 'default', why: '' }), unread);
+  assert.equal(laneLine(restartLane(unread, oldHot), 'hotfix/orbit-1-x', { kind: 'bug' }).startsWith('Lane: hotfix (kept from before the restart: ticket severity is high)'), true);
 });

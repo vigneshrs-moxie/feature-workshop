@@ -274,7 +274,12 @@ test('POST /api/jobs/name answers with the name, slug and branch, reserves nothi
   const res = await post('/api/jobs/name', ask);
   assert.equal(res.status, 200);
   const named = await res.json();
-  assert.deepEqual(named, { name: 'filter-active-inactive-employees', by: 'title', slug: short, branch: `fix/${short}` });
+  // A bug whose severity the form doesn't know: fix/ or hotfix/ is decided at the start.
+  assert.deepEqual(named, { name: 'filter-active-inactive-employees', by: 'title', slug: short, branch: `fix/${short}`, laneOpen: true, hotfixBranch: `hotfix/${short}` });
+  assert.deepEqual(await (await post('/api/jobs/name', { ...ask, severity: 'low' })).json(), { name: 'filter-active-inactive-employees', by: 'title', slug: short, branch: `fix/${short}` }, 'known: no question');
+  assert.equal((await (await post('/api/jobs/name', { ...ask, severity: 'high' })).json()).branch, `hotfix/${short}`);
+  assert.equal((await (await post('/api/jobs/name', { ...ask, lane: 'release' })).json()).laneOpen, undefined, 'chosen: no question');
+  assert.equal((await (await post('/api/jobs/name', { ...ask, kind: 'feature' })).json()).laneOpen, undefined, 'a feature is never a hotfix');
   assert.deepEqual(await (await post('/api/jobs/name', ask)).json(), named, 'nothing was held: the same answer again');
   assert.deepEqual(await fs.readdir(featuresDir), before, 'nothing was written');
   assert.equal((await post('/api/jobs/name', { ...ask, avoid: ['a', 'b', 'c', 'd', 'e', 'f'] })).status, 400);

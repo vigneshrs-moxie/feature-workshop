@@ -450,7 +450,7 @@ export function describeOptions(o) {
   // Only while Auto is on (it sets nothing otherwise), and only the job's own choice: the default says nothing.
   if (o.auto === true && autoEffortOf(o.effort)) lines.push(`Effort: ${EFFORT_WORDS[o.effort]}. ${PRODUCT} sets it for you and the workers; the reviewers, the tester and the Fable check keep their own.`);
   // The lane decided at the start (lib/lane.js): hotfix or release, and where PR #2 goes.
-  const lane = laneLine(o.lane_decided, typeof o.branch === 'string' ? o.branch : null);
+  const lane = laneLine(o.lane_decided, typeof o.branch === 'string' ? o.branch : null, { kind: o.kind ?? null });
   if (lane) lines.push(lane);
   if (o.stack) lines.push('Run as a stack: the human asked for one. You are its coordinator (stack.md): at plan, write stack.md (the sections, the files each owns, what each waits for, the merge order) and stop for approval on the Stack page.');
   if (o.notes) lines.push(`Notes: ${o.notes}`);

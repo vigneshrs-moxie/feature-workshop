@@ -272,6 +272,8 @@ export default function jobRoutes({ runner, read, send, sendJson, needJob, wiref
     post('/api/jobs/name', ({ res, body }) => command(res, {
       type: 'name', ticket: body.ticket ?? undefined, description: str(body.description, 600), kind: body.kind === 'bug' ? 'bug' : 'feature',
       repoPath: str(body.repoPath, 1000), avoid: body.avoid ?? undefined,
+      // The lane choice and the severity the Inbox row showed (lib/lane.js): the branch's first word, fix/ or hotfix/.
+      lane: ['auto', 'release', 'hotfix'].includes(body.lane) ? body.lane : undefined, severity: typeof body.severity === 'string' ? str(body.severity, 20) : undefined,
     })),
   ];
 }

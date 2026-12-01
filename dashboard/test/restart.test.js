@@ -139,6 +139,8 @@ test('F3: only the options the New job form can set are carried; Auto, its date,
   // The lane choice is carried; the lane decided is the new start's own (it reads the ticket again).
   for (const gone of ['auto', 'auto_since', 'from_session', 'schema_version', 'updated_at', 'stack', 'mystery', 'lane_decided']) assert.equal(gone in started.options, false, gone);
   for (const kept of ['level', 'models', 'notes', 'wireframes', 'clarify', 'evidence', 'effort', 'lane', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'skip']) assert.equal(kept in started.options, true, kept);
+  // The old decision goes beside the options, for the start to keep when the new read of the ticket gives no severity.
+  assert.deepEqual(started.laneBefore, { lane: 'hotfix', by: 'you', why: 'you chose the hotfix lane' });
   const next = JSON.parse(await fs.readFile(path.join(features, 'visit-audit', 'options.json'), 'utf8'));
   for (const gone of ['auto', 'auto_since', 'from_session', 'stack', 'mystery']) assert.equal(gone in next, false, gone);
 });

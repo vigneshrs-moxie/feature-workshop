@@ -141,7 +141,8 @@ export const LOCAL_COMMANDS = freeze({
   prototype: { slug: required(FIELD.slug), action: required(oneOf('publish', 'notes')) },
   'usage-resume': {},
   // The New job form's branch name for a ticket (lib/branch-name.js): a name, and the slug and branch a start would get now.
-  name: { ticket: required(FIELD.json), description: str(600), kind: oneOf('feature', 'bug'), repoPath: str(1000), avoid: FIELD.list },
+  // lane and severity (lib/lane.js): the form's lane choice and the severity its Inbox row showed, for the branch's first word.
+  name: { ticket: required(FIELD.json), description: str(600), kind: oneOf('feature', 'bug'), repoPath: str(1000), avoid: FIELD.list, lane: oneOf('auto', 'release', 'hotfix'), severity: str(20) },
   // A message from the box that waits while the Foreman works and goes when its reply ends (lib/queued.js, the job
   // page's R8); with nothing running it goes now. One per job: replace puts it in place of the one waiting. Cancel removes it.
   'queue-message': { slug: required(FIELD.slug), text: required(FIELD.text), replace: FIELD.bool, model: str(100), despiteLimit: FIELD.bool, confirmNoTerminal: FIELD.bool },

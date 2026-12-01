@@ -15,6 +15,7 @@ import path from 'node:path';
 import { HttpError } from './http-guard.js';
 import { FABLE } from './options.js';
 import { runGit } from './git.js';
+import { laneDecidedOf } from './lane.js';
 
 /**
  * The options a restart carries to the new job: what the New job form itself can set. Nothing else is
@@ -22,7 +23,8 @@ import { runGit } from './git.js';
  * from_session (the old job's link to a past conversation), schema_version and updated_at (the new
  * job writes its own), stack (the stack's coordinator and its parts are not restarted), title, repo,
  * kind, ticket and branch (the start writes them from the description, repository, kind and ticket),
- * lane_decided (the new start decides the lane again from the ticket; the lane choice is carried),
+ * lane_decided (the new start decides the lane again from the ticket; the lane choice is carried, and the old decision goes
+ * to the start as laneBefore, kept when the new read of the ticket gives no severity: lib/lane.js restartLane),
  * and any key not listed here.
  */
 export const CARRIED_OPTION_KEYS = ['level', 'flow', 'skip', 'provided', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'models', 'all_fable', 'notes', 'wireframes', 'clarify', 'evidence', 'effort', 'lane'];
@@ -293,7 +295,7 @@ export async function restartJob(job, { model, git = realGit, fs = fsp, start, s
   let restoreOldState = null;
   try {
     restoreOldState = clearOldState ? await clearOldState() : null;
-    started = await start({ description: job.title, ticket: job.ticket ?? undefined, kind: job.kind, repoPath: repo ?? old.repo, level: old.level, options, model });
+    started = await start({ description: job.title, ticket: job.ticket ?? undefined, kind: job.kind, repoPath: repo ?? old.repo, level: old.level, options, model, laneBefore: laneDecidedOf(old.lane_decided) });
   } catch (err) {
     const reason = `starting the new job failed: ${why(err)}`;
     // What the failed start left behind: removed only when it is nothing but what the start itself writes.
