@@ -69,19 +69,19 @@ test('a reviewer list on a bug job may name the bug lens and still drops names t
   assert.deepEqual(o.reviewers, ['bug-review-fix', 'feature-review-db']);
 });
 
-test('a bug job labels L0 "Tweak (hotfix)"; the other levels and every feature level keep their names', () => {
-  assert.equal(levelLabel(0, 'bug'), 'L0 Tweak (hotfix)');
+test('a bug job labels L0 "Quick fix"; the other levels and every feature level keep their names', () => {
+  assert.equal(levelLabel(0, 'bug'), 'L0 Quick fix');
   assert.equal(levelLabel(0), 'L0 Tweak');
   assert.equal(levelLabel(0, 'feature'), 'L0 Tweak');
   assert.equal(levelLabel(1, 'bug'), 'L1 Small');
   assert.equal(levelLabel(3, 'bug'), 'L3 Large');
   const client = levelsForClient();
-  assert.equal(client[0].bugLabel, 'L0 Tweak (hotfix)');
+  assert.equal(client[0].bugLabel, 'L0 Quick fix');
   assert.equal(client[0].label, 'L0 Tweak');
   assert.deepEqual(client.slice(1).map((l) => l.bugLabel), client.slice(1).map((l) => l.label));
-  assert.match(describeOptions({ ...normalize({ level: 0 }, { kind: 'bug' }), kind: 'bug' })[0], /^Level: L0 Tweak \(hotfix\)/);
+  assert.match(describeOptions({ ...normalize({ level: 0 }, { kind: 'bug' }), kind: 'bug' })[0], /^Level: L0 Quick fix \(quick flow\)/);
   assert.match(describeOptions(normalize({ level: 0 }))[0], /^Level: L0 Tweak \(/);
-  assert.equal(levelChangeLine(1, 0, 'bug'), 'Level changed from L1 Small to L0 Tweak (hotfix).');
+  assert.equal(levelChangeLine(1, 0, 'bug'), 'Level changed from L1 Small to L0 Quick fix.');
 });
 
 test('the page gets each level’s bug defaults, and each skippable stage says which kind of job runs it', () => {

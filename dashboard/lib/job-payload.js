@@ -15,7 +15,8 @@
 //   lane         the snapshot lane (lib/snapshot.js LANES), as it is
 //   laneReason   string | null: the lane's own sentence
 //   stateLine    string: the one line shown when nothing waits for him
-//   facts        { level: number | null, repo: string | null, branch: string | null, cost: number, model: string | null }
+//   facts        { level: number | null, repo: string | null, branch: string | null, cost: number, model: string | null,
+//                  hotfix: { why } | null (the hotfix lane, lib/lane.js: the header's "Hotfix" chip) }
 //   auto         the card's Auto with its tag and what it decided (runner jobDetail `auto`), or null
 //   run          null | { id, status, startedAt, lastAction }: the job's newest run (Stop needs its id)
 //   drive        { mode: 'none' | 'workshop' | 'running' | 'terminal' | 'terminal-open' }
@@ -758,6 +759,7 @@ export function buildJobPage(facts) {
       branch: card.repo && !card.repo.branchGuessed ? card.repo.branch ?? null : null,
       cost: Number(card.cost?.totalUsd) || 0,
       model,
+      hotfix: card.hotfix && typeof card.hotfix.why === 'string' ? { why: card.hotfix.why } : null,
     },
     auto: detail.auto ?? card.auto ?? null,
     run: pick(detail.run, ['id', 'status', 'startedAt', 'lastAction']),

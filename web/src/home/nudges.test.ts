@@ -49,6 +49,8 @@ describe('the job’s facts and where its work is', () => {
     expect(jobFacts(job('a', 'running', { kind: 'bug', level: 2, repo: { name: 'portal', branch: 'fix/a' }, cost: { totalUsd: 0.09 } }))).toEqual(['Running', 'Bug fix', 'L2', 'portal', 'fix/a']);
     expect(jobFacts(job('a', 'shipping', { kind: 'feature', cost: { totalUsd: 2.5, source: 'claude-code' } }))).toEqual(['Shipping', 'Feature', '$2.50']);
     expect(jobFacts(job('a', 'idle', { cost: { totalUsd: 3, source: 'none' } }))).toEqual(['Idle']);
+    // The hotfix lane, in words; the release lane says nothing.
+    expect(jobFacts(job('a', 'running', { kind: 'bug', level: 0, hotfix: { why: 'ticket severity is high' }, repo: { name: 'portal', branch: 'hotfix/a' } }))).toEqual(['Running', 'Bug fix', 'L0', 'Hotfix lane', 'portal', 'hotfix/a']);
   });
 
   it('where: from the finish line when it says, else the branch and the stage', () => {

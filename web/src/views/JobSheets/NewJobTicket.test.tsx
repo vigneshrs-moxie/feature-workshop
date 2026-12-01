@@ -122,4 +122,32 @@ describe('NewJobSheet: the Orbit ticket', () => {
     await startJob(dialog);
     expect(post).toHaveBeenCalledWith('/api/jobs', expect.objectContaining({ kind: 'bug' }));
   });
+
+  it('the lane (a bug job’s only): Auto by default and sent as auto; Hotfix or Release when picked; a feature has no Lane and sends none', async () => {
+    const { post, wrap } = setup();
+    const view = wrap(<NewJobSheet onClose={vi.fn()} kind="bug" ticket={{ key: 'ORBIT-479', title: 'Feedback API', url: null, severity: 'high' }} />);
+    let dialog = screen.getByRole('dialog', { name: 'Start a new job' });
+    const lane = within(dialog).getByRole('radiogroup', { name: 'Lane' });
+    expect(within(lane).getByRole('radio', { name: 'Auto (from severity)' })).toBeChecked();
+    await startJob(dialog);
+    expect(post).toHaveBeenCalledWith('/api/jobs', expect.objectContaining({ kind: 'bug', options: expect.objectContaining({ lane: 'auto' }) }));
+    // The ticket sent with the job is still its key, title and link: the laptop reads the severity itself.
+    expect((post.mock.calls.at(-1) as unknown[])[1]).toEqual(expect.objectContaining({ ticket: { key: 'ORBIT-479', title: 'Feedback API', url: null } }));
+    view.unmount();
+    post.mockClear();
+    const second = wrap(<NewJobSheet onClose={vi.fn()} kind="bug" ticket={{ key: 'ORBIT-479', title: 'Feedback API', url: null }} />);
+    dialog = screen.getByRole('dialog', { name: 'Start a new job' });
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Hotfix' }));
+    expect(within(dialog).getByText(/PR #2 goes into main with the hotfix template/)).toBeInTheDocument();
+    await startJob(dialog);
+    expect(post).toHaveBeenCalledWith('/api/jobs', expect.objectContaining({ options: expect.objectContaining({ lane: 'hotfix' }) }));
+    second.unmount();
+    post.mockClear();
+    wrap(<NewJobSheet onClose={vi.fn()} kind="bug" ticket={{ key: 'ORBIT-479', title: 'Feedback API', url: null }} />);
+    dialog = screen.getByRole('dialog', { name: 'Start a new job' });
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Feature' }));
+    expect(within(dialog).queryByRole('radiogroup', { name: 'Lane' })).toBeNull();
+    await startJob(dialog);
+    expect((post.mock.calls.at(-1) as unknown[])[1]).not.toEqual(expect.objectContaining({ options: expect.objectContaining({ lane: expect.anything() }) }));
+  });
 });

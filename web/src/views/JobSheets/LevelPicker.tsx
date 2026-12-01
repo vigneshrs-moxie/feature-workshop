@@ -16,7 +16,7 @@ export interface LevelPickerProps {
   byHand: boolean;
   onPick: (level: LevelNumber) => void;
   disabled?: boolean;
-  /** The job's kind ('feature' or 'bug'): a bug job's L0 reads "L0 Tweak (hotfix)". */
+  /** The job's kind ('feature' or 'bug'): a bug job's L0 reads "L0 Quick fix". */
   kind?: string | null;
 }
 

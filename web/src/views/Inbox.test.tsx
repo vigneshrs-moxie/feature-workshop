@@ -9,7 +9,7 @@ import { UiProvider, useUi, type SheetState } from '../app/ui';
 import { clockTime } from '../lib/time';
 import { createStore, WorkshopContext } from '../state/store';
 import { LEVELS, snapshot } from '../state/test-fixtures';
-import { InboxView, tagMatches, suggestNote, levelWord, nextTicket, shownPicks, queueOrder, sortInbox, toStart, startText, statusWord, type InboxAnswer, type InboxItem, type InboxSuggestion, type OrbitStatus, type OrbitStream } from './Inbox';
+import { InboxView, inHotfixLane, tagMatches, suggestNote, levelWord, nextTicket, shownPicks, queueOrder, sortInbox, toStart, startText, statusWord, type InboxAnswer, type InboxItem, type InboxSuggestion, type OrbitStatus, type OrbitStream } from './Inbox';
 import { OrbitTokenSettings } from './Settings/OrbitTokenSettings';
 import { setGuideFirstVisit } from '../components/page/Page';
 import { pickOption } from '../components/Select.testing';
@@ -236,6 +236,22 @@ describe('Inbox', () => {
     fireEvent.keyDown(open13, { key: 's' });
     expect(sheets.at(-1)).toEqual(expect.objectContaining({ kind: 'new-job', description: 'ORBIT-13: Sample ticket 13', ticket: expect.objectContaining({ key: 'ORBIT-13' }) }));
     expect(startText({ key: 'ORBIT-1', title: 'x' })).toBe('ORBIT-1: x');
+  });
+
+  it('a bug ticket of severity critical or high says Hotfix lane beside its severity; Start passes its severity for the branch preview', async () => {
+    expect(inHotfixLane({ type: 'bug', severity: 'critical' })).toBe(true);
+    expect(inHotfixLane({ type: 'bug', severity: 'high' })).toBe(true);
+    expect(inHotfixLane({ type: 'bug', severity: 'medium' })).toBe(false);
+    expect(inHotfixLane({ type: 'bug', severity: null })).toBe(false);
+    expect(inHotfixLane({ type: 'feature', severity: 'critical' })).toBe(false);
+    const { wrap, sheets } = setup({ answer: { ...INBOX, items: [item(21, { type: 'bug', severity: 'high' }), item(22, { type: 'bug', severity: 'low' })] } });
+    wrap(<InboxView openStream={() => null} />);
+    const row21 = (await screen.findByRole('button', { name: /^ORBIT-21/ })).closest('tr')!;
+    expect(within(row21).getByText('Hotfix lane')).toHaveAttribute('title', expect.stringContaining('PR #2 into main'));
+    const row22 = screen.getByRole('button', { name: /^ORBIT-22/ }).closest('tr')!;
+    expect(within(row22).queryByText('Hotfix lane')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Start a job on ORBIT-21' }));
+    expect(sheets.at(-1)).toEqual(expect.objectContaining({ kind: 'new-job', jobKind: 'bug', ticket: expect.objectContaining({ key: 'ORBIT-21', severity: 'high' }) }));
   });
 
   it('Start as stack sits beside Start on each row and the open ticket and says when to use one; Shift+S does the same (packet K2)', async () => {

@@ -61,3 +61,14 @@ export function laneLine(decision, branch = null) {
   }
   return `Lane: release${d.by === 'default' ? '' : ` (${d.why})`}. PR #2 goes into staging; the Monday release takes it to main.`;
 }
+
+/**
+ * What a job card and the job page show of the lane: { why } for a job in the hotfix lane (a "Hotfix" chip whose title
+ * says why), else null (the release lane shows nothing). From options.json's lane_decided; a job started before the lane
+ * existed, or from a terminal, is in the hotfix lane only when its branch is a hotfix/ one.
+ */
+export function hotfixView(options, branch = null) {
+  const d = laneDecidedOf(options?.lane_decided);
+  if (d) return d.lane === 'hotfix' ? { why: d.why || 'the hotfix lane' } : null;
+  return /^hotfix\//.test(typeof branch === 'string' ? branch : '') ? { why: 'its branch is a hotfix/ branch' } : null;
+}

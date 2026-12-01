@@ -26,7 +26,8 @@ export const longJob200: LongJobFixture = {
       "repo": "fieldbook",
       "branch": "feature/crew-schedule-export-long",
       "cost": 385.6,
-      "model": "Opus 5.5"
+      "model": "Opus 5.5",
+      "hotfix": null
     },
     "auto": {
       "on": false,

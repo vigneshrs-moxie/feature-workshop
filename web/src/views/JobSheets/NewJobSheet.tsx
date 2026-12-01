@@ -23,7 +23,7 @@
 // named when the job starts (the site can't ask for a name), and Start job hands the choices to
 // `hosted.onStart` instead of POSTing /api/jobs.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import type { AutoEffort, HistoryList, HistoryRow, JobNameAnswer, LevelNumber, ModelChoice, Repo } from '../../api/types';
+import type { AutoEffort, HistoryList, HistoryRow, JobNameAnswer, LaneChoice, LevelNumber, ModelChoice, Repo } from '../../api/types';
 import { BRAND } from '../../app/brand';
 import { navigate } from '../../app/router';
 import { HowThisWorks } from '../../components/HowThisWorks';
@@ -48,14 +48,21 @@ const OTHER = '__other';
 const SEARCH_DELAY_MS = 250;
 const SHOWN_ROWS = 8;
 
-/** A ticket a job starts from: the key (ORBIT-<n>), and its title and link when the Inbox knows them. */
-export interface TicketRef { key: string; title?: string | null; url?: string | null }
+/** A ticket a job starts from: the key (ORBIT-<n>), and its title, link and severity when the Inbox knows them. */
+export interface TicketRef { key: string; title?: string | null; url?: string | null; /** For the branch preview's lane only; the laptop reads the ticket itself at the start. */ severity?: string | null }
 
 /** What the website's Start sends: the form's choices; the laptop checks them again. */
 export interface StartChoices {
   description: string; kind: 'feature' | 'bug'; laptopId: number; repo?: string; model?: string;
-  options: { level?: LevelNumber; stack?: true; all_fable?: true; auto?: true; effort?: AutoEffort };
+  options: { level?: LevelNumber; stack?: true; all_fable?: true; auto?: true; effort?: AutoEffort; lane?: LaneChoice };
 }
+
+/** The Lane field's choices (a bug job's only; dashboard/lib/lane.js): auto decides from the ticket's severity on the laptop. */
+export const LANE_OPTIONS: { value: LaneChoice; label: string; title: string }[] = [
+  { value: 'auto', label: 'Auto (from severity)', title: 'A production bug of severity critical or high goes in the hotfix lane; anything else in the release lane. Your laptop reads the ticket’s severity when the job starts.' },
+  { value: 'release', label: 'Release', title: 'PR #2 goes into staging; the Monday release takes it to main.' },
+  { value: 'hotfix', label: 'Hotfix', title: 'A hotfix/ branch from main. PR #2 goes into main with the hotfix template, after you tried it on your computer and on the org branch’s preview. Never for a bug that exists only on staging.' },
+];
 /** The website's side of the form: each laptop with the repository names it offered, and what to do with the choices. */
 export interface HostedStart {
   laptops: { id: number; name: string; online: boolean; repos: { name: string; default: boolean }[] }[];
@@ -230,6 +237,10 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
   const [ticketText, setTicketText] = useState(fromInbox?.key ?? '');
   const ticketId = useId();
   const [kind, setKind] = useState<'feature' | 'bug'>(initialKind);
+  // The lane (a bug job's; dashboard/lib/lane.js): Auto lets the laptop decide from the ticket's severity.
+  const [lane, setLane] = useState<LaneChoice>('auto');
+  // What is sent: a bug job always says its lane choice; a feature never goes in the hotfix lane, so it sends none.
+  const laneSent = kind === 'bug' ? { lane } : {};
   // Run as a stack (views/Stack): ticked by the Inbox's Start as stack.
   const [asStack, setAsStack] = useState(startAsStack);
   // The whole job on Fable: the Foreman too, so its model picker is fixed on Fable while this is on.
@@ -297,7 +308,7 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
   const ticketKey = ticketText.trim() ? ticketKeyOf(ticketText) : null;
   const chosenRepo = repo === OTHER ? otherPath.trim() : repo;
   const nameBody = ticketKey && chosenRepo && !hosted
-    ? { ticket: ticketOf(ticketKey, fromInbox, description.trim()), description: description.trim(), kind, repoPath: chosenRepo }
+    ? { ticket: ticketOf(ticketKey, fromInbox, description.trim()), description: description.trim(), kind, repoPath: chosenRepo, ...laneSent, ...(kind === 'bug' && fromInbox?.key === ticketKey && fromInbox.severity ? { severity: fromInbox.severity } : {}) }
     : null;
   // The description is left alone: it lost the focus, or no key went in it for a moment.
   const [descSettled, setDescSettled] = useState(true);
@@ -306,7 +317,7 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
   const [askedFor, setAskedFor] = useState<string | null>(null);
   // A typed key's title is the description: it waits until that is written and left alone.
   const titleReady = fromInbox?.key === ticketKey || (descSettled && description.trim() !== '');
-  const autoKey = nameBody && (askedFor === ticketKey || titleReady) ? `${ticketKey} ${kind} ${chosenRepo}` : null;
+  const autoKey = nameBody && (askedFor === ticketKey || titleReady) ? `${ticketKey} ${kind} ${kind === 'bug' ? lane : ''} ${chosenRepo}` : null;
   // His own once he types; until then the model's name, or empty (the laptop names it at the start).
   const [branchName, setBranchName] = useState<{ value: string; by: 'model' | 'own' }>({ value: '', by: 'model' });
   const [nameAnswer, setNameAnswer] = useState<JobNameAnswer | null>(null);
@@ -353,7 +364,7 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
     const seq = ++askSeq.current;
     if (byHand) { askedByHand.current = seq; handSeq.current = seq; setHandBusy(true); }
     const key = body.ticket.key;
-    const at = `${key} ${body.kind} ${body.repoPath}`;
+    const at = `${key} ${body.kind} ${body.lane ?? ''} ${body.repoPath}`;
     const done = () => { if (byHand) { handSeq.current = 0; setHandBusy(false); } };
     // After a switch, a branch shown for the old kind or repository is wrong once this ask ends without a new one.
     const dropOld = () => setShape((cur) => (cur && cur.at !== at ? null : cur));
@@ -483,7 +494,7 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
       try {
         await hosted.onStart({
           description: text, kind, laptopId, ...(repoPath ? { repo: repoPath } : {}), ...((allFable ? FABLE : model) ? { model: allFable ? FABLE : model } : {}),
-          options: { ...(level !== null ? { level } : {}), ...(asStack ? { stack: true as const } : {}), ...(allFable ? { all_fable: true as const } : {}), ...(auto ? { auto: true as const } : {}), ...(effort ? { effort } : {}) },
+          options: { ...(level !== null ? { level } : {}), ...(asStack ? { stack: true as const } : {}), ...(allFable ? { all_fable: true as const } : {}), ...(auto ? { auto: true as const } : {}), ...(effort ? { effort } : {}), ...laneSent },
         });
         onClose();
       } catch (err) { setError(message(err)); setBusy(false); }
@@ -501,7 +512,7 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
     setError(null);
     try {
       const fromSession = from ? { id: from.id, mode: fromMode } : undefined;
-      const options = { ...(level !== null ? { level } : {}), ...(asStack ? { stack: true } : {}), ...(allFable ? { all_fable: true } : {}), ...(auto ? { auto: true } : {}), ...(effort ? { effort } : {}) };
+      const options = { ...(level !== null ? { level } : {}), ...(asStack ? { stack: true } : {}), ...(allFable ? { all_fable: true } : {}), ...(auto ? { auto: true } : {}), ...(effort ? { effort } : {}), ...laneSent };
       const r = await api.post<{ slug: string }>('/api/jobs', { description: text, kind, repoPath, model: (allFable ? FABLE : model) || undefined, options, fromSession, ticket, ...(key && sentName ? { name: sentName } : {}) });
       writeStored(LAST_REPO_KEY, repoPath);
       onClose();
@@ -621,6 +632,20 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
           {fromInbox
             ? <p className="field-hint">From the Inbox. The job, its branch and the ticket share this key, and the Foreman reads the ticket through Orbit (read only).</p>
             : ticketText.trim() && !ticketKeyOf(ticketText) ? <p className="field-problem">{TICKET_KEY_PROBLEM}</p> : null}
+          {kind === 'bug' && (
+            <div className="field">
+              <span className="field-label" aria-hidden="true">Lane</span>
+              <Segmented<LaneChoice>
+                label="Lane"
+                className="lane-segments"
+                value={lane}
+                onChange={setLane}
+                disabled={busy}
+                options={LANE_OPTIONS}
+              />
+              <p className="field-hint">{LANE_OPTIONS.find((o) => o.value === lane)?.title}</p>
+            </div>
+          )}
 
           {ticketKey && (hosted ? (
             <p className="field-hint">{`Branch · ${BRANCH_LATER}`}</p>

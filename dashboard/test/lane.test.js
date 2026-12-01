@@ -66,3 +66,12 @@ test('lane: a decided lane read back from options.json', () => {
   assert.equal(laneDecidedOf('hotfix'), null);
   assert.equal(laneDecidedOf(null), null);
 });
+
+test('lane: what a card shows: a hotfix and why, else nothing', async () => {
+  const { hotfixView } = await import('../lib/lane.js');
+  assert.deepEqual(hotfixView({ lane_decided: { lane: 'hotfix', by: 'severity', why: 'ticket severity is critical' } }, 'hotfix/orbit-1-x'), { why: 'ticket severity is critical' });
+  assert.equal(hotfixView({ lane_decided: { lane: 'release', by: 'default', why: '' } }, 'hotfix/orbit-1-x'), null, 'the decided lane wins');
+  assert.deepEqual(hotfixView(null, 'hotfix/orbit-1-x'), { why: 'its branch is a hotfix/ branch' });
+  assert.equal(hotfixView(null, 'fix/orbit-1-x'), null);
+  assert.equal(hotfixView(undefined, null), null);
+});

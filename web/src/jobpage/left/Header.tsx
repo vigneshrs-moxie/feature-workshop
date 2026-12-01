@@ -34,6 +34,7 @@ import { reopenJob, setJobPolicy } from '../../app/jobActions';
 import { MenuButton, type MenuEntry } from '../../app/Menu';
 import { useUi } from '../../app/ui';
 import { Button } from '../../components/Button';
+import { HotfixChip } from '../../components/HotfixChip';
 import { Icon } from '../../components/Icon';
 import { Guide, type GuideSpec } from '../../components/page/Page';
 import { autoBlockedReason, autoModeOf, HARD_LINES_NOTE, POLICIES, policyLabel } from '../../components/permissions/policies';
@@ -96,6 +97,8 @@ export const Header = memo(function Header({ job, onOpen }: { job: Job | null; /
   const state = useJob((s) => s.payload?.state) ?? (job ? stateFromRow(job) : null);
   const facts = useJob((s) => s.payload?.facts ?? null);
   const level = facts ? facts.level : job?.level ?? null;
+  // The hotfix lane (dashboard/lib/lane.js): from the payload, else the job's card (an older laptop's payload has none).
+  const hotfix = facts?.hotfix ?? job?.hotfix ?? null;
   const repo = facts ? facts.repo : job?.repo?.name ?? null;
   // The cost as the old page shows it: only over 10 cents (a row with no cost records yet shows none).
   const usd = facts ? facts.cost : job?.cost?.source === 'none' ? null : job?.cost?.totalUsd ?? null;
@@ -110,6 +113,7 @@ export const Header = memo(function Header({ job, onOpen }: { job: Job | null; /
         {key && (keyUrl ? <a className="jp2-key" href={keyUrl} target="_blank" rel="noreferrer" title="Open the ticket in Orbit.">{key}</a> : <span className="jp2-key">{key}</span>)}
         <h1 className="jp2-title">{title}</h1>
         {state && <span className="jp2-state">{STATE_WORDS[state]}</span>}
+        <HotfixChip hotfix={hotfix} />
       </div>
       <span className="jp2-spacer" />
       {dim && <span className="jp2-facts" title={cost ? COST_TITLE : undefined}>{dim}</span>}

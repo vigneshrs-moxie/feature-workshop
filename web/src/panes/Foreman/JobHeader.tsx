@@ -25,6 +25,7 @@ import { JobTrail } from '../../play/JobTrail';
 import { AutoSwitch } from '../../job/AutoSwitch';
 import { WhatAutoDecided } from '../../job/WhatAutoDecided';
 import { LevelChip } from './LevelChip';
+import { HotfixChip } from '../../components/HotfixChip';
 import { formatCost, isActiveRun } from './thread';
 
 const KIND_LABELS: Record<string, string> = { feature: 'Feature', bug: 'Bug fix' };
@@ -295,6 +296,7 @@ export function JobHeader({ job, branch, dir, policyOverride, run, worktree, det
         <ForemanFace job={job} usage={usage} />
         <h2 className="pane-title job-title">{job.title || job.slug}</h2>
         <LevelChip job={job} ready={detailLoaded} />
+        <HotfixChip hotfix={job.hotfix} />
         <JobMenu job={job} dir={dir} policyOverride={policyOverride} run={run} worktree={worktree} started={started} />
       </div>
       {/* Play: the trail (the stages as a path, who is on the current one, and what happens next). */}

@@ -24,6 +24,7 @@ import { hrefFor, jobHref, navigate, peekFromHash, stackHref, withPeek } from '.
 import { useUi } from '../app/ui';
 import { Button } from '../components/Button';
 import { Chip, type ChipTone } from '../components/Chip';
+import { HotfixChip } from '../components/HotfixChip';
 import { Icon, type IconName } from '../components/Icon';
 import { KeyText } from '../components/Kbd';
 import { Fold, GuideCards, NextBar, Page, useNarrow, type GuideSpec } from '../components/page/Page';
@@ -206,6 +207,7 @@ const JobCard = memo(function JobCard({ job, now, play, review, full, onPeek, pe
         : job.laneReason && <span className="job-card-reason">{job.laneReason}</span>}
       <div className="job-card-foot">
         <Chip tone={chipTone(lane, chip.word)} icon={chip.icon} className={`state-chip is-${lane}`}>{chip.word}</Chip>
+        <HotfixChip hotfix={job.hotfix} />
         <WhatAutoDecided slug={job.slug} auto={job.auto} />
         <span className="job-card-end">
           {t && <span className="muted job-card-time">{relativeTime(t, now)}</span>}

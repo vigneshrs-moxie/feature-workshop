@@ -1,0 +1,18 @@
+// The hotfix lane's chip (dashboard/lib/lane.js): a word and why in its title; nothing in the release lane.
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { HotfixChip, hotfixTitle } from './HotfixChip';
+
+describe('HotfixChip', () => {
+  it('says Hotfix, with why and where PR #2 goes in its title', () => {
+    render(<HotfixChip hotfix={{ why: 'ticket severity is high' }} />);
+    const chip = screen.getByText('Hotfix');
+    expect(chip).toHaveAttribute('title', hotfixTitle('ticket severity is high'));
+    expect(chip.getAttribute('title')).toMatch(/^Hotfix lane: ticket severity is high\. Its PR #2 goes into main, not staging/);
+  });
+
+  it('shows nothing for a job in the release lane', () => {
+    const { container } = render(<><HotfixChip hotfix={null} /><HotfixChip /></>);
+    expect(container).toBeEmptyDOMElement();
+  });
+});

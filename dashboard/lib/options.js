@@ -150,7 +150,8 @@ const pick = (v, allowed) => [...new Set((Array.isArray(v) ? v : []).filter((x) 
  */
 export const LEVELS = [
   {
-    level: 0, name: 'Tweak', bugName: 'Tweak (hotfix)', flow: 'quick',
+    // A bug job's L0 is a Quick fix: "hotfix" names the lane now (lib/lane.js), not a level.
+    level: 0, name: 'Tweak', bugName: 'Quick fix', flow: 'quick',
     hint: 'One build, then the checks (npm run check/build); you look at the diff. No plan to approve.',
     skip: ['clarify', 'spec', 'refine', 'wireframe', 'investigate', 'spec-update', 'plan', 'test', 'review'], reviewers: [], manualTest: false, fable: [],
     models: { foreman: OPUS, build: SONNET, checks: SONNET },
@@ -208,7 +209,7 @@ export function levelFor(flow) {
   return { quick: 1, small: 2, large: 3 }[flow] ?? null;
 }
 
-/** "L2 Standard"; for a bug job (kind 'bug') a level's bugName when it has one: "L0 Tweak (hotfix)". */
+/** "L2 Standard"; for a bug job (kind 'bug') a level's bugName when it has one: "L0 Quick fix". */
 export const levelLabel = (level, kind = null) => (isLevel(level) ? `L${level} ${(kind === 'bug' && LEVELS[level].bugName) || LEVELS[level].name}` : null);
 
 /** The defaults for a flow, as a full options object (its level mapped by levelFor). */

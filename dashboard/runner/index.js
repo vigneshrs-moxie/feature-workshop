@@ -91,7 +91,7 @@ import { MCP_NAME, OrbitError, OrbitInbox, canonicalKey, clearToken, jobsByTicke
 import { tokenStore } from '../lib/orbit-token.js';
 import { InboxSuggester, SUGGEST_MODEL, askHaiku, demoAsk, suggestPrompt } from '../lib/inbox-suggest.js';
 import { TICKET_FILE, readTicket, ticketDescription } from '../lib/ticket-file.js';
-import { laneFor as releaseLaneFor } from '../lib/lane.js'; // the job's way to main (release or hotfix), not the Jobs board's lane
+import { hotfixView, laneFor as releaseLaneFor } from '../lib/lane.js'; // the job's way to main (release or hotfix), not the Jobs board's lane
 import { readAcceptance, stepDocs, stepTimes } from '../lib/job-page.js';
 import { planView, prRows } from '../lib/job-page.js';
 import { keepLatest, planDone } from '../lib/job-page.js';
@@ -1209,6 +1209,8 @@ export async function createRunner(config) {
       ...(restart ? { restartPaused: { how: restart.how, at: restart.at } } : {}),
       // Levels: chosen (options.json), the Foreman's suggestion (status.json), the rules' (description only here).
       level: f.level, suggestedLevel: f.suggestedLevel, levelReason: f.levelReason, rulesLevel: f.rulesLevel,
+      // The hotfix lane (lib/lane.js): { why } for a job in it (the "Hotfix" chip), else null.
+      hotfix: hotfixView(f.options, f.locate?.branchGuessed ? null : f.branch),
       // A stack suggested in the first brief (packet K2): the Job page offers "Run as a stack instead".
       stackSuggested: f.stackSuggested ?? null,
       // A gate left waiting past the parking time: still Needs you, with a "parked" chip.
@@ -3965,7 +3967,7 @@ export async function createRunner(config) {
       // The lane the start would decide (lib/lane.js): the form's choice, and the severity the Inbox row showed (Orbit is
       // not read here; the start reads it again and decides for itself).
       const lane = releaseLaneFor({ kind, severity: typeof body.severity === 'string' ? body.severity : null, choice: body.lane });
-      return { name: asked ?? shortTitle(ticket.title), by: asked ? 'model' : 'title', slug, branch: ticketBranch(kind, slug, { profile, ticket, name: asked, lane: lane.lane }), lane };
+      return { name: asked ?? shortTitle(ticket.title), by: asked ? 'model' : 'title', slug, branch: ticketBranch(kind, slug, { profile, ticket, name: asked, lane: lane.lane }) };
     },
 
     // POST /api/job/:slug/send (via 'box'), or the gate card's own message (via 'card').

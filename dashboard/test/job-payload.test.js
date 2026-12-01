@@ -388,7 +388,7 @@ test('the payload carries the facts the page needs, and the fields later tasks f
   assert.equal(p.keyUrl, 'https://orbit.example.com/admin/feedback/ORBIT-901');
   assert.equal(p.title, 'Widget export');
   assert.equal(p.kind, 'feature');
-  assert.deepEqual(p.facts, { level: 2, repo: 'widgets', branch: 'feature/widget-export', cost: 12.5, model: 'Opus 5.5' });
+  assert.deepEqual(p.facts, { level: 2, repo: 'widgets', branch: 'feature/widget-export', cost: 12.5, model: 'Opus 5.5', hotfix: null });
   assert.deepEqual(p.auto, { on: true, tag: 'auto', decided: ['a', 'b'] });
   assert.deepEqual(p.run, { id: 'r9', status: 'done', startedAt: T(8), lastAction: 'Wrote the brief' });
   assert.deepEqual(p.drive, { mode: 'terminal-open' });
@@ -698,4 +698,14 @@ test('a branch Starbase only guessed is in local.guess with its repository, for 
   assert.deepEqual(p.local.guess, { branch: 'create-thing', repoPath: '/repos/widgets' });
   assert.equal(p.facts.branch, null, 'a guess is never the facts\' branch');
   assert.equal(buildJobPage(facts()).local.guess, null);
+});
+
+test('the hotfix lane: the payload says why, for the header’s Hotfix chip; nothing in the release lane', () => {
+  const f = atReview();
+  f.card.hotfix = { why: 'ticket severity is high', extra: 'dropped' };
+  assert.deepEqual(buildJobPage(f).facts.hotfix, { why: 'ticket severity is high' });
+  f.card.hotfix = null;
+  assert.equal(buildJobPage(f).facts.hotfix, null);
+  f.card.hotfix = { why: 7 };
+  assert.equal(buildJobPage(f).facts.hotfix, null);
 });

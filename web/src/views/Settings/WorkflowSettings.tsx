@@ -252,7 +252,7 @@ function RouteTable() {
   return (
     <section className="workflow-choice workflow-route" data-setting="pr-route" aria-labelledby="workflow-route-head">
       <h4 className="look-heading" id="workflow-route-head">Who reviews and merges each pull request</h4>
-      <p className="muted settings-note-under">Read from each repository’s profile (its PR route). Review rounds use these names: “PR #2 is Raj’s”, “Waiting for Raj to merge”. Change them in the profile.</p>
+      <p className="muted settings-note-under">Read from each repository’s profile (its PR route, and its hotfix lane’s route when it has one: a critical or high production bug whose PR #2 goes into main). Review rounds use these names. Change them in the profile.</p>
       {!loaded && <p className="muted" role="status">Reading the profiles…</p>}
       {loaded && error && <p className="muted" role="note">Not shown here: {error}</p>}
       {loaded && !error && routes.length === 0 && <p className="muted" role="note">No repository in Settings → Repos has a profile yet. Add one there, and its route shows here.</p>}

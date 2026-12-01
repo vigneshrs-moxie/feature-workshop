@@ -154,6 +154,8 @@ export interface Job {
   closedEarlier?: Closed | null;
   /** The level chosen for the job (options.json; null: none yet). */
   level?: LevelNumber | null;
+  /** The hotfix lane (dashboard/lib/lane.js): why the job is in it, for its "Hotfix" chip; null or absent in the release lane. */
+  hotfix?: JobHotfix | null;
   /** The Foreman's suggested level and its one-line reason (status.json, with its first brief). */
   suggestedLevel?: LevelNumber | null;
   levelReason?: string | null;
@@ -869,12 +871,21 @@ export interface Usage {
   [key: string]: unknown;
 }
 
+/** A job in the hotfix lane (dashboard/lib/lane.js hotfixView): a production bug that goes straight into main. */
+export interface JobHotfix {
+  /** Why, in a few words: "ticket severity is high", "you chose the hotfix lane". */
+  why: string;
+}
+
+/** A job's lane choice at the start (options.json `lane`): auto decides from the ticket's severity. */
+export type LaneChoice = 'auto' | 'release' | 'hotfix';
+
 /** One workflow level, L0 Tweak to L3 Large (meta.levels, lib/options.js LEVELS). */
 export interface LevelInfo {
   level: 0 | 1 | 2 | 3;
   /** "L2 Standard". */
   label: string;
-  /** The label for a bug job: "L0 Tweak (hotfix)", else the same as label. */
+  /** The label for a bug job: "L0 Quick fix", else the same as label. */
   bugLabel?: string;
   name: string;
   /** One line: what runs at this level. */
@@ -1964,7 +1975,10 @@ export interface ReviewSettings {
 
 /** Who reviews and merges each pull request of one repository, from its profile's route (Settings → Workflow). */
 export interface ReviewRoute {
+  /** The repository's name; its hotfix lane's route reads "<name>: hotfix lane". */
   name: string;
+  /** Which lane the route is for (dashboard/lib/lane.js): release (prRoute), or hotfix (the profile's hotfixRoute). Absent from an older laptop. */
+  lane?: 'release' | 'hotfix';
   /** false: the profile names no route, so this is the usual one with nobody named. */
   named: boolean;
   steps: { pr: number; from: string | null; into: string | null; reviews: string; merges: string }[];

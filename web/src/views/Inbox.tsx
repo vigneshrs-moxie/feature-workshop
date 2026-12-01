@@ -90,6 +90,21 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 /** What New job is filled in with: the ticket's key and title. */
 export const startText = (item: Pick<InboxItem, 'key' | 'title'>) => `${item.key}: ${item.title}`;
 
+/** The ticket New job starts from: its key, title and link, and its severity for the branch preview's lane. */
+const sheetTicket = (item: Pick<InboxItem, 'key' | 'title' | 'url' | 'severity'>) => ({ key: item.key, title: item.title, url: item.url, severity: item.severity ?? null });
+
+/**
+ * A bug ticket of severity critical or high: its job goes in the hotfix lane (dashboard/lib/lane.js), a hotfix/ branch
+ * from main and PR #2 into main. The laptop reads the severity again when the job starts and decides (Start sends Auto).
+ */
+export const inHotfixLane = (item: Pick<InboxItem, 'type' | 'severity'>) => item.type === 'bug' && (item.severity === 'critical' || item.severity === 'high');
+export const HOTFIX_LANE_TITLE = 'A production bug of this severity goes in the hotfix lane: a hotfix/ branch from main, tested on your computer and on the branch’s preview, then PR #2 into main. If it exists only on staging, it is not a hotfix.';
+
+/** "Hotfix lane", beside the severity of a ticket that goes in it; nothing for any other. Words, not colour alone. */
+export function HotfixLane({ item }: { item: Pick<InboxItem, 'type' | 'severity'> }) {
+  return inHotfixLane(item) ? <span className="sev-lane" title={HOTFIX_LANE_TITLE}>Hotfix lane</span> : null;
+}
+
 /** A bug ticket opens New job on Bug fix; any other type on Feature. */
 export const kindOfTicket = (item: Pick<InboxItem, 'type'>): 'feature' | 'bug' => (item.type === 'bug' ? 'bug' : 'feature');
 
@@ -97,8 +112,8 @@ export const kindOfTicket = (item: Pick<InboxItem, 'type'>): 'feature' | 'bug' =
 export const STACK_WHEN = 'For a big ticket: the work is split into parts that are built side by side, then joined in order.';
 
 /** New job on a ticket, to run as a stack (Start as stack, S). */
-export function stackSheet(item: Pick<InboxItem, 'key' | 'title' | 'url' | 'type'>): SheetState {
-  return { kind: 'new-job', description: startText(item), ticket: { key: item.key, title: item.title, url: item.url }, stack: true, jobKind: kindOfTicket(item) };
+export function stackSheet(item: Pick<InboxItem, 'key' | 'title' | 'url' | 'type' | 'severity'>): SheetState {
+  return { kind: 'new-job', description: startText(item), ticket: sheetTicket(item), stack: true, jobKind: kindOfTicket(item) };
 }
 
 // ---------- Severity, and the order ----------
@@ -383,7 +398,7 @@ export function InboxView({ openStream = defaultOpenStream, hosted }: { openStre
   const start = useCallback((item: InboxItem) => {
     if (item.job || onItsWay(item)) return;
     if (onHostedStart) { onHostedStart(item); return; }
-    ui.openSheet({ kind: 'new-job', description: startText(item), ticket: { key: item.key, title: item.title, url: item.url }, jobKind: kindOfTicket(item) });
+    ui.openSheet({ kind: 'new-job', description: startText(item), ticket: sheetTicket(item), jobKind: kindOfTicket(item) });
   }, [ui, onHostedStart]);
   // Start as stack (S): New job with the ticket filled in, to run as a stack (views/Stack). Not on the site.
   const startStack = useCallback((item: InboxItem) => {
@@ -799,7 +814,7 @@ function TicketTable({ items, caption, jobs, pick, suggested, showQueue, now, pe
                       : <span className="muted" title="Not ranked in Orbit's Plan my queue yet.">Not ranked</span>}
                   </td>
                 )}
-                <td className="cell-sev"><Severity item={i} /></td>
+                <td className="cell-sev"><Severity item={i} /><HotfixLane item={i} /></td>
                 <th scope="row" className="cell-ticket">
                   <button
                     type="button"
@@ -884,7 +899,7 @@ function HostedTicketPeek({ item, order, onPick, onClose, onStart, onCancel, sen
       <p className="ticket-peek-title">{item.title}</p>
       <dl className="ticket-facts">
         <div><dt>Status</dt><dd>{statusWord(item.status)}</dd></div>
-        <div><dt>Severity</dt><dd><Severity item={item} /></dd></div>
+        <div><dt>Severity</dt><dd><Severity item={item} /><HotfixLane item={item} /></dd></div>
         <div><dt>Opened</dt><dd className="num" title={item.createdAt ? fullTime(item.createdAt) : undefined}>{relativeTime(item.createdAt, now) || '—'}</dd></div>
         <div><dt>Assigned to</dt><dd><WhoIsOn who={item.assignee} /></dd></div>
       </dl>
@@ -951,7 +966,7 @@ function TicketPeek({ item, order, onPick, onClose, onStart, onStartStack }: {
       <p className="ticket-peek-title">{current.title}</p>
       <dl className="ticket-facts">
         <div><dt>Status</dt><dd>{statusWord(current.status)}</dd></div>
-        <div><dt>Severity</dt><dd><Severity item={current} hidden={hidden} /></dd></div>
+        <div><dt>Severity</dt><dd><Severity item={current} hidden={hidden} />{!hidden && <HotfixLane item={current} />}</dd></div>
         <div><dt>Opened</dt><dd className="num" title={current.createdAt ? fullTime(current.createdAt) : undefined}>{relativeTime(current.createdAt, now) || '—'}</dd></div>
         <div><dt>Assigned to</dt><dd><WhoIsOn who={current.assignee} /></dd></div>
       </dl>

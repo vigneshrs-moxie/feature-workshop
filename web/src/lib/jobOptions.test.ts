@@ -132,7 +132,7 @@ describe('what moving a bug job between levels adds and drops', () => {
     expect(up).toMatch(/^L1→L2 adds: reproduction, tester/);
     expect(up).not.toMatch(/spec|screens|clarify|Head inspector/);
     expect(levelChange(1, 0, levels, names, null, 'bug').text).toMatch(/drops: .*Examiner lens/);
-    expect(levelChange(null, 0, levels, names, null, 'bug').text).toMatch(/^L0 Tweak \(hotfix\) runs:/);
+    expect(levelChange(null, 0, levels, names, null, 'bug').text).toMatch(/^L0 Quick fix runs:/);
   });
 
   it('a feature job’s words are unchanged', () => {

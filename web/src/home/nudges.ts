@@ -64,6 +64,8 @@ export function jobFacts(job: Job): string[] {
   const out: string[] = [GROUP_LABELS[job.group] ?? job.group];
   if (job.kind) out.push(job.kind === 'bug' ? 'Bug fix' : job.kind === 'feature' ? 'Feature' : job.kind);
   if (typeof job.level === 'number') out.push(`L${job.level}`);
+  // The hotfix lane (dashboard/lib/lane.js): said in words; the release lane says nothing.
+  if (job.hotfix) out.push('Hotfix lane');
   if (job.repo?.name) out.push(job.repo.name);
   const branch = ownBranchOf(job);
   if (branch) out.push(branch);
