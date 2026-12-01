@@ -1,13 +1,19 @@
-// Hand-off nudges (plan §2 C): after the review, a job's PRs change hands (you, Raj, the release
-// owner). Each hand-off is one Desk item with one key instead of a Foreman stage asking for a
+// Hand-off nudges (plan §2 C): after the review, a job's PRs change hands (you, PR #2's reviewer when
+// the repository's route names one, the release owner). Each hand-off is one Desk item with one key instead of a Foreman stage asking for a
 // go-ahead. Worked out here from a card's facts, its flow lane and the finish line, and sent on
 // every card as `nudges` (boardCard in server.js); the Desk (web/src/home/nudges.ts) lists them.
 //
 //   pr1-merge   PR #1 open from your fork          → "Self-review and merge PR #1 on GitHub" (a link)
 //   pr2-open    PR #1 merged, no PR #2 yet         → "Open PR #2 to staging?" (yes asks the Foreman)
-//   pr2-review  PR #2 open, no approval yet        → "Ask Raj for a review?" (yes asks the Foreman)
-//   pr2-changes PR #2 open, changes requested      → "Address Raj’s review on PR #2" (a link)
-//   pr2-merge   PR #2 approved, not merged         → "Merge PR #2 on GitHub" (a link)
+//   pr2-review  PR #2 open, no approval yet, and the route names its reviewer
+//                                                  → "Ask <reviewer> for a review?" (yes asks the Foreman)
+//   pr2-changes PR #2 open, changes requested      → "Address <reviewer>’s review on PR #2" (a link)
+//   pr2-merge   PR #2 approved, not merged         → "Merge PR #2 into staging on GitHub" (a link); also
+//               when the route names no reviewer for PR #2 (Orbit's: "you merge it") and its checks
+//               are green: nobody else's approval is needed (decided Nov 2026)
+//
+// PR #2's reviewer comes from the repository profile's route (lib/review-round.js parseRoute; the
+// runner reads it and hands it in as pr2Reviewer), never a name written here.
 //   pr1-merged  GitHub has PR #1 merged, the Foreman's status.json doesn't (it is still at pr1)
 //   pr2-merged  the same for PR #2 (at pr2)        → "PR #n is merged: tell the Foreman?" (yes
 //               tells it, so it carries on instead of asking you to merge; 2026-10-22)
@@ -34,7 +40,10 @@ export const ROUND_COVERS = ['pr1-merge', 'pr2-review', 'pr2-changes', 'pr2-merg
 export const PR2_OPEN_SENTENCE = 'Please open PR #2 (org branch → staging).';
 /** The hotfix lane's PR #2 (lib/lane.js): into main, never staging. */
 export const PR2_HOTFIX_OPEN_SENTENCE = 'Please open PR #2 (org hotfix branch → main) with the hotfix PR template, once the fix was tested on my computer and on the org branch’s Vercel preview.';
-export const PR2_REVIEW_SENTENCE = 'Please request Raj’s review on PR #2.';
+/** The sentence that asks the Foreman to request the route's PR #2 reviewer's review (lib/pr-lines.js sends the same). */
+export const pr2ReviewSentence = (name) => `Please request ${name}’s review on PR #2.`;
+/** The route's PR #2 reviewer's name in words: the name, else the GitHub login, else "the reviewer". */
+export const reviewerName = (r) => (r && typeof r === 'object' && (r.name || r.login)) || 'the reviewer';
 
 const prState = (p) => String(p?.state ?? '').toLowerCase();
 // A draft isn't ready for anyone yet: no nudge until it is marked ready.
@@ -73,9 +82,12 @@ function pastStage(current, stage) {
  *   inRound     the job has a review round going (lib/review-round.js): the round's own steps
  *               cover PR #1's merge and PR #2's review, changes and merge, so those four are left
  *               out (and the Foreman is never asked to request a review outside the round's go)
+ *   pr2Reviewer the route's reviewer of PR #2 ({ name, login }), null when it names nobody else (you
+ *               merge it: no review is asked for, and a green PR #2 is yours to merge), undefined when
+ *               not known yet (then nothing asks for a review or says to merge an unapproved PR #2)
  * Each: { id, kind: 'link' | 'ask', title, text, link, action: { send } | null, afterLine }.
  */
-export function nudgesFor(card, lane, { finishLine, dismissed = [], sent = [], inRound = false } = {}) {
+export function nudgesFor(card, lane, { finishLine, dismissed = [], sent = [], inRound = false, pr2Reviewer = undefined } = {}) {
   if (!card || card.closed?.as === 'dropped') return [];
   const pr1 = prOf(lane, card.prs, 1);
   const pr2 = prOf(lane, card.prs, 2);
@@ -117,18 +129,26 @@ export function nudgesFor(card, lane, { finishLine, dismissed = [], sent = [], i
       `PR #2${num(pr2)} takes the hotfix into main. Merge it there yourself; a bot brings main back into staging afterwards.${checks}`,
       { link: pr2.url ?? null });
   } else if (isOpen(pr2)) {
+    const into = typeof pr2.base === 'string' && pr2.base ? pr2.base : 'staging';
+    const reviewer = pr2Reviewer && typeof pr2Reviewer === 'object' && !pr2Reviewer.you ? pr2Reviewer : pr2Reviewer === undefined ? undefined : null;
+    const who = reviewer ? reviewerName(reviewer) : null;
     if (pr2.review === 'approved') {
-      add('pr2-merge', 'link', 'Merge PR #2 on GitHub',
-        `Raj approved PR #2${num(pr2)}. Merge it on GitHub; the work lands in staging.`,
+      add('pr2-merge', 'link', `Merge PR #2 into ${into} on GitHub`,
+        `${who ? `${who} approved` : 'GitHub has an approval on'} PR #2${num(pr2)}. Merge it on GitHub; the work lands in ${into}.`,
         { link: pr2.url ?? null });
     } else if (pr2.review === 'changes_requested') {
-      add('pr2-changes', 'link', 'Address Raj’s review on PR #2',
-        `Raj asked for changes on PR #2${num(pr2)}. Read his review on GitHub, then tell the Foreman what to change.`,
+      add('pr2-changes', 'link', who ? `Address ${who}’s review on PR #2` : 'Address the review on PR #2',
+        `${who ?? 'A reviewer'} asked for changes on PR #2${num(pr2)}. Read the review on GitHub, then tell the Foreman what to change.`,
         { link: pr2.url ?? null });
-    } else {
-      add('pr2-review', 'ask', 'Ask Raj for a review?',
-        `PR #2${num(pr2)} is open and has no approval yet. Yes asks the Foreman to request Raj’s review on it.`,
-        { action: { send: PR2_REVIEW_SENTENCE } });
+    } else if (reviewer) {
+      add('pr2-review', 'ask', `Ask ${who} for a review?`,
+        `PR #2${num(pr2)} is open and has no approval yet. Yes asks the Foreman to request ${who}’s review on it.`,
+        { action: { send: pr2ReviewSentence(who) } });
+    } else if (reviewer === null && pr2.checks === 'passing') {
+      // The route names no one else for PR #2 (Orbit's: "you merge it"): no review to ask for. Green checks: yours to merge.
+      add('pr2-merge', 'link', `Merge PR #2 into ${into} on GitHub`,
+        `PR #2${num(pr2)} is open and its checks are green. Merge it on GitHub yourself; no one else’s approval is needed, and the work lands in ${into}.`,
+        { link: pr2.url ?? null });
     }
   }
   const gone = new Set([...(Array.isArray(dismissed) ? dismissed : []), ...(Array.isArray(sent) ? sent : []), ...(inRound ? ROUND_COVERS : [])]);

@@ -36,6 +36,8 @@ before(async () => {
   sh(repo, 'commit', '--allow-empty', '-q', '-m', 'Count the damages');
   sh(repo, 'update-ref', 'refs/remotes/origin/feature/moved-job', baseSha);
   sh(repo, 'checkout', '-q', 'main');
+  // The repository's own profile names PR #2's reviewer (an invented one): Request review asks for that review (lib/nudges.js).
+  await fs.writeFile(path.join(repo, 'starbase.md'), '---\nname: Sample\nprRoute:\n  - "PR #1: your fork\'s branch into the same-named org branch (you review and merge it)"\n  - "PR #2: the org branch into staging (Dana @dana-example reviews and merges it)"\n---\n');
   const job = async (slug, extra) => {
     await fs.mkdir(path.join(featuresDir, slug, 'briefs'), { recursive: true });
     await fs.writeFile(path.join(featuresDir, slug, 'status.json'), JSON.stringify({
@@ -140,7 +142,7 @@ test('server: Request review sends the nudge’s sentence and the Desk does not 
   assert.equal(v.line.next.label, 'Request review');
   const r = await post('/api/job/review-job/pr/2/go', { id: 'request-review', check: v.line.next.check });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(r.body.text, 'Please request Raj’s review on PR #2.');
+  assert.equal(r.body.text, 'Please request Dana’s review on PR #2.');
   const card = (await get('/api/snapshot')).body.jobs.find((j) => j.slug === 'review-job');
   assert.deepEqual(card.nudges, [], 'the Desk’s nudge for it is gone (sent)');
   const after = await lineOnce('review-job', 2, (b) => b.line.next === null);

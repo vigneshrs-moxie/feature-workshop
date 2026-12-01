@@ -10,7 +10,7 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startDashboard } from './helpers/dashboard.js';
 
@@ -35,6 +35,9 @@ before(async () => {
   const repo = path.join(root, 'sample-repo');
   const dirs = { projects: path.join(root, 'projects'), agents: path.join(root, 'agents'), skills: path.join(root, 'skills'), state: path.join(root, 'state'), home: path.join(root, 'home') };
   for (const d of [featuresDir, repo, ...Object.values(dirs)]) await fs.mkdir(d, { recursive: true });
+  // The repository's own profile names PR #2's reviewer (an invented one): the nudges ask for that review (lib/nudges.js).
+  execFileSync('git', ['-C', repo, 'init', '-q'], { stdio: 'pipe' });
+  await fs.writeFile(path.join(repo, 'starbase.md'), '---\nname: Sample\nprRoute:\n  - "PR #1: your fork\'s branch into the same-named org branch (you review and merge it)"\n  - "PR #2: the org branch into staging (Dana @dana-example reviews and merges it)"\n---\n');
   const job = async (slug, extra) => {
     await fs.mkdir(path.join(featuresDir, slug, 'briefs'), { recursive: true });
     await fs.writeFile(path.join(featuresDir, slug, 'status.json'), JSON.stringify({
@@ -44,7 +47,7 @@ before(async () => {
   };
   // PR #1 open from the fork: "Self-review and merge PR #1" (a link). Before the default finish line.
   await job('pr1-job', { stage: 'pr1', prs: [{ number: 1, label: 'fork → org branch', url: URL1, state: 'open' }] });
-  // PR #1 merged, PR #2 open: "Ask Raj for a review?" (yes asks the Foreman). Past the default line.
+  // PR #1 merged, PR #2 open: "Ask Dana for a review?" (the profile's route names her; yes asks the Foreman). Past the default line.
   const pr2 = { stage: 'pr2', prs: [{ number: 1, url: URL1, state: 'merged' }, { number: 2, url: URL2, state: 'open' }] };
   await job('pr2-job', pr2);
   await job('pr2-other', pr2);
@@ -99,8 +102,9 @@ test('server: every card carries its nudges, after the finish line or not', { ti
   // The link: the demo flow map's PR once it is read, the record's until then.
   assert.deepEqual(pr1.nudges.map((n) => [n.id, n.kind, /^https:\/\/github\.com\/.+\/pull\/\d+$/.test(n.link), n.action, n.afterLine]), [['pr1-merge', 'link', true, null, false]]);
   assert.equal(pr1.nudges[0].title, 'Self-review and merge PR #1 on GitHub');
-  const pr2 = await cardOf('pr2-job');
-  assert.deepEqual(pr2.nudges.map((n) => [n.id, n.kind, n.link, n.action, n.afterLine]), [['pr2-review', 'ask', null, { send: 'Please request Raj’s review on PR #2.' }, true]]);
+  // PR #2's reviewer is read from the repository's profile once, in the background: until then no review is asked for.
+  const pr2 = await waitFor(async () => { const c = await cardOf('pr2-job'); return c.nudges.length ? c : null; }, 'the profile\'s PR #2 reviewer');
+  assert.deepEqual(pr2.nudges.map((n) => [n.id, n.kind, n.link, n.action, n.afterLine]), [['pr2-review', 'ask', null, { send: 'Please request Dana’s review on PR #2.' }, true]]);
   assert.equal(pr2.group, 'shipping', 'past the default finish line (PR #1 merged)');
   assert.deepEqual((await cardOf('plain-job')).nudges, []);
 });
@@ -128,12 +132,12 @@ test('server: yes sends the nudge’s sentence to the Foreman as a message, audi
   const r = await post('/api/job/pr2-other/nudge/pr2-review/yes');
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.sent, true);
-  assert.equal(r.body.text, 'Please request Raj’s review on PR #2.');
+  assert.equal(r.body.text, 'Please request Dana’s review on PR #2.');
   assert.ok(r.body.run?.id);
   const detail = await waitFor(async () => { const d = await get('/api/job/pr2-other'); return d.thread.some((t) => t.kind === 'you') ? d : null; }, 'the message in the thread');
   const you = detail.thread.find((t) => t.kind === 'you');
   // A job with no Foreman session yet gets the /feature header first, as a message from the box does.
-  assert.ok(you.text.endsWith('\n\nPlease request Raj’s review on PR #2.'), you.text);
+  assert.ok(you.text.endsWith('\n\nPlease request Dana’s review on PR #2.'), you.text);
   assert.equal(you.sendKind, 'nudge');
   const line = detail.audit.find((e) => e.action === 'nudge');
   assert.equal(line.nudge, 'pr2-review');

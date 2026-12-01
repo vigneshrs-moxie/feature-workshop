@@ -29,7 +29,7 @@
 // GithubRead { at (the last read that worked), triedAt, reading, problem (in words), run (the line to run) }
 
 import { createHash } from 'node:crypto';
-import { PR2_HOTFIX_OPEN_SENTENCE, PR2_OPEN_SENTENCE, PR2_REVIEW_SENTENCE, nudgesFor } from './nudges.js';
+import { PR2_HOTFIX_OPEN_SENTENCE, PR2_OPEN_SENTENCE, nudgesFor, pr2ReviewSentence, reviewerName } from './nudges.js';
 import { PRODUCT } from './brand.js';
 
 /** The page's opening reads GitHub when the last read is older than this. */
@@ -64,7 +64,8 @@ export const PR_SENTENCES = Object.freeze({
   'open-pr2': (x) => (x.hotfix
     ? `${PR2_HOTFIX_OPEN_SENTENCE} From ${x.branch} into main on ${x.org}, titled "${x.title}". Only this PR: nothing else goes to GitHub.`
     : `${PR2_OPEN_SENTENCE} From ${x.branch} into staging on ${x.org}, titled "${x.title}". Only this PR: no reviewer yet, and nothing else goes to GitHub.`),
-  'request-review': () => PR2_REVIEW_SENTENCE,
+  // x.reviewer: the route's PR #2 reviewer in words (lib/nudges.js reviewerName); offered only when the route names one.
+  'request-review': (x) => pr2ReviewSentence(x.reviewer),
 });
 /** The nudge each PR #2 action stands for: once sent, the Desk doesn't ask again (sentNudges). */
 export const ACTION_NUDGE = Object.freeze({ 'open-pr2': 'pr2-open', 'request-review': 'pr2-review' });
@@ -123,6 +124,7 @@ const dirtyLine = (lane) => (lane?.dirty > 0 ? [`${plural(lane.dirty, 'changed f
  *   job      { stage, prs (status.json's), closed, title, key }
  *   sent, dismissed   the job's nudge ids sent to the Foreman, and set aside on the Desk
  *   inRound  a review round is going (its own steps cover PR #2's review)
+ *   pr2Reviewer  the route's PR #2 reviewer (lib/nudges.js nudgesFor): null when it names nobody else, so no review is asked for
  *   pending  the checks of PR sentences sent and still on their way
  *   hosted   built on the website: nothing to act on there
  *   covered  the PR steps' go-ahead covers this job's push and its PR #1 (auto mode at a PR step:
@@ -134,7 +136,7 @@ const dirtyLine = (lane) => (lane?.dirty > 0 ? [`${plural(lane.dirty, 'changed f
  *            saying the round's own steps word for word; it runs that Send back, every write through lib/gh-write.js
  */
 export function prLines(facts = {}) {
-  const { rows = [], lane = null, repo = null, push = null, job = {}, sent = [], inRound = false, pending = [], hosted = false, covered = false, comments = {}, round = null } = facts;
+  const { rows = [], lane = null, repo = null, push = null, job = {}, sent = [], inRound = false, pending = [], hosted = false, covered = false, comments = {}, round = null, pr2Reviewer = undefined } = facts;
   const countsOf = (n) => { const c = comments?.[n]; return c && Number.isInteger(c.total) ? { fresh: c.fresh ?? 0, total: c.total, fixed: c.fixed ?? 0, failing: c.failing ?? 0, v: c.v ?? null } : null; };
   const github = githubRead(facts.github);
   const byN = (n) => (Array.isArray(rows) ? rows.find((r) => r?.n === n) : null) ?? { n, state: 'not-started' };
@@ -149,12 +151,13 @@ export function prLines(facts = {}) {
   // Nothing to act on at all: the website, no GitHub line, a closed job, a flow without a fork and an org branch.
   const quiet = hosted || !github || Boolean(job.closed) || !org || !fork || !forkOwner || !branch;
   const card = { stage: job.stage ?? null, prs: job.prs ?? null, closed: job.closed ?? null, finish: { reached: false } };
-  const nudgeIds = (s) => new Set(lane ? nudgesFor(card, lane, { sent: s, inRound }).map((x) => x.id) : []);
+  const nudgeIds = (s) => new Set(lane ? nudgesFor(card, lane, { sent: s, inRound, pr2Reviewer }).map((x) => x.id) : []);
   const offered = nudgeIds(sent);
   const offeredUnsent = nudgeIds([]);
   // The hotfix lane (lib/lane.js): PR #2 goes into main.
   const hotfix = lane?.hotfix === true;
-  const x = { branch, fork, forkOwner, org, title, hotfix, orgBranch: Boolean(lane?.orgBranch), head: short(push?.head), headFull: push?.head ?? null, count: push?.count ?? 0 };
+  const reviewer = pr2Reviewer && typeof pr2Reviewer === 'object' ? reviewerName(pr2Reviewer) : null;
+  const x = { branch, fork, forkOwner, org, title, hotfix, reviewer, orgBranch: Boolean(lane?.orgBranch), head: short(push?.head), headFull: push?.head ?? null, count: push?.count ?? 0 };
   const unlessCovered = (what) => (covered ? [] : [askAgain(what)]);
 
   /** PR #1's candidate action (before GitHub's state, the fork and what was sent are weighed), or a why. */
@@ -187,7 +190,7 @@ export function prLines(facts = {}) {
       ? [`Opens PR #2: ${branch} on ${org} → main, with the hotfix template`, `Title: ${t2}`, 'Pushes nothing: PR #2 carries what PR #1 merged.', 'Only once you tried the fix on the org branch’s Vercel preview.', askAgain('opens the PR')]
       : [`Opens PR #2: ${branch} on ${org} → staging`, `Title: ${t2}`, 'Pushes nothing: PR #2 carries what PR #1 merged.', askAgain('opens the PR')];
     return pick('open-pr2', 'pr2-open', () => action('open-pr2', { ...x, title: t2 }, opens))
-      ?? pick('request-review', 'pr2-review', () => action('request-review', x, [`Asks Raj to review PR #2${p2.number ? ` (#${p2.number})` : ''}.`, 'Pushes nothing.']))
+      ?? pick('request-review', 'pr2-review', () => action('request-review', x, [`Asks ${reviewer} to review PR #2${p2.number ? ` (#${p2.number})` : ''}.`, 'Pushes nothing.']))
       ?? { why: p2.state === 'not-started' && p1.state !== 'merged' ? 'after PR #1 is merged' : null };
   }
 

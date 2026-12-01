@@ -15,7 +15,7 @@ export const STAGES = [
   { id: 'test', label: 'Test', tip: 'Run the approved checks and report each acceptance criterion.' },
   { id: 'review', label: 'Review', tip: 'Several reviewers look at the change from different angles.' },
   { id: 'pr1', label: 'PR #1', tip: 'Your fork → the same-named org branch. You review and merge it.' },
-  { id: 'pr2', label: 'PR #2', tip: 'Org branch → staging. Needs Raj’s approval on GitHub.' },
+  { id: 'pr2', label: 'PR #2', tip: 'Org branch → staging (a hotfix: → main). Whoever the repository’s route names merges it on GitHub.' },
   { id: 'staging-qa', label: 'Staging QA', tip: 'Check the feature on staging.' },
   { id: 'pr3', label: 'PR #3', tip: 'Staging → main. The release owner runs it.' },
 ];

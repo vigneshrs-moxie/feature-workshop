@@ -119,7 +119,7 @@ import { RESTART_TEXT, RESUME_KIND, replay, withRestartNotes } from './replay.js
 import { removeServiceFile, writeServiceFile } from './service-file.js';
 import { createStacks } from './stacks.js';
 import { commentKey, itemSummary, lookAt, noteFeedback, readFeedback } from '../lib/pr-feedback.js';
-import { ReviewRefused, createReviewRounds, gitRead, readRounds } from '../lib/review-round.js';
+import { ReviewRefused, createReviewRounds, gitRead, parseRoute, readRounds, routeForLane, routeStep } from '../lib/review-round.js';
 import { ACTION_NUDGE, prLines, readDue, tellMerges as tellMergesFor, unpushedOf } from '../lib/pr-lines.js';
 import { makeLock } from '../lib/locked-session.js';
 import { BuildQueue, buildLine, buildProfile, busyPorts, runBuild, runLocked } from '../lib/build-lock.js';
@@ -1140,6 +1140,32 @@ export async function createRunner(config) {
   let runEnds = {};
   // Each job's flow lane (lib/flow.js laneOf) by slug, from the last map refresh: where its PRs are.
   let flowLanes = new Map();
+  // PR #2's reviewer by repository, from its profile's routes (lib/review-round.js): { at, release, hotfix }, each the step's
+  // reviewer { name, login } or null when the route names nobody else (Orbit's: "you merge it"). The nudges and the PR lines
+  // read it (lib/nudges.js pr2Reviewer); never a name written in code. Read again at most once a minute; a change redraws.
+  const pr2Routes = new Map();
+  const pr2Loading = new Set();
+  const reviewerOfStep = (route) => { const r = routeStep(route, 2).reviewer; return r && !r.you ? { name: r.name, login: r.login ?? null } : null; };
+  async function loadPr2Route(repo) {
+    if (pr2Loading.has(repo)) return;
+    pr2Loading.add(repo);
+    try {
+      const hit = local.registry ? await local.registry.profileFor(repo).catch(() => null) : null;
+      const profile = hit?.ok ? hit.profile : null;
+      const next = { release: reviewerOfStep(parseRoute(profile?.prRoute)), hotfix: reviewerOfStep(routeForLane(profile, { hotfix: true })) };
+      const before = pr2Routes.get(repo);
+      pr2Routes.set(repo, { at: Date.now(), ...next });
+      if (!before || JSON.stringify([before.release, before.hotfix]) !== JSON.stringify([next.release, next.hotfix])) { invalidate(); broadcast('change', { at: Date.now() }); }
+    } finally { pr2Loading.delete(repo); }
+  }
+  /** The route's PR #2 reviewer for a job's lane, or undefined while its repository's profile has not been read yet. */
+  function pr2ReviewerOf(repo, lane) {
+    if (typeof repo !== 'string' || !repo) return undefined;
+    const known = pr2Routes.get(repo);
+    if (!known || Date.now() - known.at > 60_000) loadPr2Route(repo).catch(() => {});
+    if (!known) return undefined;
+    return lane?.hotfix === true ? known.hotfix : known.release;
+  }
 
   // The job's lock when another live process holds it: { owner, pid, branch, acquiredAt }, else null.
   function lockView(dir) {
@@ -1229,7 +1255,7 @@ export async function createRunner(config) {
       // Its evidence being recorded now, by line ("Recording evidence: line 4 of 19"; runner/evidence.js), else null.
       testing: testingOf(f.slug),
       // The PR hand-offs waiting on someone (lib/nudges.js): the Desk's nudge items.
-      nudges: nudgesFor({ stage: f.stage, prs: f.prs, closed: off ? f.closed : null, finish }, lane, { dismissed: f.dismissedNudges, sent: f.sentNudges, inRound: roundStateOf(f.slug) !== null }),
+      nudges: nudgesFor({ stage: f.stage, prs: f.prs, closed: off ? f.closed : null, finish }, lane, { dismissed: f.dismissedNudges, sent: f.sentNudges, inRound: roundStateOf(f.slug) !== null, pr2Reviewer: pr2ReviewerOf(f.repoPath, lane) }),
       // Marked done or dropped: off the board, unless something is going on or the job changed since.
       ...(off
         ? { closed: f.closed, needsYou: false, working: false, quiet: false, nowDoing: [], waitingFor: null, parked: false, stageState: f.closed.as === 'done' ? 'done' : 'idle' }
@@ -1964,6 +1990,8 @@ export async function createRunner(config) {
   // for each card's `finish`; when one moved, the cards' groups may have, so the pages fetch again.
   flow.on('flow', (view) => {
     const lanes = new Map(view.repos.flatMap((r) => r.lanes.map((l) => [l.slug, l])));
+    // Each repository's PR #2 reviewer, read ahead of the cards that need it (pr2ReviewerOf).
+    for (const r of view.repos) if (typeof r.repo === 'string') pr2ReviewerOf(r.repo, null);
     // Moved: a lane's place or one of its PRs' state or review (a merge on an org branch that
     // already existed doesn't move the lane, but it changes the job's nudges).
     const mark = (l) => l && JSON.stringify([l.position, l.pr1?.state, l.pr2?.state, l.pr2?.review]);
@@ -3028,6 +3056,7 @@ export async function createRunner(config) {
       lane, repo: repo ? { org: repo.org ?? null, fork: repo.fork ?? null } : null, github: view.github ?? null, push, noBranch,
       job: { stage: f.stage ?? null, prs: f.prs ?? null, closed: closedOff(f) ? f.closed : null, title: f.title ?? null, key: slugTicketKey(f.slug) ?? null },
       sent: list('sentNudges'), dismissed: list('dismissedNudges'), inRound: roundStateOf(f.slug) !== null, pending: prPending(f.slug), covered,
+      pr2Reviewer: pr2ReviewerOf(repo?.repo ?? f.repoPath, lane),
       // Task 21: each PR's comment rows (thread: the job's conversation, for the Foreman's answers; null: as last built),
       // and a review round ready to send back (its Send back is Push the fixes).
       comments: thread ? await prComments.factsOf(f, thread) : prComments.lastOf(f.slug),
@@ -4693,7 +4722,8 @@ export async function createRunner(config) {
         return { ok: true, dismissed };
       }
       if (listOf('sentNudges').includes(id)) throw new HttpError(409, 'That was already sent to the Foreman. Nothing was sent again.', { code: 'nudge-sent' });
-      const nudge = nudgesFor({ stage: f.stage, prs: f.prs, closed: f.closed }, ownLane(f, flowLanes), { finishLine: finishLineNow }).find((n) => n.id === id);
+      const nudgeLane = ownLane(f, flowLanes);
+      const nudge = nudgesFor({ stage: f.stage, prs: f.prs, closed: f.closed }, nudgeLane, { finishLine: finishLineNow, pr2Reviewer: pr2ReviewerOf(f.repoPath, nudgeLane) }).find((n) => n.id === id);
       if (!nudge) throw new HttpError(409, 'That nudge no longer applies: the PRs have moved on. Nothing was sent.', { code: 'stale-nudge' });
       if (!nudge.action) throw new HttpError(400, 'That nudge is a link to GitHub; there is nothing to send.');
       const { run, tracked } = await sendNudge(f, id, nudge.action.send, body);

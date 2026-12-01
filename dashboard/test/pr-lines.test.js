@@ -31,13 +31,16 @@ const laneFrom = (list, jf = {}) => laneOf({ slug: 'x', title: 'X' }, {
   branch: BRANCH, fork: { exists: false }, org: { exists: false }, ...jf,
 }, { org: { slug: ORG.slug }, fork: { owner: 'you' }, staging: { ref: 'moxie/staging' }, prs: list.map(prOf), inMain: {} });
 
+// PR #2's reviewer as the repository's route names it (the runner reads the profile): an invented one.
+const NAMED = { name: 'Dana', login: 'dana-example' };
+
 /** The facts the runner hands prLines, for one moment of the job. */
 function facts({ list = [], jf = {}, push = { pushed: false, head: TWO[0].sha, count: 2, commits: TWO, behind: 0 }, stage = 'review', status = [], github = GITHUB, ...over } = {}) {
   const lane = laneFrom(list, jf);
   return {
     rows: prRows(status, lane), lane, repo: { org: ORG, fork: FORK }, github, push,
     job: { slug: 'x', stage, prs: status, closed: null, title: 'ORBIT-9: Damage list', key: 'ORBIT-9' },
-    sent: [], dismissed: [], inRound: false, pending: [], hosted: false, covered: true, ...over,
+    sent: [], dismissed: [], inRound: false, pending: [], hosted: false, covered: true, pr2Reviewer: NAMED, ...over,
   };
 }
 const line = (f, n) => prLines(f).lines[n - 1];
@@ -128,15 +131,18 @@ test('pr lines: PR #2 open → Request review, the nudge’s sentence; sent once
   assert.equal(l.number, 248);
   assert.equal(l.next.id, 'request-review');
   assert.equal(l.next.label, 'Request review');
-  assert.equal(l.next.sends, 'Please request Raj’s review on PR #2.');
-  assert.equal(l.next.sends, nudgesFor({ stage: 'pr2', prs: base.status, closed: null, finish: { reached: false } }, laneFrom(list, base.jf)).find((n) => n.id === 'pr2-review').action.send);
-  assert.deepEqual(l.next.says, ['Asks Raj to review PR #2 (#248).', 'Pushes nothing.']);
+  assert.equal(l.next.sends, 'Please request Dana’s review on PR #2.');
+  assert.equal(l.next.sends, nudgesFor({ stage: 'pr2', prs: base.status, closed: null, finish: { reached: false } }, laneFrom(list, base.jf), { pr2Reviewer: NAMED }).find((n) => n.id === 'pr2-review').action.send);
+  assert.deepEqual(l.next.says, ['Asks Dana to review PR #2 (#248).', 'Pushes nothing.']);
   const sent = line(facts({ ...base, sent: ['pr2-review'] }), 2);
   assert.equal(sent.next, null);
   assert.equal(sent.why, 'Sent to the Foreman');
   // Approved: nothing to ask.
   const approved = line(facts({ ...base, list: [list[0], gh(248, 'staging', 'OPEN', { review: 'APPROVED' })] }), 2);
   assert.equal(approved.next, null);
+  // The route names nobody else for PR #2 (Orbit's "you merge it"): no Request review; the Desk's nudge says merge it.
+  const yours = line(facts({ ...base, pr2Reviewer: null }), 2);
+  assert.equal(yours.next, null);
 });
 
 test('pr lines: a sentence already sent and still on its way gives no second button', () => {
@@ -274,7 +280,7 @@ test('fix round 1: where the PR steps’ go-ahead won’t cover it (not auto mod
   // Request review is no hard line: nothing to add.
   const list = [gh(247, BRANCH, 'MERGED'), gh(248, 'staging', 'OPEN', { review: 'REVIEW_REQUIRED' })];
   const review = line(facts({ list, jf: { fork: { exists: true }, org: { exists: true } }, stage: 'pr2', status: [{ number: 1, state: 'merged' }, { number: 2, state: 'open' }], covered: false }), 2);
-  assert.deepEqual(review.next.says, ['Asks Raj to review PR #2 (#248).', 'Pushes nothing.']);
+  assert.deepEqual(review.next.says, ['Asks Dana to review PR #2 (#248).', 'Pushes nothing.']);
   // Not said at all: the default when the runner doesn't say is not covered.
   const unsaid = facts();
   delete unsaid.covered;

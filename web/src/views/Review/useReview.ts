@@ -130,7 +130,7 @@ export function useReview(slug: string, enabled = true) {
 
 /**
  * The hand-off nudges a review round takes over (dashboard/lib/nudges.js): while a job has a round
- * or its PR's review state, "Ask Raj for a review?", "Raj asked for changes" and "Merge PR #2?"
+ * or its PR's review state, "Ask <reviewer> for a review?", "<reviewer> asked for changes" and "Merge PR #2?"
  * are the round's own steps, so they don't show twice.
  */
 export const ROUND_NUDGES: ReadonlySet<string> = new Set(['pr1-merge', 'pr2-review', 'pr2-changes', 'pr2-merge']);

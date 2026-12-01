@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseRoute, routeStep } from '../lib/review-round.js';
 
 import { parseProfile, parseBlock, loadProfile, fillPattern, tryItRules, devCommand, GENERAL, OLD_PROFILE_FILE, PROFILE_FILE, githubOfUrl, ownProfileFile, portsLabel } from '../lib/profile.js';
 
@@ -172,6 +173,10 @@ test('Orbit’s profile (dashboard/profiles/orbit.md) loads with no errors or wa
   assert.equal(fillPattern(p.branch, { kind: p.kinds.hotfix, slug: 'orbit-124-comment-save' }), 'hotfix/orbit-124-comment-save');
   assert.equal(fillPattern(p.worktree, { slug: 'orbit-7' }), '../orbit-orbit-7');
   assert.equal(p.prRoute.length, 3);
+  // PR #2 into staging names no reviewer (you merge it, decided Nov 2026): the nudges offer the merge, never a review (lib/nudges.js).
+  assert.equal(routeStep(parseRoute(p.prRoute), 2).reviewer, null);
+  assert.equal(routeStep(parseRoute(p.prRoute), 2).youMayMerge, true);
+  assert.doesNotMatch(p.prRoute.join('\n'), /Raj/);
   assert.ok(p.riskFloors.every((f) => f.level === 3));
   const t = tryItRules(p);
   assert.deepEqual(t.appDirs, ['app']);

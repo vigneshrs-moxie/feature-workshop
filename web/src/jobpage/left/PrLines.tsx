@@ -34,7 +34,7 @@ const SENT_WORDS: Record<PrNext['id'], string> = {
   'push-update': 'Sent · the Foreman pushes to your fork; PR #1 updates',
   'push-fixes': 'Sent · the Foreman pushes the fixes to your fork; PR #1 updates',
   'open-pr2': 'Sent · the Foreman opens PR #2',
-  'request-review': 'Sent · the Foreman asks Raj to review PR #2',
+  'request-review': 'Sent · the Foreman asks for a review on PR #2',
 };
 const UNREACHABLE = `Not sent: ${BRAND.name} didn’t answer. Try again.`;
 /** Push the fixes while a review round is ready: Starbase sends the round back itself. */
