@@ -22,9 +22,10 @@ import { runGit } from './git.js';
  * from_session (the old job's link to a past conversation), schema_version and updated_at (the new
  * job writes its own), stack (the stack's coordinator and its parts are not restarted), title, repo,
  * kind, ticket and branch (the start writes them from the description, repository, kind and ticket),
+ * lane_decided (the new start decides the lane again from the ticket; the lane choice is carried),
  * and any key not listed here.
  */
-export const CARRIED_OPTION_KEYS = ['level', 'flow', 'skip', 'provided', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'models', 'all_fable', 'notes', 'wireframes', 'clarify', 'evidence', 'effort'];
+export const CARRIED_OPTION_KEYS = ['level', 'flow', 'skip', 'provided', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'models', 'all_fable', 'notes', 'wireframes', 'clarify', 'evidence', 'effort', 'lane'];
 
 /** What a new job's start writes into its folder before it can fail: nothing else in there is the start's. */
 export const START_WRITES = new Set(['options.json', 'status.json', 'ticket.md', 'history.md']);

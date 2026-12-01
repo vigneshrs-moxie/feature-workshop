@@ -17,6 +17,7 @@ import { PRODUCT } from './brand.js';
 import { writeFileAtomic } from './atomic-write.js';
 import { FEATURE_STAGES } from './stages.js';
 import { AUTO_MAX_LEVEL } from './auto.js';
+import { LANE_CHOICES, laneDecidedOf, laneLine } from './lane.js';
 
 export const OPUS = 'claude-opus-5-5';
 export const FABLE = 'claude-fable-5-2';
@@ -314,6 +315,12 @@ export function normalize(input = {}, { exists = (p) => fs.existsSync(p), previo
   if (effort) out.effort = effort;
   // Run as a stack (New job, the Inbox's Start as stack): the Foreman is the stack's coordinator.
   if (input.stack === true || (input.stack === undefined && previous?.stack === true)) out.stack = true;
+  // The lane (lib/lane.js): the choice the start made (auto, release or hotfix; anything else sent is
+  // auto), else what it had; and the lane decided when the job started, which only the start writes and
+  // every later save keeps.
+  out.lane = input.lane === undefined ? (LANE_CHOICES.includes(previous?.lane) ? previous.lane : 'auto') : (LANE_CHOICES.includes(input.lane) ? input.lane : 'auto');
+  const decided = laneDecidedOf(previous?.lane_decided);
+  if (decided) out.lane_decided = decided;
   // Auto mode (lib/auto.js): only a literal true, at any level up to AUTO_MAX_LEVEL (L3: every level), and its time only with it. What
   // says Auto is on is the sessions record; the runner writes these two from it (writeAutoOption).
   // The level guard is kept on purpose: never true at AUTO_MAX_LEVEL 3, it follows the constant if that changes.
@@ -441,6 +448,9 @@ export function describeOptions(o) {
   if (o.auto === true && !(isLevel(o.level) && o.level > AUTO_MAX_LEVEL)) lines.push(`Auto: ${PRODUCT}'s Auto answers each gate for the person, no hand test is asked for, and the job stops once PR #1 is open. The crew runs no database command: ${PRODUCT} applies the job's migrations to its own copy of the database when the job's turn to test comes.`);
   // Only while Auto is on (it sets nothing otherwise), and only the job's own choice: the default says nothing.
   if (o.auto === true && autoEffortOf(o.effort)) lines.push(`Effort: ${EFFORT_WORDS[o.effort]}. ${PRODUCT} sets it for you and the workers; the reviewers, the tester and the Fable check keep their own.`);
+  // The lane decided at the start (lib/lane.js): hotfix or release, and where PR #2 goes.
+  const lane = laneLine(o.lane_decided, typeof o.branch === 'string' ? o.branch : null);
+  if (lane) lines.push(lane);
   if (o.stack) lines.push('Run as a stack: the human asked for one. You are its coordinator (stack.md): at plan, write stack.md (the sections, the files each owns, what each waits for, the merge order) and stop for approval on the Stack page.');
   if (o.notes) lines.push(`Notes: ${o.notes}`);
   if (o.from_session) lines.push(o.from_session.mode === 'continue'
@@ -568,10 +578,12 @@ export function slugName(slug, ticket, profile = null) {
  * The branch: the profile's branch pattern with {kind} (its word for a feature or a bug) and the
  * slug; with no profile, feature/<slug>, or fix/<slug> for a bug (the skill's git-workflow.md).
  * ticket, when given, fills {n} and {title} too ({title} with name when given, as ticketSlug).
+ * lane 'hotfix' (lib/lane.js) takes the hotfix word in place of the kind's: hotfix/<slug>, so CI
+ * lets its PR #2 go into main.
  */
-export function ticketBranch(kind, slug, { profile = null, ticket = null, name = null } = {}) {
+export function ticketBranch(kind, slug, { profile = null, ticket = null, name = null, lane = null } = {}) {
   const kinds = { ...GENERAL.kinds, ...(profile?.kinds ?? {}) };
-  const values = { kind: kind === 'bug' ? kinds.bug : kinds.feature, slug };
+  const values = { kind: lane === 'hotfix' ? kinds.hotfix : kind === 'bug' ? kinds.bug : kinds.feature, slug };
   if (ticket?.key) Object.assign(values, { n: /(\d+)$/.exec(String(ticket.key))?.[1] ?? '', title: name || shortTitle(ticket.title) });
   return fillPattern(profile?.branch ?? GENERAL.branch, values);
 }
@@ -579,13 +591,17 @@ export function ticketBranch(kind, slug, { profile = null, ticket = null, name =
 /** The level as the ticket block writes it: L0–L3, or null. */
 export const levelTag = (level) => (isLevel(level) ? `L${level}` : null);
 
-/** The first status.json of a job started from a ticket (schema version 2, with the ticket block). */
-export function ticketStatus({ ticket, slug, title, kind = 'feature', level = null, repo = null, now = new Date() }) {
+/**
+ * The first status.json of a job started from a ticket (schema version 2, with the ticket block).
+ * lane: 'release' or 'hotfix' (lib/lane.js), when the start decided one.
+ */
+export function ticketStatus({ ticket, slug, title, kind = 'feature', level = null, repo = null, lane = null, now = new Date() }) {
   return {
     schema_version: 2,
     slug,
     title: title ?? ticket.title ?? ticket.key,
     kind: kind === 'bug' ? 'bug' : 'feature',
+    ...(lane === 'release' || lane === 'hotfix' ? { lane } : {}),
     route: null,
     stage: null,
     stage_state: 'working',
@@ -620,11 +636,12 @@ export function ticketBrief(ticket, { branch, detailsRead = false }) {
 /**
  * Start a job from a ticket: writes its first status.json (never over one already there) and returns
  * { branch, status, brief } for the first message. options.json is written by writeOptions with
- * { ticket, branch } in `about`. name: the job's short name (ticketSlug), when it has one.
+ * { ticket, branch } in `about`. name: the job's short name (ticketSlug), when it has one. lane: the
+ * lane decided at the start ('release' or 'hotfix', lib/lane.js): a hotfix's branch is hotfix/….
  */
-export async function startFromTicket(dir, { ticket, slug, title, kind = 'feature', level = null, repo = null, profile = null, detailsRead = false, name = null }) {
-  const branch = ticketBranch(kind, slug, { profile, ticket, name });
-  const status = ticketStatus({ ticket, slug, title, kind, level, repo });
+export async function startFromTicket(dir, { ticket, slug, title, kind = 'feature', level = null, repo = null, profile = null, detailsRead = false, name = null, lane = null }) {
+  const branch = ticketBranch(kind, slug, { profile, ticket, name, lane });
+  const status = ticketStatus({ ticket, slug, title, kind, level, repo, lane });
   await fsp.mkdir(dir, { recursive: true });
   const file = path.join(dir, 'status.json');
   const tmp = `${file}.${process.pid}.tmp`;

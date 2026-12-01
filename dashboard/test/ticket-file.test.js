@@ -299,18 +299,29 @@ test('readTicketFile: the file text, or null when Orbit fails, answers nothing o
 
 const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/orbit/ticket-ORBIT-479.json', import.meta.url), 'utf8'));
 
-test('ticketFacts picks the filer’s name and the created date and nothing else', async () => {
-  assert.deepEqual(ticketFacts(FIXTURE), { filedBy: 'Pat Reporter', filedAt: '2026-10-01T09:00:00.000Z' });
-  assert.deepEqual(ticketFacts(tech()), { filedBy: null, filedAt: null }, 'no submitter, no created date');
+test('ticketFacts picks the filer’s name, the created date, the type and the severity, and nothing else', async () => {
+  assert.deepEqual(ticketFacts(FIXTURE), { filedBy: 'Pat Reporter', filedAt: '2026-10-01T09:00:00.000Z', type: 'bug', severity: 'critical' });
+  assert.deepEqual(ticketFacts(tech()), { filedBy: null, filedAt: null, type: 'bug', severity: 'high' }, 'no submitter, no created date');
   // One line, 80 characters at most.
   const long = ticketFacts(tech({ submitter: { fullName: `Pat\n${'Q'.repeat(200)}`, email: 'pat@example.com' }, createdAt: 'not a date' }));
   assert.ok(!long.filedBy.includes('\n') && long.filedBy.length <= 80, long.filedBy);
   assert.equal(long.filedAt, null);
   // readTicket hands both back: the file's text and the facts, read in one call to Orbit.
   const read = await readTicket({ getTicket: async () => FIXTURE }, { key: 'ORBIT-479', url: null }, { now: () => new Date('2026-11-10T09:30:00Z') });
-  assert.deepEqual(read.facts, { filedBy: 'Pat Reporter', filedAt: '2026-10-01T09:00:00.000Z' });
+  assert.deepEqual(read.facts, { filedBy: 'Pat Reporter', filedAt: '2026-10-01T09:00:00.000Z', type: 'bug', severity: 'critical' });
   assert.equal(read.md, ticketFile(FIXTURE, { key: 'ORBIT-479', url: null, readAt: '2026-11-10T09:30:00.000Z' }));
   assert.equal(await readTicket({ getTicket: async () => null }, { key: 'ORBIT-479' }), null);
+});
+
+test('ticketFacts gives type and severity only when Orbit’s fixed lists hold them', () => {
+  assert.deepEqual(ticketFacts(tech({ type: 'Bug', severity: 'URGENT!' })), { filedBy: null, filedAt: null, type: null, severity: null });
+  assert.deepEqual(ticketFacts(tech({ type: 7, severity: null })), { filedBy: null, filedAt: null, type: null, severity: null });
+  // A participant's answer has no severity.
+  const p = ticketFacts({ audience: 'participant', ticket: { ticket: { subject: 'Cannot log in', type: 'feature' } } });
+  assert.equal(p.type, 'feature');
+  assert.equal(p.severity, null);
+  // Read from the outer level too, as the file's fields are.
+  assert.equal(ticketFacts({ ticket: { subject: 'x', severity: 'low' } }).severity, 'low');
 });
 
 test('ticket.md still holds no name', () => {

@@ -56,7 +56,8 @@ export const GENERAL = deepFreeze({
   github: null,
   slug: '{key}-{title}',
   branch: '{kind}/{slug}',
-  kinds: { feature: 'feature', bug: 'fix' },
+  // hotfix: the branch word for a job in the hotfix lane (lib/lane.js), whatever its kind.
+  kinds: { feature: 'feature', bug: 'fix', hotfix: 'hotfix' },
   worktree: '../orbit-{slug}',
   tryIt: {
     app: null,
@@ -256,6 +257,7 @@ const KNOWN = {
     keys: {
       feature: { check: (v, say) => (/^[\w.-]+$/.test(text(v)) ? text(v) : say('must be one word for a branch, like feature.')) },
       bug: { check: (v, say) => (/^[\w.-]+$/.test(text(v)) ? text(v) : say('must be one word for a branch, like fix.')) },
+      hotfix: { check: (v, say) => (/^[\w.-]+$/.test(text(v)) ? text(v) : say('must be one word for a branch, like hotfix.')) },
     },
   },
   prRoute: { check: (v, say) => lines(v, say, 'must be a list of steps, one “- ” line each.') },

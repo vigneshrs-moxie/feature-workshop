@@ -194,6 +194,9 @@ test('a start carries its choices', () => {
   assert.equal(site({ options: { level: 0 } }).command.options.level, 0);
   for (const effort of ['low', 'medium', 'high']) assert.deepEqual(site({ options: { level: 1, effort } }).command.options, { level: 1, effort });
   for (const effort of ['max', '', true, null]) assert.equal(site({ options: { effort } }).ok, false, JSON.stringify(effort));
+  // The lane (lib/lane.js): the Inbox's Start sends auto, and the laptop decides from the ticket's severity.
+  for (const lane of ['auto', 'release', 'hotfix']) assert.deepEqual(site({ options: { lane } }).command.options, { lane });
+  for (const lane of ['main', '', true, null]) assert.equal(site({ options: { lane } }).ok, false, JSON.stringify(lane));
 });
 
 test('a start with an unknown model, level 4, or a repo path is refused', () => {

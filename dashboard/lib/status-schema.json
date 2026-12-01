@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://starbase.local/status-schema.json",
   "title": "status.json",
-  "description": "The record the Foreman writes after every brief (skills/feature/status-json.md in the skill repository). Version 1, and version 2 = version 1 plus the ticket block, required in version 2. A section of a stack (plan \u00a76) also names its `stack` and its `section`, both or neither, in either version. lib/status-json.js validate() checks a file against this schema: a wrong type or a value outside a list is an error; a key the schema doesn't know is a warning. Keep the stage list in step with lib/stages.js (a test checks it).",
+  "description": "The record the Foreman writes after every brief (skills/feature/status-json.md in the skill repository). Version 1, and version 2 = version 1 plus the ticket block, required in version 2. A section of a stack (plan \u00a76) also names its `stack` and its `section`, both or neither, in either version. Any version may carry `lane` (release or hotfix), which Starbase writes in the first status.json of a job and the Foreman keeps. lib/status-json.js validate() checks a file against this schema: a wrong type or a value outside a list is an error; a key the schema doesn't know is a warning. Keep the stage list in step with lib/stages.js (a test checks it).",
   "type": "object",
   "required": [
     "schema_version",
@@ -40,6 +40,13 @@
         "feature",
         "bug",
         null
+      ]
+    },
+    "lane": {
+      "description": "Optional. The way the job's work goes to main (lib/lane.js), decided by Starbase when the job starts and written in the first status.json: release (PR #2 into staging, the weekly release takes it to main) or hotfix (a critical or high production bug: a hotfix/ branch from main, PR #2 into main). The Foreman keeps it as it is.",
+      "enum": [
+        "release",
+        "hotfix"
       ]
     },
     "suggested_level": {

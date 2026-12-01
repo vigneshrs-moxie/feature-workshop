@@ -68,6 +68,7 @@ test('profile: each field’s bad shape gives its own plain error', () => {
     ['slug: "Orbit-{n}"', /^slug may use only lower-case letters, numbers and dashes/],
     ['slug: orbit', /^slug must have \{n\} or \{title\} or \{key\} in it/],
     ['kinds:\n  bug: "two words"', /^bug \(under kinds\) must be one word/],
+    ['kinds:\n  hotfix: "hot fix"', /^hotfix \(under kinds\) must be one word for a branch, like hotfix/],
     ['prRoute: one step', /^prRoute must be a list of steps/],
     ['riskFloors:\n  - path: app/**\n    level: 5', /^level \(in riskFloors, item 1\) must be a level from 0 to 3/],
     ['riskFloors:\n  - level: 3', /^path \(in riskFloors, item 1\) is missing/],
@@ -167,6 +168,8 @@ test('Orbit’s profile (dashboard/profiles/orbit.md) loads with no errors or wa
   assert.equal(fillPattern(p.slug, { n: 479, title: 'feedback-api' }), 'orbit-479-feedback-api');
   assert.equal(fillPattern(p.slug, { n: 7, title: '' }), 'orbit-7');
   assert.equal(fillPattern(p.branch, { kind: p.kinds.bug, slug: 'orbit-124-comment-save' }), 'fix/orbit-124-comment-save');
+  // The hotfix lane's word (lib/lane.js): CI lets only hotfix/* (and staging) into main.
+  assert.equal(fillPattern(p.branch, { kind: p.kinds.hotfix, slug: 'orbit-124-comment-save' }), 'hotfix/orbit-124-comment-save');
   assert.equal(fillPattern(p.worktree, { slug: 'orbit-7' }), '../orbit-orbit-7');
   assert.equal(p.prRoute.length, 3);
   assert.ok(p.riskFloors.every((f) => f.level === 3));

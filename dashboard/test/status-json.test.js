@@ -556,3 +556,54 @@ test('a start with a ticket and nothing but its key still reads the ticket', { t
     assert.match(await fs.readFile(path.join(featuresDir, r.body.slug, 'ticket.md'), 'utf8'), /# ORBIT-12\n\n## Title\n```\nFeedback API\n```/);
   });
 });
+
+// ---------- The lane (lib/lane.js): read before the branch is named ----------
+
+test('a critical or high bug ticket starts in the hotfix lane: hotfix/ branch, options, status.json, the Foreman told; Orbit read once', { timeout: 60_000 }, async () => {
+  await withFakeOrbit((ref, res) => orbitTicket(res, { type: 'bug', severity: 'high' }), async ({ post, repo, featuresDir, seen, sent }) => {
+    const r = await post({ description: 'ORBIT-481: Dial drops calls', kind: 'bug', repoPath: repo, options: { lane: 'auto' }, ticket: { key: 'ORBIT-481', title: 'Dial drops calls' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const dir = path.join(featuresDir, r.body.slug);
+    const options = JSON.parse(await fs.readFile(path.join(dir, 'options.json'), 'utf8'));
+    assert.equal(options.branch, `hotfix/${r.body.slug}`);
+    assert.equal(options.lane, 'auto');
+    assert.deepEqual(options.lane_decided, { lane: 'hotfix', by: 'severity', why: 'ticket severity is high' });
+    assert.equal(JSON.parse(await fs.readFile(path.join(dir, 'status.json'), 'utf8')).lane, 'hotfix');
+    const send = await sent(dir);
+    assert.ok(send.text.includes(`- Lane: hotfix (ticket severity is high). Branch hotfix/${r.body.slug}, from moxie/main.`), send.text);
+    assert.match(send.text, new RegExp(`Branch: hotfix/${r.body.slug} `));
+    assert.equal(seen.filter((l) => l === 'GET /api/feedback/v1/tickets/ORBIT-481').length, 1, 'the ticket is read once');
+    await fs.access(path.join(dir, 'ticket.md'));
+  });
+});
+
+test('a medium bug, and a feature with a high severity, stay in the release lane', { timeout: 60_000 }, async () => {
+  await withFakeOrbit((ref, res) => orbitTicket(res, ref === 'ORBIT-482' ? { type: 'bug', severity: 'medium' } : { type: 'feature', severity: 'high' }), async ({ post, repo, featuresDir, sent }) => {
+    const bug = await post({ description: 'ORBIT-482: Small thing', kind: 'bug', repoPath: repo, ticket: { key: 'ORBIT-482', title: 'Small thing' } });
+    const bugDir = path.join(featuresDir, bug.body.slug);
+    const bugOptions = JSON.parse(await fs.readFile(path.join(bugDir, 'options.json'), 'utf8'));
+    assert.equal(bugOptions.branch, `fix/${bug.body.slug}`);
+    assert.equal(bugOptions.lane_decided.lane, 'release');
+    assert.equal(JSON.parse(await fs.readFile(path.join(bugDir, 'status.json'), 'utf8')).lane, 'release');
+    assert.ok((await sent(bugDir)).text.includes('- Lane: release (ticket severity is medium). PR #2 goes into staging'));
+    const feat = await post({ description: 'ORBIT-483: Big thing', repoPath: repo, options: { lane: 'hotfix' }, ticket: { key: 'ORBIT-483', title: 'Big thing' } });
+    const featOptions = JSON.parse(await fs.readFile(path.join(featuresDir, feat.body.slug, 'options.json'), 'utf8'));
+    assert.equal(featOptions.branch, `feature/${feat.body.slug}`);
+    assert.equal(featOptions.lane_decided.lane, 'release');
+  });
+});
+
+test('Orbit down: the severity is not known, so a bug goes in the release lane unless the start asked for hotfix', { timeout: 60_000 }, async () => {
+  await withFakeOrbit((ref, res) => { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end('{"error":"down"}'); }, async ({ post, repo, featuresDir }) => {
+    const auto = await post({ description: 'ORBIT-484: Down', kind: 'bug', repoPath: repo, ticket: { key: 'ORBIT-484', title: 'Down' } });
+    assert.equal(auto.status, 200, JSON.stringify(auto.body));
+    const a = JSON.parse(await fs.readFile(path.join(featuresDir, auto.body.slug, 'options.json'), 'utf8'));
+    assert.equal(a.branch, `fix/${auto.body.slug}`);
+    assert.deepEqual(a.lane_decided, { lane: 'release', by: 'default', why: 'the ticket’s severity is not known' });
+    const hot = await post({ description: 'ORBIT-485: Down too', kind: 'bug', repoPath: repo, options: { lane: 'hotfix' }, ticket: { key: 'ORBIT-485', title: 'Down too' } });
+    assert.equal(hot.status, 200, JSON.stringify(hot.body));
+    const h = JSON.parse(await fs.readFile(path.join(featuresDir, hot.body.slug, 'options.json'), 'utf8'));
+    assert.equal(h.branch, `hotfix/${hot.body.slug}`);
+    assert.deepEqual(h.lane_decided, { lane: 'hotfix', by: 'you', why: 'you chose the hotfix lane' });
+  });
+});

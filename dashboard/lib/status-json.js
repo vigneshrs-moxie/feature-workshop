@@ -13,6 +13,8 @@
 // A section of a stack (plan §6, lib/stack.js) names its stack (the parent job's folder name) and
 // its section (its name in stack.md), both or neither, in either version. Any job's first brief may
 // say the ticket looks big enough for a stack (stack_suggested: why, in one sentence).
+// lane (optional, either version): 'release' or 'hotfix' (lib/lane.js), written by Starbase in a
+// ticket job's first status.json (lib/options.js ticketStatus); the Foreman keeps it as it is.
 
 import fs from 'node:fs';
 import { STAGE_IDS } from './stages.js';

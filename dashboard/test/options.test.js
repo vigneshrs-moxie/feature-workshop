@@ -413,3 +413,37 @@ test('settings: Auto effort is Low, Medium or High, and Medium unless set', () =
   assert.equal(workflowSettings({ autoEffort: 'high' }).autoEffort, 'high');
   assert.equal(workflowSettings({ autoEffort: 'max' }).autoEffort, 'medium');
 });
+
+// ---------- The lane (lib/lane.js) ----------
+
+test('job options: the lane choice is auto, release or hotfix; it stays through every save, and the lane decided at the start is kept', async () => {
+  const { optionsAtLevel: atLevel, ticketBranch, ticketStatus } = await import('../lib/options.js');
+  assert.equal(normalize({}).lane, 'auto');
+  assert.equal(normalize({ lane: 'hotfix' }, { kind: 'bug' }).lane, 'hotfix');
+  assert.equal(normalize({ lane: 'main' }).lane, 'auto', 'anything else sent is auto');
+  const decided = { lane: 'hotfix', by: 'severity', why: 'ticket severity is high' };
+  const started = { ...normalize({ level: 1, lane: 'auto' }, { kind: 'bug' }), lane_decided: decided, kind: 'bug' };
+  // The options editor, a level change: the choice and the decided lane stay.
+  const saved = normalize({ level: 2 }, { previous: started });
+  assert.equal(saved.lane, 'auto');
+  assert.deepEqual(saved.lane_decided, decided);
+  assert.deepEqual(atLevel(started, 3).lane_decided, decided);
+  // Only the start writes the decided lane: a page can't send one.
+  assert.equal('lane_decided' in normalize({ lane_decided: decided }), false);
+  // The branch: hotfix/ in the hotfix lane, whatever the kind word; the status.json's first write says the lane.
+  assert.equal(ticketBranch('bug', 'orbit-12-dial', { lane: 'hotfix' }), 'hotfix/orbit-12-dial');
+  assert.equal(ticketBranch('bug', 'orbit-12-dial', { lane: 'release' }), 'fix/orbit-12-dial');
+  assert.equal(ticketBranch('bug', 'w12', { profile: { branch: 'work/{kind}/{n}', kinds: { bug: 'bugfix' } }, ticket: { key: 'ORBIT-12', title: 'x' }, lane: 'hotfix' }), 'work/hotfix/12', 'a profile with no hotfix word gets the general one');
+  const ticket = { key: 'ORBIT-12', title: 'Dial', url: null };
+  assert.equal(ticketStatus({ ticket, slug: 's', title: 't', kind: 'bug', lane: 'hotfix' }).lane, 'hotfix');
+  assert.equal('lane' in ticketStatus({ ticket, slug: 's', title: 't', kind: 'bug' }), false, 'no lane decided: none written');
+});
+
+test('describeOptions has the lane line', () => {
+  const o = normalize({ level: 1 }, { kind: 'bug' });
+  assert.ok(!describeOptions(o).some((l) => l.startsWith('Lane:')), 'no lane decided yet: no line');
+  const hot = describeOptions({ ...o, kind: 'bug', lane_decided: { lane: 'hotfix', by: 'severity', why: 'ticket severity is critical' }, branch: 'hotfix/orbit-9-x' });
+  assert.ok(hot.includes("Lane: hotfix (ticket severity is critical). Branch hotfix/orbit-9-x, from moxie/main. Test it on your computer, then on the org branch's Vercel preview; PR #2 goes into main with the hotfix template, never into staging. If the bug exists only on staging it is not a hotfix: stop and ask."), hot.join('\n'));
+  const rel = describeOptions({ ...o, lane_decided: { lane: 'release', by: 'default', why: '' } });
+  assert.ok(rel.includes('Lane: release. PR #2 goes into staging; the Monday release takes it to main.'));
+});

@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { planRestart, restartJob, realGit, remoteEnv } from '../lib/restart.js';
 
 const TODAY = '2026-11-10';
-const CARRIED_FOR_TEST = ['level', 'flow', 'skip', 'provided', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'models', 'all_fable', 'notes', 'wireframes', 'clarify', 'evidence', 'effort'];
+const CARRIED_FOR_TEST = ['level', 'flow', 'skip', 'provided', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'models', 'all_fable', 'notes', 'wireframes', 'clarify', 'evidence', 'effort', 'lane'];
 let root, repo, features, worktree, started;
 
 const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=Test', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' }).toString().trim();
@@ -132,12 +132,13 @@ test('the new job has the same description, ticket, kind, repository, level and 
 });
 
 test('F3: only the options the New job form can set are carried; Auto, its date, the session link, the stamps and unknown keys are not', async () => {
-  const options = { ...job().options, from_session: { id: 'x' }, mystery: 1, wireframes: 'always', clarify: 'off', evidence: 'always', effort: 'low', all_fable: false, reviewers: 'auto', review_rounds: 2, manual_test: true, fable_checks: [], skip: ['refine'], provided: {} };
+  const options = { ...job().options, from_session: { id: 'x' }, mystery: 1, wireframes: 'always', clarify: 'off', evidence: 'always', effort: 'low', lane: 'hotfix', lane_decided: { lane: 'hotfix', by: 'you', why: 'you chose the hotfix lane' }, all_fable: false, reviewers: 'auto', review_rounds: 2, manual_test: true, fable_checks: [], skip: ['refine'], provided: {} };
   await restartJob(job({ options }), { model: 'claude-fable-5-2', start, today: TODAY });
   const sent = Object.keys(started.options).sort();
   assert.deepEqual(sent.filter((k) => !CARRIED_FOR_TEST.includes(k)), [], `carried a key that is not on the list: ${sent}`);
-  for (const gone of ['auto', 'auto_since', 'from_session', 'schema_version', 'updated_at', 'stack', 'mystery']) assert.equal(gone in started.options, false, gone);
-  for (const kept of ['level', 'models', 'notes', 'wireframes', 'clarify', 'evidence', 'effort', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'skip']) assert.equal(kept in started.options, true, kept);
+  // The lane choice is carried; the lane decided is the new start's own (it reads the ticket again).
+  for (const gone of ['auto', 'auto_since', 'from_session', 'schema_version', 'updated_at', 'stack', 'mystery', 'lane_decided']) assert.equal(gone in started.options, false, gone);
+  for (const kept of ['level', 'models', 'notes', 'wireframes', 'clarify', 'evidence', 'effort', 'lane', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'skip']) assert.equal(kept in started.options, true, kept);
   const next = JSON.parse(await fs.readFile(path.join(features, 'visit-audit', 'options.json'), 'utf8'));
   for (const gone of ['auto', 'auto_since', 'from_session', 'stack', 'mystery']) assert.equal(gone in next, false, gone);
 });

@@ -12,7 +12,8 @@
 //   timeline (comment entries: comment.body, comment.visibility, comment.createdAt, at),
 //   references (shared, not removed: kind, label, url, purpose, createdAt, removedAt).
 // Two more are picked for the job page and never written to the file (ticketFacts below):
-//   submitter.fullName and createdAt.
+//   submitter.fullName and createdAt. ticketFacts also gives type and severity, each only when it is
+//   one of Orbit's fixed values (KNOWN below): the job's lane is decided from the severity (lib/lane.js).
 
 export const TICKET_FILE = 'ticket.md';
 export const DESCRIPTION_MAX = 6000;
@@ -202,10 +203,12 @@ export function ticketFile(detail, { key, url = null, readAt = new Date() } = {}
 }
 
 /**
- * Who filed the ticket and when, for the job page's overview: { filedBy, filedAt }, each null when
- * Orbit gives none. Picked by name as the file's fields are: submitter.fullName (one line, 80
- * characters at most) and createdAt. Nothing else is read. These never go into ticket.md: Starbase
- * keeps them in its own record (state.setSession), outside the job folder.
+ * Who filed the ticket and when, for the job page's overview, and its type and severity, for the job's
+ * lane (lib/lane.js): { filedBy, filedAt, type, severity }, each null when Orbit gives none (type and
+ * severity also when the value is not one of Orbit's fixed values). Picked by name as the file's fields
+ * are: submitter.fullName (one line, 80 characters at most), createdAt, type and severity. Nothing else
+ * is read. Who and when never go into ticket.md: Starbase keeps them in its own record
+ * (state.setSession), outside the job folder.
  */
 export function ticketFacts(detail) {
   const { pick } = fieldsOf(detail);
@@ -214,7 +217,8 @@ export function ticketFacts(detail) {
   const filedBy = cleanTicketText(raw.slice(0, 400)).replace(/\s+/g, ' ').trim().slice(0, 80).trim();
   const created = pick('createdAt');
   const at = typeof created === 'string' ? Date.parse(created) : Number.NaN;
-  return { filedBy: filedBy || null, filedAt: Number.isNaN(at) ? null : new Date(at).toISOString() };
+  const known = (name) => { const v = pick(name); return typeof v === 'string' && KNOWN[name].has(v) ? v : null; };
+  return { filedBy: filedBy || null, filedAt: Number.isNaN(at) ? null : new Date(at).toISOString(), type: known('type'), severity: known('severity') };
 }
 
 /**

@@ -14,6 +14,8 @@ branch: "{kind}/{slug}"
 kinds:
   feature: feature
   bug: fix
+  # A bug in the hotfix lane (critical or high severity, in production): hotfix/orbit-<n>-<title>.
+  hotfix: hotfix
 worktree: "../orbit-{slug}"
 
 # Fork branch, then the same-named org branch, then staging, then main (skills/orbit-ship/SKILL.md).

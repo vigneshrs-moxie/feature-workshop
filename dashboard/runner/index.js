@@ -91,6 +91,7 @@ import { MCP_NAME, OrbitError, OrbitInbox, canonicalKey, clearToken, jobsByTicke
 import { tokenStore } from '../lib/orbit-token.js';
 import { InboxSuggester, SUGGEST_MODEL, askHaiku, demoAsk, suggestPrompt } from '../lib/inbox-suggest.js';
 import { TICKET_FILE, readTicket, ticketDescription } from '../lib/ticket-file.js';
+import { laneFor as releaseLaneFor } from '../lib/lane.js'; // the job's way to main (release or hotfix), not the Jobs board's lane
 import { readAcceptance, stepDocs, stepTimes } from '../lib/job-page.js';
 import { planView, prRows } from '../lib/job-page.js';
 import { keepLatest, planDone } from '../lib/job-page.js';
@@ -1722,7 +1723,7 @@ export async function createRunner(config) {
   // The status fields composeReply reads, without the ones the job's records leave empty (null).
   const present = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined));
 
-  const OPTION_KEYS = ['schema_version', 'level', 'flow', 'skip', 'provided', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'models', 'notes', 'all_fable', 'effort'];
+  const OPTION_KEYS = ['schema_version', 'level', 'flow', 'skip', 'provided', 'reviewers', 'review_rounds', 'manual_test', 'fable_checks', 'models', 'notes', 'all_fable', 'effort', 'lane', 'lane_decided'];
   /**
    * The job's options after the gate card's chips (the workflow's job-options.md, "Option lines from
    * the gate card"): skip adds the stage to `skip`, ask Fable adds the point to `fable_checks`, a
@@ -3836,7 +3837,13 @@ export async function createRunner(config) {
       };
       try {
         const inAuto = options.auto === true && autoAllowed({ level: options.level }).ok;
-        const branch = ticket ? ticketBranch(kind, slug, { profile, ticket, name: named.name }) : ticketBranch(kind, slug);
+        // The ticket is read once, before the branch is named: its severity decides the lane (lib/lane.js), and the same
+        // read writes ticket.md below. Orbit being slow or down never stops a start: the severity is not known, and the job
+        // goes in the release lane unless the start asked for the hotfix lane.
+        const read = ticket ? await readTicket(orbit, ticket) : null;
+        const lane = releaseLaneFor({ kind, severity: read?.facts?.severity ?? null, choice: options.lane });
+        options = { ...options, lane_decided: lane };
+        const branch = ticket ? ticketBranch(kind, slug, { profile, ticket, name: named.name, lane: lane.lane }) : ticketBranch(kind, slug, { lane: lane.lane });
         // The locked workspace, before anything of the job is written: a new session of a job that starts in Auto. Never a
         // continued conversation's (its session is kept by the folder it ran in). A failure is the start's, and the next
         // try takes up the worktree that is there.
@@ -3876,7 +3883,6 @@ export async function createRunner(config) {
         // Orbit being slow or down never stops a start: no file, and the message says so.
         let detailsRead = false;
         if (ticket) {
-          const read = await readTicket(orbit, ticket);
           if (read?.md) {
             try { await fsp.mkdir(featureDir, { recursive: true }); await writeFileAtomic(path.join(featureDir, TICKET_FILE), read.md, { mode: 0o600 }); detailsRead = true; } catch { /* the job starts without it */ }
           }
@@ -3886,7 +3892,7 @@ export async function createRunner(config) {
           }
         }
         // A ticket's job starts with a status.json of schema version 2 holding the ticket block.
-        const fromTicket = ticket ? await startFromTicket(featureDir, { ticket, slug, title: description, kind, level: options.level, repo: repo.path, profile, detailsRead, name: named.name }) : null;
+        const fromTicket = ticket ? await startFromTicket(featureDir, { ticket, slug, title: description, kind, level: options.level, repo: repo.path, profile, detailsRead, name: named.name, lane: lane.lane }) : null;
         if (fromDetail) await fsp.writeFile(path.join(featureDir, 'history.md'), historyMarkdown(fromDetail), { mode: 0o600 });
         // The /feature (or /bugfix) command must come first in the message, or it doesn't run. A bug job
         // goes to /bugfix when that skill is installed; an older install still gets /feature with a note.
@@ -3895,7 +3901,7 @@ export async function createRunner(config) {
         const tail = from?.mode === 'continue'
           ? `\n\nThis conversation is now a ${PRODUCT} job: carry it on through the feature workflow from here. Everything said earlier in it is background, not approval.`
           : '';
-        const text = `${conductor} ${description}${kind === 'bug' && conductor === '/feature' ? ' (This is a bug fix.)' : ''} Private folder: ${featureDir}\n\nJob options (also in options.json in that folder; read it before every stage):\n${kind === 'bug' ? '- Kind: bug fix.\n' : ''}${describeOptions(optionsOut).map((l) => `- ${l}`).join('\n')}${fromTicket ? `\n\n${fromTicket.brief}` : ''}${lock ? `\n\n${lock.words}` : ''}${tail}`;
+        const text = `${conductor} ${description}${kind === 'bug' && conductor === '/feature' ? ' (This is a bug fix.)' : ''} Private folder: ${featureDir}\n\nJob options (also in options.json in that folder; read it before every stage):\n${kind === 'bug' ? '- Kind: bug fix.\n' : ''}${describeOptions(ticket || lock ? { ...optionsOut, branch } : optionsOut).map((l) => `- ${l}`).join('\n')}${fromTicket ? `\n\n${fromTicket.brief}` : ''}${lock ? `\n\n${lock.words}` : ''}${tail}`;
         const run = await driver.start({ featureDir, slug, title: description, cwd, sessionId, model, text, kind, newJob: true, additionalDirectories: lock ? lockedDirs(lock.workspace, featureDir) : await readDirs() });
         started = true; // its folder and record stay, whatever fails after
         await newJobLines();
@@ -3956,7 +3962,10 @@ export async function createRunner(config) {
         try { asked = await modelName({ ticket, description, avoid }); } finally { previewsAsking--; }
       }
       const slug = await uniqueSlug(ticketSlug(ticket, profile, { name: asked }), { reserve: false });
-      return { name: asked ?? shortTitle(ticket.title), by: asked ? 'model' : 'title', slug, branch: ticketBranch(kind, slug, { profile, ticket, name: asked }) };
+      // The lane the start would decide (lib/lane.js): the form's choice, and the severity the Inbox row showed (Orbit is
+      // not read here; the start reads it again and decides for itself).
+      const lane = releaseLaneFor({ kind, severity: typeof body.severity === 'string' ? body.severity : null, choice: body.lane });
+      return { name: asked ?? shortTitle(ticket.title), by: asked ? 'model' : 'title', slug, branch: ticketBranch(kind, slug, { profile, ticket, name: asked, lane: lane.lane }), lane };
     },
 
     // POST /api/job/:slug/send (via 'box'), or the gate card's own message (via 'card').

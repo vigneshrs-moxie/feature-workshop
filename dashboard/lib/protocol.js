@@ -18,6 +18,7 @@
 
 import { scrubDeep } from './orbit.js';
 import { AUTO_EFFORTS, FOREMAN_MODEL_IDS } from './options.js';
+import { LANE_CHOICES } from './lane.js';
 
 /**
  * Bumped whenever a command, a field or an event changes shape. 2: the events hello and job-list
@@ -187,7 +188,7 @@ export function parseCommand(raw, { from = 'site' } = {}) {
 /**
  * A start that came from the site holds only what this computer's own Start form can set: a
  * repository by name (never a folder), a Foreman model it offers, and the level, stack,
- * whole-job-on-Fable and effort choices. Any other option (`auto` included) is dropped, and a past
+ * whole-job-on-Fable, effort and lane choices. Any other option (`auto` included) is dropped, and a past
  * conversation is dropped too. A value out of range is refused. Changes `command` in place.
  */
 const TICKET_JSON_MAX = 4000;
@@ -216,6 +217,11 @@ function siteStart(command) {
     if (o?.effort !== undefined) {
       if (!AUTO_EFFORTS.includes(o.effort)) return { ok: false, error: 'The effort of a start must be low, medium or high, or left out.' };
       kept.effort = o.effort;
+    }
+    // The lane (lib/lane.js): auto (the laptop decides from the ticket's severity), release or hotfix.
+    if (o?.lane !== undefined) {
+      if (!LANE_CHOICES.includes(o.lane)) return { ok: false, error: 'The lane of a start must be auto, release or hotfix, or left out.' };
+      kept.lane = o.lane;
     }
     command.options = Object.freeze(kept);
   }
