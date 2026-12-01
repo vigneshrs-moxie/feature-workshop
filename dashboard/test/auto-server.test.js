@@ -5538,7 +5538,8 @@ test('the name command answers with the name, slug and branch, reserves nothing,
     const ask = (over = {}) => w.runner.handle({ type: 'name', ticket: T471, description: 'Filter the employees list', kind: 'bug', repoPath: w.dirs.repo, ...over }, { from: 'local' });
     const before = { dirs: await fs.readdir(w.dirs.features), lines: (await w.lines()).length };
     const one = await ask({ avoid: ['status-filter', 'active-filter'] });
-    assert.deepEqual(one, { name: 'employee-status-filter', by: 'model', slug: 'orbit-471-employee-status-filter', branch: 'fix/orbit-471-employee-status-filter' });
+    // A bug whose severity the form doesn't know: fix/ or hotfix/ is decided at the start (lib/lane.js laneUnsure).
+    assert.deepEqual(one, { name: 'employee-status-filter', by: 'model', slug: 'orbit-471-employee-status-filter', branch: 'fix/orbit-471-employee-status-filter', laneOpen: true, hotfixBranch: 'hotfix/orbit-471-employee-status-filter' });
     assert.deepEqual({ key: namer.calls[0].ticket.key, description: namer.calls[0].description, avoid: namer.calls[0].avoid }, { key: 'ORBIT-471', description: 'Filter the employees list', avoid: ['status-filter', 'active-filter'] });
     assert.deepEqual(await ask(), one, 'asked again: the same slug, so nothing was held');
     assert.deepEqual(await fs.readdir(w.dirs.features), before.dirs, 'no folder');
