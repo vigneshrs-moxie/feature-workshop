@@ -365,6 +365,9 @@ export interface JobNameAnswer {
   by: 'model' | 'title';
   slug: string;
   branch: string;
+  /** A bug job on Auto whose ticket severity the form doesn't know: its branch is `branch` or `hotfixBranch`, decided at the start. */
+  laneOpen?: true;
+  hotfixBranch?: string;
 }
 
 /** Where a registered repository's profile comes from: its own starbase.md (or a profile file by its older name), or a file named in Settings → Repos. */

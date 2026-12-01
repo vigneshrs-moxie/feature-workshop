@@ -111,6 +111,13 @@ function splitBranch(a: JobNameAnswer): { prefix: string; suffix: string } | nul
   const rest = at > 0 ? a.branch.slice(at + a.name.length) : '';
   return /^-\d+$/.test(rest) ? { prefix: a.branch.slice(0, at), suffix: rest } : null;
 }
+/** A bug's branch whose first word is decided at the start (the laptop doesn't know the ticket's severity yet): "fix/… or hotfix/…". */
+function laneOpenWords(a: JobNameAnswer): string | null {
+  if (!a.laneOpen || typeof a.hotfixBranch !== 'string') return null;
+  const word = (b: string) => (b.includes('/') ? `${b.split('/')[0]}/…` : null);
+  const [fix, hot] = [word(a.branch), word(a.hotfixBranch)];
+  return fix && hot && fix !== hot ? `${fix} or ${hot}` : null;
+}
 const isNameAnswer = (a: unknown): a is JobNameAnswer => {
   const x = a as Partial<JobNameAnswer> | null;
   return !!x && typeof x.name === 'string' && (x.by === 'model' || x.by === 'title') && typeof x.branch === 'string';
@@ -239,8 +246,9 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
   const [kind, setKind] = useState<'feature' | 'bug'>(initialKind);
   // The lane (a bug job's; dashboard/lib/lane.js): Auto lets the laptop decide from the ticket's severity.
   const [lane, setLane] = useState<LaneChoice>('auto');
-  // What is sent: a bug job always says its lane choice; a feature never goes in the hotfix lane, so it sends none.
-  const laneSent = kind === 'bug' ? { lane } : {};
+  // What is sent: a bug job with a ticket says its lane choice. A feature never goes in the hotfix lane, and the hotfix lane
+  // needs an Orbit ticket, so with no key the job is in the release lane and no lane is sent.
+  const laneSent = kind === 'bug' && ticketText.trim() && ticketKeyOf(ticketText) ? { lane } : {};
   // Run as a stack (views/Stack): ticked by the Inbox's Start as stack.
   const [asStack, setAsStack] = useState(startAsStack);
   // The whole job on Fable: the Foreman too, so its model picker is fixed on Fable while this is on.
@@ -323,7 +331,8 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
   const [nameAnswer, setNameAnswer] = useState<JobNameAnswer | null>(null);
   // What the last answer says about the branch, for the ticket, kind and repository it was asked
   // with (`at`): the prefix before a name, or, when its branch can't be split, that branch whole.
-  const [shape, setShape] = useState<{ at: string; ticket: string; prefix: string | null; odd: { name: string; branch: string } | null } | null>(null);
+  // open: the words for a branch whose first word (fix/ or hotfix/) is decided at the start, from the ticket's severity.
+  const [shape, setShape] = useState<{ at: string; ticket: string; prefix: string | null; odd: { name: string; branch: string } | null; open?: string | null } | null>(null);
   // A name's ending in the branch: '' or a "-2" when a job with that name exists (the same for every kind).
   const [suffixes, setSuffixes] = useState<Record<string, string>>({});
   const [shownNames, setShownNames] = useState<string[]>([]);
@@ -384,11 +393,12 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
   function takeName(a: JobNameAnswer, key: string, at: string, seq: number) {
     setNameAnswer(a);
     const split = splitBranch(a);
+    const open = laneOpenWords(a);
     if (split) {
-      setShape({ at, ticket: key, prefix: split.prefix, odd: null });
+      setShape({ at, ticket: key, prefix: split.prefix, odd: null, open });
       setSuffixes((s) => (s[a.name] === split.suffix ? s : { ...s, [a.name]: split.suffix }));
     } else if (a.name) {
-      setShape({ at, ticket: key, prefix: null, odd: { name: a.name, branch: a.branch } });
+      setShape({ at, ticket: key, prefix: null, odd: { name: a.name, branch: a.branch }, open });
     } else {
       setShape((cur) => (cur && cur.at !== at ? null : cur));
     }
@@ -452,9 +462,12 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
   const nameNow = branchName.by === 'own' ? ownName ?? '' : branchName.value;
   const shapeNow = shape && shape.ticket === ticketKey ? shape : null;
   const suffixNow = nameNow && shapeNow?.prefix != null ? suffixes[nameNow] : undefined;
-  const wholeBranch = shapeNow?.odd && shapeNow.odd.name === nameNow ? shapeNow.odd.branch
+  // Its first word not decided yet (shapeNow.open): shown as "…/", with a line that says what it will be.
+  const laneWord = (b: string) => (shapeNow?.open ? b.replace(/^[^/]+\//, '…/') : b);
+  const wholeBranchRaw = shapeNow?.odd && shapeNow.odd.name === nameNow ? shapeNow.odd.branch
     : suffixNow && shapeNow?.prefix != null ? `${shapeNow.prefix}${nameNow}${suffixNow}` : null;
-  const branchPrefix = !wholeBranch ? shapeNow?.prefix ?? null : null;
+  const wholeBranch = wholeBranchRaw ? laneWord(wholeBranchRaw) : null;
+  const branchPrefix = !wholeBranch && shapeNow?.prefix != null ? laneWord(shapeNow.prefix) : null;
   // Breaks the rule: Start is off. The sentence (and aria-invalid) wait while he is still typing a
   // word: one hyphen at the end, in the field, before he leaves it or tries Start.
   const branchBroken = branchName.by === 'own' && branchName.value.trim() !== '' && !ownName;
@@ -632,7 +645,7 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
           {fromInbox
             ? <p className="field-hint">From the Inbox. The job, its branch and the ticket share this key, and the Foreman reads the ticket through Orbit (read only).</p>
             : ticketText.trim() && !ticketKeyOf(ticketText) ? <p className="field-problem">{TICKET_KEY_PROBLEM}</p> : null}
-          {kind === 'bug' && (
+          {kind === 'bug' && ticketKey && (
             <div className="field">
               <span className="field-label" aria-hidden="true">Lane</span>
               <Segmented<LaneChoice>
@@ -681,6 +694,7 @@ export function NewJobSheet({ onClose, description: initialDescription = '', tic
                 {/* While its ask runs it rests through aria-disabled (the app's Button convention), so it keeps the focus. */}
                 <Button kind="quiet" size="sm" onClick={suggestAgain} aria-disabled={handBusy || !nameBody || undefined} title="Ask for another name.">Suggest again</Button>
               </div>
+              {shapeNow?.open && <p className="field-hint">{`The branch is ${shapeNow.open}, decided at the start from the ticket’s severity.`}</p>}
               {/* Announced as it appears, like the form's other problems (Field's problem line). */}
               {branchProblem && <p className="field-problem" id={ruleId} role="alert">{BRANCH_RULE}</p>}
             </div>

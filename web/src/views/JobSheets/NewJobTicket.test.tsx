@@ -150,4 +150,17 @@ describe('NewJobSheet: the Orbit ticket', () => {
     await startJob(dialog);
     expect((post.mock.calls.at(-1) as unknown[])[1]).not.toEqual(expect.objectContaining({ options: expect.objectContaining({ lane: expect.anything() }) }));
   });
+
+  it('the lane needs an Orbit ticket: a bug job with no key has no Lane and sends none', async () => {
+    const { post, wrap } = setup();
+    wrap(<NewJobSheet onClose={vi.fn()} kind="bug" description="The dial button drops calls" />);
+    const dialog = screen.getByRole('dialog', { name: 'Start a new job' });
+    expect(within(dialog).queryByRole('radiogroup', { name: 'Lane' })).toBeNull();
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Orbit ticket (optional)' }), { target: { value: 'ORBIT-12' } });
+    expect(within(dialog).getByRole('radiogroup', { name: 'Lane' })).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Orbit ticket (optional)' }), { target: { value: '' } });
+    expect(within(dialog).queryByRole('radiogroup', { name: 'Lane' })).toBeNull();
+    await startJob(dialog);
+    expect((post.mock.calls.at(-1) as unknown[])[1]).not.toEqual(expect.objectContaining({ options: expect.objectContaining({ lane: expect.anything() }) }));
+  });
 });

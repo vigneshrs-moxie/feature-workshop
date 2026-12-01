@@ -60,7 +60,7 @@ describe('NewJobSheet', () => {
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Start job' })); });
     expect(post).toHaveBeenCalledWith('/api/jobs', {
       // "export" sounds like more than one small change: the rules suggest L2, and it was never changed.
-      description: 'Add a sample export button', kind: 'bug', repoPath: '/tmp/fw-test/sample-two', model: 'claude-fable-5-2', options: { level: 2, lane: 'auto' }, fromSession: undefined,
+      description: 'Add a sample export button', kind: 'bug', repoPath: '/tmp/fw-test/sample-two', model: 'claude-fable-5-2', options: { level: 2 }, fromSession: undefined,
     });
     expect(onClose).toHaveBeenCalled();
     expect(window.location.hash).toBe('#/job/sketch-the-export-button');

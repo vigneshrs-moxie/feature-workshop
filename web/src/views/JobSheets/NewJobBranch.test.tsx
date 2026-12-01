@@ -58,6 +58,25 @@ async function startJob(dialog: HTMLElement) {
 }
 
 describe('NewJobSheet: the Branch row', () => {
+  it('a bug whose ticket severity the laptop doesn’t know yet: fix/ or hotfix/ is decided at the start, not claimed', async () => {
+    const { wrap } = setup(async () => ({ ...byModel('employee-status-filter', 'fix/orbit-471-'), laneOpen: true, hotfixBranch: 'hotfix/orbit-471-employee-status-filter' }));
+    wrap(<NewJobSheet onClose={vi.fn()} kind="bug" ticket={TICKET} />);
+    const dialog = sheet();
+    await waitFor(() => expect(branchField(dialog)).toHaveValue('employee-status-filter'));
+    expect(within(dialog).getByText('The branch is fix/… or hotfix/…, decided at the start from the ticket’s severity.')).toBeInTheDocument();
+    expect(within(dialog).getByText('…/orbit-471-')).toBeInTheDocument();
+    expect(within(dialog).queryByText('fix/orbit-471-')).toBeNull();
+  });
+
+  it('a bug whose lane is known shows its branch as it will be', async () => {
+    const { wrap } = setup(async () => byModel('employee-status-filter', 'hotfix/orbit-471-'));
+    wrap(<NewJobSheet onClose={vi.fn()} kind="bug" ticket={{ ...TICKET, severity: 'high' }} />);
+    const dialog = sheet();
+    await waitFor(() => expect(branchField(dialog)).toHaveValue('employee-status-filter'));
+    expect(within(dialog).getByText('hotfix/orbit-471-')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/decided at the start from the ticket’s severity/)).toBeNull();
+  });
+
   it('a ticket’s form shows the suggested branch name', async () => {
     const { wrap, nameCalls, jobBody } = setup(async () => byModel('employee-status-filter'));
     const view = wrap(<NewJobSheet onClose={vi.fn()} ticket={TICKET} />);
