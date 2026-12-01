@@ -81,6 +81,9 @@ test('routes: Orbit’s profile, its release lane (you merge PR #2 into staging)
   assert.deepEqual(routeForLane(p, { hotfix: true }), hotfix);
   assert.deepEqual(routeForLane(p, { branch: 'hotfix/orbit-9-x' }), hotfix);
   assert.deepEqual(routeForLane(p, { branch: 'fix/orbit-9-x', hotfix: false }), release);
+  // The flow lane's own word (the decided lane, lib/flow.js hotfixOf) wins over the branch's first word.
+  assert.deepEqual(routeForLane(p, { branch: 'hotfix/orbit-9-x', hotfix: false }), release);
+  assert.deepEqual(routeForLane(p, { branch: 'fix/orbit-9-x', hotfix: true }), hotfix);
   assert.deepEqual(routeForLane({ prRoute: p.prRoute }, { hotfix: true }), release, 'no hotfixRoute: the release route');
   // Settings → Workflow lists both, the hotfix lane after its repository's release route.
   const views = await routesView(async () => [{ name: 'Orbit', prRoute: p.prRoute, hotfixRoute: p.hotfixRoute }]);

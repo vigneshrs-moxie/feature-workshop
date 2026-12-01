@@ -158,6 +158,8 @@ export interface Job {
   hotfix?: JobHotfix | null;
   /** A bug job in the release lane only because its ticket's severity could not be read (dashboard/lib/lane.js laneUnsure). */
   laneUnsure?: boolean;
+  /** The lane decided at the start and the job's branch disagree: one line (dashboard/lib/flow.js hotfixOf). */
+  laneWarning?: string;
   /** The Foreman's suggested level and its one-line reason (status.json, with its first brief). */
   suggestedLevel?: LevelNumber | null;
   levelReason?: string | null;

@@ -388,7 +388,7 @@ test('the payload carries the facts the page needs, and the fields later tasks f
   assert.equal(p.keyUrl, 'https://orbit.example.com/admin/feedback/ORBIT-901');
   assert.equal(p.title, 'Widget export');
   assert.equal(p.kind, 'feature');
-  assert.deepEqual(p.facts, { level: 2, repo: 'widgets', branch: 'feature/widget-export', cost: 12.5, model: 'Opus 5.5', hotfix: null, laneUnsure: false });
+  assert.deepEqual(p.facts, { level: 2, repo: 'widgets', branch: 'feature/widget-export', cost: 12.5, model: 'Opus 5.5', hotfix: null, laneUnsure: false, laneWarning: null });
   assert.deepEqual(p.auto, { on: true, tag: 'auto', decided: ['a', 'b'] });
   assert.deepEqual(p.run, { id: 'r9', status: 'done', startedAt: T(8), lastAction: 'Wrote the brief' });
   assert.deepEqual(p.drive, { mode: 'terminal-open' });
@@ -714,4 +714,9 @@ test('the hotfix lane: the payload says why, for the header’s Hotfix chip; not
   assert.equal(buildJobPage(f).facts.laneUnsure, true);
   f.card.laneUnsure = 'yes';
   assert.equal(buildJobPage(f).facts.laneUnsure, false);
+  // The decided lane and the branch disagree: the card's one line, as it is.
+  f.card.laneWarning = 'This job is in the hotfix lane, but its branch fix/x does not start with hotfix/: CI only lets hotfix/ branches into main.';
+  assert.equal(buildJobPage(f).facts.laneWarning, f.card.laneWarning);
+  f.card.laneWarning = 7;
+  assert.equal(buildJobPage(f).facts.laneWarning, null);
 });

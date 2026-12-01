@@ -16,6 +16,13 @@ describe('HotfixChip', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('says when the decided lane and the branch disagree, the line in its title', () => {
+    const line = 'This job is in the hotfix lane, but its branch fix/x does not start with hotfix/: CI only lets hotfix/ branches into main.';
+    render(<HotfixChip hotfix={{ why: 'ticket severity is high' }} warning={line} />);
+    expect(screen.getByText('Hotfix')).toBeInTheDocument();
+    expect(screen.getByText('Lane and branch disagree')).toHaveAttribute('title', line);
+  });
+
   it('says "Lane unsure" in words for a bug whose severity could not be read, with why in its title', () => {
     render(<HotfixChip hotfix={null} unsure />);
     expect(screen.getByText('Lane unsure')).toHaveAttribute('title', LANE_UNSURE_TITLE);

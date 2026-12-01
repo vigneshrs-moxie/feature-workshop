@@ -200,8 +200,28 @@ export async function gatherRepo({ repo, jobs, fetch = false, prs = null, git: g
 const POSITIONS = ['local', 'fork', 'org', 'staging', 'main'];
 
 /**
- * One job's lane. facts: from gatherRepo (its repo's) and the job's own. job: { slug, title, … }
- * as the snapshot has it. Returns the lane: where the work is and each arrow's PR.
+ * Whether a job is in the hotfix lane, and a one-line warning when its decided lane and its branch disagree. decided: the
+ * lane Starbase decided at the start (options.json lane_decided.lane, lib/lane.js), else null (an older job, a terminal's):
+ * then the branch's first word decides. { hotfix, conflict: string | null }.
+ */
+export function hotfixOf(decided, branch) {
+  const b = typeof branch === 'string' ? branch : '';
+  const byBranch = /^hotfix\//.test(b);
+  if (decided !== 'hotfix' && decided !== 'release') return { hotfix: byBranch, conflict: null };
+  const hotfix = decided === 'hotfix';
+  if (!b || hotfix === byBranch) return { hotfix, conflict: null };
+  return {
+    hotfix,
+    conflict: hotfix
+      ? `This job is in the hotfix lane, but its branch ${b} does not start with hotfix/: CI only lets hotfix/ branches into main.`
+      : `This job is in the release lane, but its branch ${b} is a hotfix/ one: its PR #2 is looked for into staging, not main.`,
+  };
+}
+
+/**
+ * One job's lane. facts: from gatherRepo (its repo's) and the job's own. job: { slug, title, lane?, … }
+ * as the snapshot has it (lane: the decided lane, 'release' or 'hotfix'). Returns the lane: where the work is and each
+ * arrow's PR.
  */
 export function laneOf(job, jf, repoFacts) {
   const prs = (repoFacts.prs ?? []).filter((p) => p.head === jf?.branch);
@@ -209,8 +229,8 @@ export function laneOf(job, jf, repoFacts) {
   const fromFork = (p) => !forkOwner || p.headOwner === forkOwner || p.headOwner !== repoFacts.org?.slug?.split('/')[0];
   const hasStaging = Boolean(repoFacts.staging);
   const twoStep = Boolean(repoFacts.org && repoFacts.fork); // fork → org branch → staging
-  // The hotfix lane: its PR #2 goes into main, never into staging.
-  const hotfix = /^hotfix\//.test(jf?.branch ?? job.branch ?? '');
+  // The hotfix lane: its PR #2 goes into main, never into staging. The decided lane when the job has one, else its branch.
+  const { hotfix, conflict } = hotfixOf(job.lane ?? null, jf?.branch ?? job.branch ?? null);
   const pr1 = twoStep ? pickPr(prs.filter((p) => p.base === jf?.branch && fromFork(p))) : null;
   const toStaging = hasStaging && !hotfix ? pickPr(prs.filter((p) => p.base === 'staging')) : null;
   const toMain = pickPr(prs.filter((p) => p.base === 'main'));
@@ -243,6 +263,8 @@ export function laneOf(job, jf, repoFacts) {
     pr1, pr2,
     // The hotfix lane (lib/lane.js): PR #2 is the one into main, and its merge puts the work in main.
     hotfix,
+    // The decided lane and the branch disagree: one line, for the job's heads-up and its card (hotfixOf).
+    laneConflict: conflict,
     // A new round: PR #2 and #3 are not started this round, whatever status.json recorded for the last one.
     newRound,
   };

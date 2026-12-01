@@ -45,7 +45,8 @@ export const longJob: LongJobFixture = {
       "cost": 96.4,
       "model": "Opus 5.5",
       "hotfix": null,
-      "laneUnsure": false
+      "laneUnsure": false,
+      "laneWarning": null
     },
     "auto": {
       "on": false,

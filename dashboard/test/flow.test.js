@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { checksOf, FlowWatch, flowView, gatherRepo, githubSlug, laneOf, parseCounts, pickPr, prOf } from '../lib/flow.js';
+import { checksOf, FlowWatch, flowView, gatherRepo, githubSlug, hotfixOf, laneOf, parseCounts, pickPr, prOf } from '../lib/flow.js';
 
 const sh = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).toString();
 const commit = (cwd, msg) => { sh(cwd, 'commit', '--allow-empty', '-q', '-m', msg); };
@@ -268,4 +268,36 @@ test('flow: a hotfix lane job skips staging: its PR #2 is the one into main, and
   assert.equal(release.hotfix, false);
   assert.equal(release.pr2, null);
   assert.notEqual(release.position, 'main');
+});
+
+test('flow: the lane decided at the start is the job\'s lane; the branch\'s first word is only the fallback, and a disagreement is said', () => {
+  const rf = (prs = []) => ({ org: { slug: 'org/app' }, fork: { owner: 'me' }, staging: { ref: 'moxie/staging' }, prs, inMain: {} });
+  const jf = (branch) => ({ branch, fork: { exists: true, ahead: 0, behind: 0 }, org: { exists: true } });
+  const pr = (head, number, base, state) => ({ number, head, base, state, headOwner: base === head ? 'me' : 'org' });
+  // Agreeing: no warning.
+  assert.deepEqual(hotfixOf('hotfix', 'hotfix/orbit-9-x'), { hotfix: true, conflict: null });
+  assert.deepEqual(hotfixOf('release', 'fix/orbit-9-x'), { hotfix: false, conflict: null });
+  // No decision (an older job, a terminal's): the branch decides, nothing to warn about.
+  assert.deepEqual(hotfixOf(null, 'hotfix/orbit-9-x'), { hotfix: true, conflict: null });
+  assert.deepEqual(hotfixOf(undefined, 'fix/orbit-9-x'), { hotfix: false, conflict: null });
+  // No branch yet: the decision, no warning.
+  assert.deepEqual(hotfixOf('hotfix', null), { hotfix: true, conflict: null });
+
+  // Decided hotfix, branch fix/: the hotfix lane (PR #2 into main), and a warning.
+  const fixBranch = 'fix/orbit-9-x';
+  const hot = laneOf({ slug: 'x', lane: 'hotfix' }, jf(fixBranch), rf([pr(fixBranch, 1, fixBranch, 'merged'), pr(fixBranch, 2, 'main', 'open'), pr(fixBranch, 3, 'staging', 'open')]));
+  assert.equal(hot.hotfix, true);
+  assert.equal(hot.pr2.number, 2, 'PR #2 is the one into main');
+  assert.equal(hot.laneConflict, 'This job is in the hotfix lane, but its branch fix/orbit-9-x does not start with hotfix/: CI only lets hotfix/ branches into main.');
+
+  // Decided release, branch hotfix/: the release lane (PR #2 into staging), and a warning.
+  const hotBranch = 'hotfix/orbit-9-x';
+  const rel = laneOf({ slug: 'x', lane: 'release' }, jf(hotBranch), rf([pr(hotBranch, 1, hotBranch, 'merged'), pr(hotBranch, 2, 'main', 'open'), pr(hotBranch, 3, 'staging', 'open')]));
+  assert.equal(rel.hotfix, false);
+  assert.equal(rel.pr2.number, 3, 'PR #2 is the one into staging');
+  assert.match(rel.laneConflict, /^This job is in the release lane, but its branch hotfix\/orbit-9-x is a hotfix\/ one/);
+
+  // As before when nothing was decided.
+  assert.equal(laneOf({ slug: 'x' }, jf(hotBranch), rf()).hotfix, true);
+  assert.equal(laneOf({ slug: 'x' }, jf(hotBranch), rf()).laneConflict, null);
 });

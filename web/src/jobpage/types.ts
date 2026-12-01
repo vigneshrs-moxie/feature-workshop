@@ -234,7 +234,7 @@ export interface JobPagePayload {
   lane: string | null;
   laneReason: string | null;
   stateLine: string;
-  facts: { level: number | null; repo: string | null; branch: string | null; cost: number; model: string | null; /** The hotfix lane: why (dashboard/lib/lane.js); null in the release lane. Absent from an older laptop. */ hotfix?: { why: string } | null; /** A bug in the release lane only because its ticket's severity could not be read: "Lane unsure". */ laneUnsure?: boolean };
+  facts: { level: number | null; repo: string | null; branch: string | null; cost: number; model: string | null; /** The hotfix lane: why (dashboard/lib/lane.js); null in the release lane. Absent from an older laptop. */ hotfix?: { why: string } | null; /** A bug in the release lane only because its ticket's severity could not be read: "Lane unsure". */ laneUnsure?: boolean; /** The decided lane and the branch disagree: one line (dashboard/lib/flow.js hotfixOf). */ laneWarning?: string | null };
   auto: (JobAuto & Record<string, unknown>) | null;
   run: null | { id: string | null; status: string | null; startedAt: string | null; lastAction: string | null };
   /** Laptop only. */

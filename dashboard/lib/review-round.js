@@ -161,7 +161,8 @@ export function parseRoute(lines, { twoStep = true } = {}) {
  * the caller has it already).
  */
 export function routeForLane(profile, lane, { twoStep = true, release = null } = {}) {
-  const hotfix = lane?.hotfix === true || /^hotfix\//.test(String(lane?.branch ?? ''));
+  // The flow lane's own word (the decided lane, else the branch: lib/flow.js hotfixOf); the branch only when it has none.
+  const hotfix = typeof lane?.hotfix === 'boolean' ? lane.hotfix : /^hotfix\//.test(String(lane?.branch ?? ''));
   if (hotfix && Array.isArray(profile?.hotfixRoute) && profile.hotfixRoute.length) return parseRoute(profile.hotfixRoute, { twoStep });
   return release ?? parseRoute(profile?.prRoute, { twoStep });
 }

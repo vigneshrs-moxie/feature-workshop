@@ -91,7 +91,7 @@ import { MCP_NAME, OrbitError, OrbitInbox, canonicalKey, clearToken, jobsByTicke
 import { tokenStore } from '../lib/orbit-token.js';
 import { InboxSuggester, SUGGEST_MODEL, askHaiku, demoAsk, suggestPrompt } from '../lib/inbox-suggest.js';
 import { TICKET_FILE, readTicket, ticketDescription } from '../lib/ticket-file.js';
-import { hotfixView, laneFor as releaseLaneFor, laneUnsure, restartLane } from '../lib/lane.js'; // the job's way to main (release or hotfix), not the Jobs board's lane
+import { hotfixView, laneDecidedOf, laneFor as releaseLaneFor, laneUnsure, restartLane } from '../lib/lane.js'; // the job's way to main (release or hotfix), not the Jobs board's lane
 import { readAcceptance, stepDocs, stepTimes } from '../lib/job-page.js';
 import { planView, prRows } from '../lib/job-page.js';
 import { keepLatest, planDone } from '../lib/job-page.js';
@@ -1244,6 +1244,8 @@ export async function createRunner(config) {
       // A bug job put in the release lane only because its ticket's severity could not be read (lib/lane.js laneUnsure):
       // a small "Lane unsure" where the Hotfix chip goes.
       ...(laneUnsure(f.options?.lane_decided, f.kind) ? { laneUnsure: true } : {}),
+      // The decided lane and the branch disagree (lib/flow.js hotfixOf): one line, beside the Hotfix chip.
+      ...(lane?.laneConflict ? { laneWarning: lane.laneConflict } : {}),
       // A stack suggested in the first brief (packet K2): the Job page offers "Run as a stack instead".
       stackSuggested: f.stackSuggested ?? null,
       // A gate left waiting past the parking time: still Needs you, with a "parked" chip.
@@ -1474,6 +1476,9 @@ export async function createRunner(config) {
       headsUp.push({ kind: 'branch', text: `${f.branch} is checked out in your main folder. The Foreman builds in its own worktree, which needs that branch free: run “git switch main” in your main folder before building starts.` });
     }
     if (drive.mode === 'terminal-open') headsUp.push({ kind: 'terminal', text: `Claude Code is open in this repository in ${drive.terminals.length} terminal${drive.terminals.length === 1 ? '' : 's'}. If one of them is this job’s Foreman, keep talking to it there, or close it (type /exit) before continuing here.` });
+    // The lane decided at the start and the branch disagree (lib/flow.js hotfixOf).
+    const laneConflict = ownLane(f, flowLanes)?.laneConflict;
+    if (laneConflict) headsUp.push({ kind: 'lane', text: laneConflict });
     if (drive.terminalSession?.waitingForPermission) headsUp.push({ kind: 'permission', text: `This job’s Foreman in your terminal is waiting for a permission click: ${drive.terminalSession.waitingMessage}` });
 
     const latestBriefText = latestBrief?.text ?? null;
@@ -1983,7 +1988,8 @@ export async function createRunner(config) {
       // PR feedback or review round from that branch's pull requests until it is confirmed (your choice) or recorded.
       .filter((f) => !f.locate?.branchGuessed)
       // auto: the job is or was in Auto (only the demo's pretend map reads it: demo/fake-flow.js).
-      .map((f) => ({ slug: f.slug, title: f.title, branch: f.branch, worktree: f.worktree, repoPath: f.repoPath, stage: f.stage ?? null, closed: f.closed ?? null, auto: f.auto?.on === true || f.auto?.ran === true })),
+      // lane: the lane decided at the start (lib/lane.js), which the flow lane follows over the branch's first word.
+      .map((f) => ({ slug: f.slug, title: f.title, branch: f.branch, worktree: f.worktree, repoPath: f.repoPath, stage: f.stage ?? null, closed: f.closed ?? null, auto: f.auto?.on === true || f.auto?.ran === true, lane: laneDecidedOf(f.options?.lane_decided)?.lane ?? null })),
     gather: DEMO ? (await import('../demo/fake-flow.js')).fakeFlow : gatherRepo,
   });
   // Live only (not kept for replay): a page that reconnects fetches the map again. The lanes are kept
