@@ -182,19 +182,38 @@ test('Nov 23 (2): any other branch, field or option is refused as before', () =>
 
 test('hotfix lane: the job may make its own hotfix/<slug> worktree and org branch, and push it; never another hotfix/ branch', () => {
   const H = `hotfix/${SLUG}`;
-  const hotMade = { worktrees: [W], branches: [H], setup: { worktrees: [P, W], taken: ['main', H], never: ['main'], starts: ['moxie/main'], worktreeBranches: { [W]: H } } };
+  const hot = { lane: 'hotfix' };
+  const hotMade = { lane: 'hotfix', worktrees: [W], branches: [H], setup: { worktrees: [P, W], taken: ['main', H], never: ['main'], starts: ['moxie/main'], worktreeBranches: { [W]: H } } };
   // Before the worktree: the worktree from the org's main, and the org branch by the workflow's one gh call.
-  table([[M, `git -C ${M} worktree add -b ${H} ${W} moxie/main`, 'pass'], [M, `git -C ${M} worktree add -b ${H} ${P} ${SHA}`, 'pass']]);
-  assert.equal(answer(org('', { branch: H }), ctxOf(M)), 'ask');
+  table([[M, `git -C ${M} worktree add -b ${H} ${W} moxie/main`, 'pass'], [M, `git -C ${M} worktree add -b ${H} ${P} ${SHA}`, 'pass']], hot);
+  assert.equal(answer(org('', { branch: H }), ctxOf(M, hot)), 'ask');
   // Its push to the fork, from its worktree.
   assert.equal(answer(`git -C ${W} push origin ${H}`, ctxOf(W, hotMade)), 'pass');
   assert.equal(answer(`git -C ${W} push origin ${B}`, ctxOf(W, made)), 'pass', 'as a feature branch is');
   // Someone else's hotfix branch, or the job's slug under another word, is refused as before.
-  for (const other of ['hotfix/orbit-471-other', 'hotfix/shared', `hotfix/${SLUG}-x/y`]) {
-    assert.ok(/^(stop:|refused)/.test(answer(`git -C ${M} worktree add -b ${other} ${W} moxie/main`, ctxOf(M))), other);
-    assert.ok(/^(stop:|refused)/.test(answer(org('', { branch: other }), ctxOf(M))), other);
+  for (const other of ['hotfix/orbit-471-other', 'hotfix/shared', `hotfix/${SLUG}-x/y`, `hotfix/${SLUG}-2`]) {
+    assert.ok(/^(stop:|refused)/.test(answer(`git -C ${M} worktree add -b ${other} ${W} moxie/main`, ctxOf(M, hot))), other);
+    assert.ok(/^(stop:|refused)/.test(answer(org('', { branch: other }), ctxOf(M, hot))), other);
   }
   assert.ok(/^(stop:|refused)/.test(answer(`git -C ${W} push origin hotfix/orbit-471-other`, ctxOf(W, hotMade))));
+  // A hotfix lane job makes no feature/ or fix/ branch either: its branch is hotfix/<slug>.
+  for (const other of [B, `fix/${SLUG}`]) {
+    assert.ok(/^(stop:|refused)/.test(answer(`git -C ${M} worktree add -b ${other} ${W} moxie/main`, ctxOf(M, hot))), other);
+    assert.ok(/^(stop:|refused)/.test(answer(org('', { branch: other }), ctxOf(M, hot))), other);
+  }
+});
+
+test('hotfix lane: a release lane job, or one whose lane is not known, never makes or pushes hotfix/<its own slug>', () => {
+  const H = `hotfix/${SLUG}`;
+  for (const lane of ['release', null, undefined]) {
+    const over = lane === undefined ? {} : { lane };
+    const hotMade = { ...over, worktrees: [W], branches: [H], setup: { worktrees: [P, W], taken: ['main', H], never: ['main'], starts: ['moxie/main'], worktreeBranches: { [W]: H } } };
+    assert.ok(/^(stop:|refused)/.test(answer(`git -C ${M} worktree add -b ${H} ${W} moxie/main`, ctxOf(M, over))), `${lane}: worktree`);
+    assert.ok(/^(stop:|refused)/.test(answer(org('', { branch: H }), ctxOf(M, over))), `${lane}: org branch`);
+    assert.ok(/^(stop:|refused)/.test(answer(`git -C ${W} push origin ${H}`, ctxOf(W, hotMade))), `${lane}: push`);
+    // Its own feature/ branch is as before.
+    assert.equal(answer(org(''), ctxOf(M, over)), 'ask', `${lane}: its feature branch`);
+  }
 });
 
 // ---------- 3: reads that were refused ----------

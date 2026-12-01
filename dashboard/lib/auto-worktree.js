@@ -35,9 +35,6 @@ const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 const SHA = /^[0-9a-f]{40}$/;
 // As auto-rules.js has them: branches that are never a job's, and a name git may read as a commit.
 const PROTECTED = /^(main|master|staging|stage|production|prod|develop|development|trunk|release([/-].*)?|releases\/.*|hotfix\/.*)$/i;
-// The job's own hotfix branch (lib/lane.js): hotfix/<its slug>, orbit-<n>-<title> as Starbase names it. Any other hotfix/
-// name stays protected (as auto-rules.js has it).
-const OWN_HOTFIX = /^hotfix\/[a-z]+-\d+(?:-[a-z0-9]+)*$/;
 const COMMIT_NAME = /^[0-9a-f]{40}$/i;
 
 const MAC = process.platform === 'darwin';
@@ -61,13 +58,14 @@ function gitEnv() {
 
 /**
  * Is this a name for a job's branch: a plain one, never a protected one, HEAD, a full ref, a commit's, or one that starts with a
- * remote's name? slug: the job's own; its hotfix branch hotfix/<slug> (lib/lane.js) is a job's branch, no other hotfix/ name is.
+ * remote's name? slug: given only for a job in the hotfix lane (lib/lane.js), or from Starbase's own record of a branch it
+ * made: then exactly hotfix/<slug> is a job's branch too. No other hotfix/ name ever is.
  */
 export function isJobBranch(branch, remotes = [], { slug = null } = {}) {
   const b = typeof branch === 'string' ? branch : '';
   if (!/^[A-Za-z0-9][\w./-]{0,199}$/.test(b) || b.includes('..') || b.includes('//') || b.endsWith('/') || b.endsWith('.')) return false;
   if (b.split('/').some((x) => x.startsWith('.') || x.endsWith('.lock')) || b === 'HEAD' || b.startsWith('refs/')) return false;
-  const ownHotfix = typeof slug === 'string' && Boolean(slug) && OWN_HOTFIX.test(b) && b === `hotfix/${slug}`;
+  const ownHotfix = typeof slug === 'string' && NAME.test(slug) && b === `hotfix/${slug}`;
   if ((PROTECTED.test(b) && !ownHotfix) || NEVER_JOB_BRANCH.test(b) || COMMIT_NAME.test(b)) return false;
   return !(b.includes('/') && ['origin', ...ORG_REMOTES, ...remotes].includes(b.split('/')[0]));
 }
@@ -160,17 +158,23 @@ function inTurn(key, fn) {
  * Makes (or takes up again) the worktree of one job. in:
  *   repo             the repository's main checkout
  *   slug, branch     the job's name and its branch (lib/options.js ticketBranch)
+ *   lane             the lane decided at the start (lib/lane.js): only 'hotfix' lets the branch be hotfix/<slug>, and then
+ *                    only that one
  *   orgRemote        the org repository's remote here, and orgRepo its name on GitHub (owner/name)
  *   profileWorktree  where the repository's profile puts the worktree (lib/repos.js worktreeFor); otherWorktrees: every other job's
  *   git(args, options) -> { stdout }   lib/git.js runGit          gh(args) -> { ok, out, err }   lib/git.js ghRunner
  * out: { worktree, branch, base, gitDir, gitCommonDir }: real paths, and base the full commit of the org's main it starts
  * from. Throws an Error whose message is for a person.
  */
-export async function makeAutoWorktree({ repo, slug, branch, orgRemote, orgRepo, profileWorktree, otherWorktrees = [], git = runGit, gh }) {
+export async function makeAutoWorktree({ repo, slug, branch, orgRemote, orgRepo, profileWorktree, otherWorktrees = [], lane = null, git = runGit, gh }) {
   if (typeof repo !== 'string' || !path.isAbsolute(repo)) fail('The job\'s repository is not known, so its worktree can\'t be made.');
   if (typeof slug !== 'string' || !NAME.test(slug)) fail('The job\'s name can\'t be used for a worktree\'s folder.');
   if (typeof orgRemote !== 'string' || !NAME.test(orgRemote) || typeof orgRepo !== 'string' || !REPO.test(orgRepo)) fail('This repository has no org remote on GitHub that Starbase knows, so the job\'s worktree and its org branch can\'t be made.');
-  if (!isJobBranch(branch, [orgRemote], { slug })) fail(`"${String(branch).slice(0, 60)}" is not a name for a job's branch.`);
+  // The lane decided at the start (lib/lane.js): a hotfix lane job's branch is hotfix/<slug> and nothing else; any other job's
+  // (the release lane, or a lane not known) is never a hotfix/ one.
+  const hotfix = lane === 'hotfix';
+  if (!isJobBranch(branch, [orgRemote], hotfix ? { slug } : {})) fail(`"${String(branch).slice(0, 60)}" is not a name for a job's branch.`);
+  if (hotfix && branch !== `hotfix/${slug}`) fail(`A job in the hotfix lane works on hotfix/${slug}, not "${String(branch).slice(0, 60)}".`);
   if (typeof profileWorktree !== 'string' || !path.isAbsolute(profileWorktree)) fail('Where the job\'s worktree goes is not known.');
   if (typeof gh !== 'function') fail('GitHub can\'t be asked from here, so the org branch can\'t be made.');
 

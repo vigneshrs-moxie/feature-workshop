@@ -254,8 +254,27 @@ test('the hotfix lane: the job\'s own hotfix/<slug> is a job\'s branch; any othe
   assert.equal(isJobBranch('hotfix/orbit-12-dial-drops', ['moxie'], { slug: 'orbit-12-dial-drops' }), true);
   assert.equal(isJobBranch('hotfix/orbit-12-dial-drops', ['moxie']), false, 'no slug: protected as before');
   assert.equal(isJobBranch('hotfix/orbit-12-dial-drops', ['moxie'], { slug: 'orbit-13-other' }), false, 'another job\'s');
-  assert.equal(isJobBranch('hotfix/shared', ['moxie'], { slug: 'shared' }), false, 'not the shape Starbase names');
+  assert.equal(isJobBranch('hotfix/orbit-12-dial-drops-2', ['moxie'], { slug: 'orbit-12-dial-drops' }), false, 'exactly hotfix/<slug>, nothing longer');
+  assert.equal(isJobBranch('hotfix/orbit-12-dial-drops/x', ['moxie'], { slug: 'orbit-12-dial-drops' }), false);
+  assert.equal(isJobBranch('hotfix/a/b', ['moxie'], { slug: 'a/b' }), false, 'a slug with a slash is not a slug');
   assert.equal(isJobBranch('fix/orbit-12-dial-drops', ['moxie'], { slug: 'orbit-12-dial-drops' }), true);
+});
+
+test('makeAutoWorktree by lane: a hotfix lane job makes hotfix/<slug> and nothing else; any other job never makes a hotfix/ branch', { skip }, async () => {
+  const hot = `hotfix/${SLUG}`;
+  const w = world();
+  const out = await w.make({ branch: hot, lane: 'hotfix' });
+  assert.equal(out.branch, hot);
+  assert.equal(w.orgHas(hot), w.newer);
+  for (const lane of ['release', null, undefined]) {
+    const r = world();
+    await assert.rejects(r.make({ branch: hot, lane }), /is not a name for a job's branch/, String(lane));
+    assert.deepEqual(r.calls, [], `${lane}: nothing made on GitHub`);
+  }
+  const f = world();
+  await assert.rejects(f.make({ branch: BRANCH, lane: 'hotfix' }), new RegExp(`works on hotfix/${SLUG}`));
+  await assert.rejects(f.make({ branch: 'hotfix/orbit-1-other', lane: 'hotfix' }), /is not a name for a job's branch/);
+  assert.deepEqual(f.calls, []);
 });
 
 test('names that are never a job\'s branch, and places that are never a job\'s folder', { skip }, async () => {

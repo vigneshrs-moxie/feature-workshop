@@ -7,7 +7,9 @@
 //   { kind: 'gate', stage, nextStage, prOpen }
 //   { kind: 'card', toolName, input, hardLine, blockedPath }
 //   { kind: 'job', level, suggestedLevel, stageState, statusCard, step, failures, problem }
-// ctx = { worktrees, featureDir, specDirs, cwd, forkRemote, remoteUrl(name, dir), branches?, stateDir?, mainCheckout?, readRoots? }
+// ctx = { worktrees, featureDir, specDirs, cwd, forkRemote, remoteUrl(name, dir), branches?, stateDir?, mainCheckout?, readRoots?, lane? }
+//   lane is the job's lane as Starbase recorded it at the start (lib/lane.js): 'hotfix' lets the job make and push exactly
+//   hotfix/<its slug> (and no feature/ or fix/ branch); 'release' or not known keeps every hotfix/ name protected.
 //   mainCheckout is the repository's own checkout and readRoots the session's read folders (skills, agents):
 //   places the job may read but not change. lookRoots (the session's own saved outputs, the wireframes folder) are read too,
 //   and never run from or changed. Another job's folder is none of these.
@@ -591,7 +593,7 @@ function setupForm(words, at, main, ctx) {
     const startsFrom = (x) => (s.starts ?? []).includes(x) || (/^[0-9a-f]{40}$/.test(x) && ctx.orgShas?.[x] === true); // a commit git places on the org's main (Nov 23)
     const where = physicalPath(place, here);
     const places = (s.worktrees ?? []).map((x) => physicalPath(x, null)).filter(Boolean);
-    const never = isProtected(branch, ctx) || /^(main|master|staging|develop)$/i.test(branch) || (s.never ?? []).includes(branch);
+    const never = isProtected(branch, ctx) || notHotfixOwn(branch, ctx) || /^(main|master|staging|develop)$/i.test(branch) || (s.never ?? []).includes(branch);
     if (where && places.includes(where) && startsFrom(start) && newBranch(branch) && !never && !(s.taken ?? []).includes(branch)) return true;
     return null;
   }
@@ -1111,13 +1113,19 @@ const DANGEROUS = new Set(['launchctl', 'crontab', 'at', 'osascript', 'open', 'k
 const BREW_READ = new Set(['list', 'ls', 'info', 'search', '--prefix', '--version', '--cellar', '--repository', 'config', 'doctor', 'outdated', 'deps', 'uses', 'leaves', 'desc', 'home', 'log', 'cat']);
 const GIT_READ = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'describe', 'blame', 'merge-base', 'for-each-ref', 'shortlog', 'cat-file', 'ls-tree', 'grep', 'check-ignore', 'rev-list', 'name-rev', 'cherry', 'range-diff', 'count-objects', 'whatchanged', 'help', 'version']);
 const PROTECTED = /^(main|master|staging|stage|production|prod|develop|development|trunk|release([/-].*)?|releases\/.*|hotfix\/.*)$/i;
-// A job in the hotfix lane (lib/lane.js) has its own branch hotfix/<its slug> (orbit-<n>-<title>, the shape Starbase names
-// it): that one is the job's, not protected. Every other hotfix/ name (someone's shared branch) stays protected.
-const OWN_HOTFIX = /^hotfix\/[a-z]+-\d+(?:-[a-z0-9]+)*$/;
-const ownHotfix = (branch, ctx) => {
+// A job in the hotfix lane (ctx.lane 'hotfix': Starbase's own record of the lane it decided at the start, lib/lane.js) has
+// its own branch, exactly hotfix/<its slug>: that one is the job's, not protected. Every other hotfix/ name (someone's
+// shared branch) stays protected, and so does every hotfix/ name for a job in the release lane or one whose lane is not known.
+const jobSlug = (ctx) => {
   const slug = typeof ctx?.featureDir === 'string' && ctx.featureDir ? path.basename(ctx.featureDir) : '';
-  return Boolean(slug) && OWN_HOTFIX.test(branch) && branch === `hotfix/${slug}`;
+  return /^[A-Za-z0-9][\w.-]*$/.test(slug) ? slug : '';
 };
+const ownHotfix = (branch, ctx) => {
+  const slug = jobSlug(ctx);
+  return ctx?.lane === 'hotfix' && Boolean(slug) && branch === `hotfix/${slug}`;
+};
+/** A hotfix lane job's branch is hotfix/<slug> and nothing else: any other name it would make is not its own. */
+const notHotfixOwn = (branch, ctx) => ctx?.lane === 'hotfix' && !ownHotfix(branch, ctx);
 /** A branch no job may make or push to: PROTECTED, except the job's own hotfix branch. */
 const isProtected = (branch, ctx) => PROTECTED.test(branch) && !ownHotfix(branch, ctx);
 const PUSH_STOP_LONG = ['all', 'mirror', 'tags', 'prune', 'delete', 'follow-tags', 'force', 'force-with-lease', 'force-if-includes', 'repo', 'receive-pack', 'exec', 'signed'];
@@ -2086,10 +2094,12 @@ function orgBranchForm(rest, ctx) {
 
 // Before the job's worktree is made git shows no branch of the job's: then the branch named by the job's slug, under one of
 // the workflow's kinds, is the one it will make (Nov 23). Once git shows one, that is the job's and no other.
+// By the job's lane (ctx.lane, lib/lane.js): a hotfix lane job's is hotfix/<slug> only; any other job's never a hotfix/ one.
 function plannedBranch(branch, ctx) {
-  const slug = typeof ctx.featureDir === 'string' && ctx.featureDir ? path.basename(ctx.featureDir) : '';
+  const slug = jobSlug(ctx);
   if (!slug || (ctx.branches ?? []).length) return false;
-  return ['feature', 'fix', 'hotfix', 'chore', 'docs', 'refactor', 'perf', 'test', 'ci'].some((kind) => branch === `${kind}/${slug}`);
+  if (ctx.lane === 'hotfix') return branch === `hotfix/${slug}`;
+  return ['feature', 'fix', 'chore', 'docs', 'refactor', 'perf', 'test', 'ci'].some((kind) => branch === `${kind}/${slug}`);
 }
 
 // ---------- git ----------

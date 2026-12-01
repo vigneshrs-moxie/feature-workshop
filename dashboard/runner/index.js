@@ -414,7 +414,11 @@ export async function createRunner(config) {
     // The files the profile copies from the main checkout into a worktree (filesToCopy), {app} filled.
     const rules = tryItRules(profile);
     const filesToCopy = rules.files.flatMap((r) => rules.appDirs.map((app) => ({ from: path.normalize(fillPattern(r.from, { app }).replace(/^\/+/, '')), to: path.normalize(fillPattern(r.to, { app }).replace(/^\/+/, '')) })));
+    // The job's lane as Starbase recorded it at the start (lib/lane.js), never options.json (the job can write that): only a
+    // hotfix lane job may make or push its own hotfix/<slug>. Not recorded (an older job): not known, and hotfix/ stays protected.
+    const savedLane = (await state.sessionFor(run.featureDir).catch(() => null))?.lane;
     return {
+      lane: savedLane === 'hotfix' || savedLane === 'release' ? savedLane : null,
       worktrees, featureDir: run.featureDir, specDirs, cwd: run.cwd, forkRemote: stackRules(profile).fork,
       remoteUrl: facts.remoteUrl, currentBranch: facts.currentBranch, branches, stateDir: state.dir, apiPort: PORT,
       // Read without a question, never changed: the repository's own checkout and the session's read folders (C5).
@@ -558,7 +562,7 @@ export async function createRunner(config) {
   // The installed skills must know the locked workspace too (lib/skill-check.js hasLockRule): with older ones a job runs as today.
   const locksNewJobs = async () => lockedStarts?.platform === 'darwin' && (await state.getSettings()).workflow.autoLock !== false && (await checkSkill()).locked === true;
   /** Makes a new job's worktree, branch and org branch (lib/auto-worktree.js). A failure is the start's, in words. */
-  async function makeWorkspace({ repo, slug, featureDir, branch }) {
+  async function makeWorkspace({ repo, slug, featureDir, branch, lane = null }) {
     let made;
     try {
       const hit = await local.registry?.profileFor(repo).catch(() => null);
@@ -568,7 +572,7 @@ export async function createRunner(config) {
       const { orgRemote, orgRepo } = orgOf(profile, await autoGitFacts({ cwd: repo, exec: gitStdout }));
       if (!orgRemote || !orgRepo) throw new Error(`${path.basename(repo)} has no org remote on GitHub that ${PRODUCT} knows. To start it without one, turn off "Run Auto jobs in a locked workspace" in Settings, Workflow.`);
       const workspace = await makeAutoWorktree({
-        repo, slug, branch, orgRemote, orgRepo, profileWorktree: placeFor(slug), gh: lockedStarts.gh,
+        repo, slug, branch, lane, orgRemote, orgRepo, profileWorktree: placeFor(slug), gh: lockedStarts.gh,
         otherWorktrees: (await features()).filter((x) => x.dir !== featureDir).map((x) => placeFor(path.basename(x.dir))),
       });
       made = { workspace, orgRemote, orgRepo };
@@ -3851,7 +3855,7 @@ export async function createRunner(config) {
         // try takes up the worktree that is there.
         const inherits = internal.lockedBefore === true;
         if (inherits && (!lockedStarts || sessionId)) throw new HttpError(409, `This job ran in a locked workspace, and ${PRODUCT} can't start it again in one here, so it was not started again unlocked.`, { code: 'no-workspace' });
-        const lock = (inherits || (inAuto && await locksNewJobs())) && !sessionId ? await makeWorkspace({ repo: repo.path, slug, featureDir, branch }) : null;
+        const lock = (inherits || (inAuto && await locksNewJobs())) && !sessionId ? await makeWorkspace({ repo: repo.path, slug, featureDir, branch, lane: lane.lane }) : null;
         if (lock) cwd = lock.workspace.worktree;
         // The folder, before anything is written for it, and only if nobody else has made it since its name was picked (a
         // terminal's /feature, another copy of Starbase): theirs is never written in. A restart's is its own (lib/restart.js).
@@ -3888,6 +3892,8 @@ export async function createRunner(config) {
           if (read?.md) {
             try { await fsp.mkdir(featureDir, { recursive: true }); await writeFileAtomic(path.join(featureDir, TICKET_FILE), read.md, { mode: 0o600 }); detailsRead = true; } catch { /* the job starts without it */ }
           }
+          // The lane decided above, in Starbase's own record too (Auto's rules read it there: lib/auto-rules.js ctx.lane).
+          try { await state.setSession(featureDir, { lane: lane.lane }); } catch { /* not known: Auto keeps hotfix/ protected */ }
           // Who filed it and when, for the job page: kept in Starbase's own record, never in the job folder.
           if (read?.facts) {
             try { await state.setSession(featureDir, { ticketFacts: read.facts }); } catch { /* the page shows them as not known */ }
