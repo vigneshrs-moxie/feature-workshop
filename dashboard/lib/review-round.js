@@ -520,10 +520,10 @@ export function foremanMessage(round, { route = [], checks = [], what = 'fix', b
   const items = round.items.filter((i) => i.included && i.added && !['fixed', 'answered', 'wont_change'].includes(i.state));
   const out = [];
   if (what === 'sync') {
-    out.push(`${label} conflicts with ${base}. Bring ${base} into this branch with the ship skill's "Sync" procedure (skills/ship/staging-conflicts.md): merge ${base} in, never rebase, resolve each conflict, run the checks, and commit the merge. Don't push: that waits for Send back, like a review round.`);
+    out.push(`${label} conflicts with ${base}. Bring ${base} into this branch with the orbit-ship skill's "Sync" procedure (skills/orbit-ship/staging-conflicts.md): merge ${base} in, never rebase, resolve each conflict, run the checks, and commit the merge. Don't push: that waits for Send back, like a review round.`);
   } else {
     const intro = what === 'checks' ? `A check failed on ${label} after round ${round.round} went back.` : what === 'more' ? `New items joined round ${round.round} on ${label}.` : `${who} asked for changes on ${label}: this is round ${round.round}.`;
-    out.push(`${intro} Work through the items below on this branch (skills/ship/review-rounds.md has the steps and the reply style).`);
+    out.push(`${intro} Work through the items below on this branch (skills/orbit-ship/review-rounds.md has the steps and the reply style).`);
   }
   if (round.note) out.push(`A note from the person: ${clean(round.note)}`);
   if (what !== 'sync') {
@@ -651,7 +651,7 @@ export function sendPlan(round, ctx = {}, { route = [] } = {}) {
 
 export const followUpTitle = (round, route = []) => `Follow-up for ${nameFor(round.reviewer, route)}’s review on ${round.prLabel ?? `PR #${round.pr}`}`;
 
-/** The follow-up PR #1's body (skills/ship/pr-body.md "Follow-up PR #1"). commits: [{ sha, subject }]. */
+/** The follow-up PR #1's body (skills/orbit-ship/pr-body.md "Follow-up PR #1"). commits: [{ sha, subject }]. */
 export function followUpBody(round, { route = [], commits = [], prUrl = null, decisions = null } = {}) {
   const who = nameFor(round.reviewer, route);
   const label = round.prLabel ?? `PR #${round.pr}`;

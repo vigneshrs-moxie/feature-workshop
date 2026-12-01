@@ -16,7 +16,7 @@ kinds:
   bug: fix
 worktree: "../orbit-{slug}"
 
-# Fork branch, then the same-named org branch, then staging, then main (skills/ship/SKILL.md).
+# Fork branch, then the same-named org branch, then staging, then main (skills/orbit-ship/SKILL.md).
 # In the brackets: who reviews and who merges each one (review rounds, lib/review-round.js reads
 # them): "<who> reviews it", "<who> reviews and merges it", "<who> merges it", "you may merge it",
 # and "@login" after a name for that person's GitHub login.
@@ -86,10 +86,10 @@ How work is done in Orbit, for the app and for people reading this.
   `feature/<that name>`, or `fix/<that name>` for a bug, with the same name in the fork and the org.
   Its worktree is the folder `orbit-<that name>` next to your main checkout.
 - **Pull requests** go from your fork's branch to the org branch of the same name (PR #1), then to
-  `staging` (PR #2), then `staging` to `main` (PR #3). `skills/ship/SKILL.md` has the details.
+  `staging` (PR #2), then `staging` to `main` (PR #3). `skills/orbit-ship/SKILL.md` has the details.
 - **Who reviews and merges.** You review and merge PR #1. Raj reviews PR #2 and merges it; when he
   asks for changes, the fix goes to your fork, then by a follow-up PR #1 onto the moxie branch, and
-  he is asked again (`skills/ship/review-rounds.md`). The release owner reviews and merges PR #3.
+  he is asked again (`skills/orbit-ship/review-rounds.md`). The release owner reviews and merges PR #3.
 - **Try it on your computer** runs the app in `app/` on its own port from 3001 to 3099, with
   `app/.env.local` copied from your main checkout, pointed at that port and with sign-in skipped
   (`DEV_BYPASS_AUTH=true`). The app only listens on this computer.

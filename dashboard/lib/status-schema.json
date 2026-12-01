@@ -388,7 +388,7 @@
               "array",
               "null"
             ],
-            "description": "review rounds on this PR (skills/ship/review-rounds.md): the Foreman's plan and progress per round",
+            "description": "review rounds on this PR (skills/orbit-ship/review-rounds.md): the Foreman's plan and progress per round",
             "items": {
               "type": "object",
               "required": [
