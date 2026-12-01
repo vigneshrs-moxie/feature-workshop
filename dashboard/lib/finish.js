@@ -7,6 +7,10 @@
 //   pr1-merged   PR #1 merged: the work is on the org branch; from here on it waits on other people
 //   staging      PR #2 merged: QA can see it
 //   main         the release PR carried it to main
+//
+// A job in the hotfix lane (lib/lane.js; its flow lane says hotfix) skips staging: its PR #2 goes
+// into main, so that merge is "main", and "staging" counts as met too (a bot brings main back into
+// staging afterwards).
 //   marked       only Mark done counts
 //
 // Marking a job done always counts, whatever the setting. `landed` says where the work is past
@@ -79,7 +83,8 @@ export function finishLineReached(card, lane, setting) {
     },
     main: {
       hit: reached >= 4,
-      at: null,
+      // A hotfix's PR #2 went into main: its merge is when it got there. The release PR's is not known here.
+      at: lane?.hotfix && prState(lane?.pr2) === 'merged' ? lane.pr2.mergedAt ?? null : null,
     },
   };
   // A place further on counts for the ones before it (staging reached means PR #1 merged too).

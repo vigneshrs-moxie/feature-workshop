@@ -165,7 +165,7 @@ test('Nov 23 (2): the org-branch call may pick what it prints, and may come befo
 
 test('Nov 23 (2): any other branch, field or option is refused as before', () => {
   const rows = [
-    org('', { branch: 'main' }), org('', { branch: 'staging' }), org('', { branch: 'feature/orbit-471-other' }), org('', { branch: `${SLUG}` }), org('', { branch: `hotfix/${SLUG}` }),
+    org('', { branch: 'main' }), org('', { branch: 'staging' }), org('', { branch: 'feature/orbit-471-other' }), org('', { branch: `${SLUG}` }), org('', { branch: 'hotfix/orbit-471-other' }), org('', { branch: 'hotfix/shared' }),
     org(' -f force=true'), org(' --input x.json'), org(' -H "X: y"'), org(' --hostname evil.example'), org('', { sha: LATER }), org('', { sha: 'main' }),
     org(' --jq $(id)'), org(` > ${HOME}/x`),
     `gh api -X PATCH repos/moxie-org/orbit/git/refs/heads/${B} -f sha=${SHA}`, `gh api -X POST repos/moxie-org/other/git/refs -f ref=refs/heads/${B} -f sha=${SHA}`,
@@ -174,6 +174,27 @@ test('Nov 23 (2): any other branch, field or option is refused as before', () =>
   // With the job's worktree there, its branch is the one git shows and no other.
   const other = { ...made, branches: ['feature/other-name'] };
   assert.ok(/^(stop:|refused)/.test(answer(org(), ctxOf(M, other))));
+  // The job's own hotfix branch, once git shows another branch as the job's, is not its.
+  assert.ok(/^(stop:|refused)/.test(answer(org('', { branch: `hotfix/${SLUG}` }), ctxOf(M, made))));
+});
+
+// ---------- The hotfix lane (lib/lane.js): the job's own hotfix/<slug> is its branch; other hotfix/ names stay protected ----------
+
+test('hotfix lane: the job may make its own hotfix/<slug> worktree and org branch, and push it; never another hotfix/ branch', () => {
+  const H = `hotfix/${SLUG}`;
+  const hotMade = { worktrees: [W], branches: [H], setup: { worktrees: [P, W], taken: ['main', H], never: ['main'], starts: ['moxie/main'], worktreeBranches: { [W]: H } } };
+  // Before the worktree: the worktree from the org's main, and the org branch by the workflow's one gh call.
+  table([[M, `git -C ${M} worktree add -b ${H} ${W} moxie/main`, 'pass'], [M, `git -C ${M} worktree add -b ${H} ${P} ${SHA}`, 'pass']]);
+  assert.equal(answer(org('', { branch: H }), ctxOf(M)), 'ask');
+  // Its push to the fork, from its worktree.
+  assert.equal(answer(`git -C ${W} push origin ${H}`, ctxOf(W, hotMade)), 'pass');
+  assert.equal(answer(`git -C ${W} push origin ${B}`, ctxOf(W, made)), 'pass', 'as a feature branch is');
+  // Someone else's hotfix branch, or the job's slug under another word, is refused as before.
+  for (const other of ['hotfix/orbit-471-other', 'hotfix/shared', `hotfix/${SLUG}-x/y`]) {
+    assert.ok(/^(stop:|refused)/.test(answer(`git -C ${M} worktree add -b ${other} ${W} moxie/main`, ctxOf(M))), other);
+    assert.ok(/^(stop:|refused)/.test(answer(org('', { branch: other }), ctxOf(M))), other);
+  }
+  assert.ok(/^(stop:|refused)/.test(answer(`git -C ${W} push origin hotfix/orbit-471-other`, ctxOf(W, hotMade))));
 });
 
 // ---------- 3: reads that were refused ----------

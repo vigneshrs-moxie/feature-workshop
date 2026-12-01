@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-import { makeAutoWorktree, worktreePlace } from '../lib/auto-worktree.js';
+import { isJobBranch, makeAutoWorktree, worktreePlace } from '../lib/auto-worktree.js';
 import { autoVerdict } from '../lib/auto-rules.js';
 import { runGit } from '../lib/git.js';
 
@@ -248,6 +248,14 @@ test('a worktree whose .git file points somewhere else is not used, and no git r
   w.gits.length = 0;
   await assert.rejects(w.make(), /does not point at this repository/);
   assert.deepEqual(w.gits.filter((a) => a[a.indexOf('-C') + 1] === worktree), []);
+});
+
+test('the hotfix lane: the job\'s own hotfix/<slug> is a job\'s branch; any other hotfix/ name is not', () => {
+  assert.equal(isJobBranch('hotfix/orbit-12-dial-drops', ['moxie'], { slug: 'orbit-12-dial-drops' }), true);
+  assert.equal(isJobBranch('hotfix/orbit-12-dial-drops', ['moxie']), false, 'no slug: protected as before');
+  assert.equal(isJobBranch('hotfix/orbit-12-dial-drops', ['moxie'], { slug: 'orbit-13-other' }), false, 'another job\'s');
+  assert.equal(isJobBranch('hotfix/shared', ['moxie'], { slug: 'shared' }), false, 'not the shape Starbase names');
+  assert.equal(isJobBranch('fix/orbit-12-dial-drops', ['moxie'], { slug: 'orbit-12-dial-drops' }), true);
 });
 
 test('names that are never a job\'s branch, and places that are never a job\'s folder', { skip }, async () => {

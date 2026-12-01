@@ -591,7 +591,7 @@ function setupForm(words, at, main, ctx) {
     const startsFrom = (x) => (s.starts ?? []).includes(x) || (/^[0-9a-f]{40}$/.test(x) && ctx.orgShas?.[x] === true); // a commit git places on the org's main (Nov 23)
     const where = physicalPath(place, here);
     const places = (s.worktrees ?? []).map((x) => physicalPath(x, null)).filter(Boolean);
-    const never = PROTECTED.test(branch) || /^(main|master|staging|develop)$/i.test(branch) || (s.never ?? []).includes(branch);
+    const never = isProtected(branch, ctx) || /^(main|master|staging|develop)$/i.test(branch) || (s.never ?? []).includes(branch);
     if (where && places.includes(where) && startsFrom(start) && newBranch(branch) && !never && !(s.taken ?? []).includes(branch)) return true;
     return null;
   }
@@ -1111,6 +1111,15 @@ const DANGEROUS = new Set(['launchctl', 'crontab', 'at', 'osascript', 'open', 'k
 const BREW_READ = new Set(['list', 'ls', 'info', 'search', '--prefix', '--version', '--cellar', '--repository', 'config', 'doctor', 'outdated', 'deps', 'uses', 'leaves', 'desc', 'home', 'log', 'cat']);
 const GIT_READ = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'describe', 'blame', 'merge-base', 'for-each-ref', 'shortlog', 'cat-file', 'ls-tree', 'grep', 'check-ignore', 'rev-list', 'name-rev', 'cherry', 'range-diff', 'count-objects', 'whatchanged', 'help', 'version']);
 const PROTECTED = /^(main|master|staging|stage|production|prod|develop|development|trunk|release([/-].*)?|releases\/.*|hotfix\/.*)$/i;
+// A job in the hotfix lane (lib/lane.js) has its own branch hotfix/<its slug> (orbit-<n>-<title>, the shape Starbase names
+// it): that one is the job's, not protected. Every other hotfix/ name (someone's shared branch) stays protected.
+const OWN_HOTFIX = /^hotfix\/[a-z]+-\d+(?:-[a-z0-9]+)*$/;
+const ownHotfix = (branch, ctx) => {
+  const slug = typeof ctx?.featureDir === 'string' && ctx.featureDir ? path.basename(ctx.featureDir) : '';
+  return Boolean(slug) && OWN_HOTFIX.test(branch) && branch === `hotfix/${slug}`;
+};
+/** A branch no job may make or push to: PROTECTED, except the job's own hotfix branch. */
+const isProtected = (branch, ctx) => PROTECTED.test(branch) && !ownHotfix(branch, ctx);
 const PUSH_STOP_LONG = ['all', 'mirror', 'tags', 'prune', 'delete', 'follow-tags', 'force', 'force-with-lease', 'force-if-includes', 'repo', 'receive-pack', 'exec', 'signed'];
 const GH_OK = { pr: ['view', 'list', 'status', 'checks', 'diff', 'create', 'checkout'], issue: ['view', 'list', 'status'], repo: ['view'], run: ['view', 'list', 'watch'], release: ['view', 'list'], auth: ['status'], workflow: ['view', 'list'], search: null, status: null };
 
@@ -2070,7 +2079,7 @@ function orgBranchForm(rest, ctx) {
   if (pairs.length !== 2 || pairs.map(([k]) => k).sort().join() !== 'ref,sha') return null;
   const f = Object.fromEntries(pairs);
   const branch = /^refs\/heads\/([\w./-]+)$/.exec(f.ref)?.[1];
-  if (!branch || branch.includes('..') || PROTECTED.test(branch) || !((ctx.branches ?? []).includes(branch) || plannedBranch(branch, ctx))) return null;
+  if (!branch || branch.includes('..') || isProtected(branch, ctx) || !((ctx.branches ?? []).includes(branch) || plannedBranch(branch, ctx))) return null;
   if (!/^[0-9a-f]{40}$/.test(f.sha)) return null;
   return { branch, sha: f.sha };
 }
@@ -2080,7 +2089,7 @@ function orgBranchForm(rest, ctx) {
 function plannedBranch(branch, ctx) {
   const slug = typeof ctx.featureDir === 'string' && ctx.featureDir ? path.basename(ctx.featureDir) : '';
   if (!slug || (ctx.branches ?? []).length) return false;
-  return ['feature', 'fix', 'chore', 'docs', 'refactor', 'perf', 'test', 'ci'].some((kind) => branch === `${kind}/${slug}`);
+  return ['feature', 'fix', 'hotfix', 'chore', 'docs', 'refactor', 'perf', 'test', 'ci'].some((kind) => branch === `${kind}/${slug}`);
 }
 
 // ---------- git ----------
@@ -2379,7 +2388,7 @@ function pushStops(sargs, eff, ctx) {
   const tree = eff ? (ctx.worktrees ?? []).map((w) => [w, physicalPath(w, null)]).filter(([, p]) => p && isInside(eff, p)).sort((x, y) => y[1].length - x[1].length)[0] : null;
   const treeBranch = tree ? branchOf[tree[0]] : undefined;
   const hereOwn = typeof treeBranch === 'string'
-    ? own.includes(treeBranch) && !PROTECTED.test(treeBranch)
+    ? own.includes(treeBranch) && !isProtected(treeBranch, ctx)
     : typeof ctx.currentBranch === 'string' && own.includes(ctx.currentBranch) && Boolean(there) && isInside(eff, there);
   if (!refspecs.length && !hereOwn) return true;
   const strip = (r) => r.replace(/^refs\/heads\//, '');
@@ -2391,7 +2400,7 @@ function pushStops(sargs, eff, ctx) {
     const landing = dst ?? strip(src);
     if (colon < 0 && (src === 'HEAD' || src === '@')) { if (!hereOwn) return true; continue; }
     if (/^refs\//.test(landing)) return true; // tags and other refs
-    if (PROTECTED.test(landing) || !own.includes(landing)) return true;
+    if (isProtected(landing, ctx) || !own.includes(landing)) return true;
   }
   return false;
 }

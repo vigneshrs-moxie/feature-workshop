@@ -2081,7 +2081,7 @@ export async function createRunner(config) {
       for (const r of (await local.registry?.listRepos().catch(() => [])) ?? []) {
         if (!r.ok) continue;
         const hit = await local.registry.profileFor(r.path).catch(() => null);
-        if (hit?.ok) out.push({ name: hit.profile.name ?? r.name, prRoute: hit.profile.prRoute ?? null });
+        if (hit?.ok) out.push({ name: hit.profile.name ?? r.name, prRoute: hit.profile.prRoute ?? null, hotfixRoute: hit.profile.hotfixRoute ?? null });
       }
       return out;
     },

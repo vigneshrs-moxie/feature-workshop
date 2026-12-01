@@ -155,6 +155,17 @@ export function parseRoute(lines, { twoStep = true } = {}) {
   return out.sort((a, b) => a.pr - b.pr);
 }
 
+/**
+ * The route a job's PRs follow: the profile's hotfixRoute for a job in the hotfix lane (lib/lane.js: its flow lane says
+ * hotfix, from its hotfix/ branch) when the profile has one, else its prRoute (release: parseRoute's of prRoute, when
+ * the caller has it already).
+ */
+export function routeForLane(profile, lane, { twoStep = true, release = null } = {}) {
+  const hotfix = lane?.hotfix === true || /^hotfix\//.test(String(lane?.branch ?? ''));
+  if (hotfix && Array.isArray(profile?.hotfixRoute) && profile.hotfixRoute.length) return parseRoute(profile.hotfixRoute, { twoStep });
+  return release ?? parseRoute(profile?.prRoute, { twoStep });
+}
+
 /** The route's step for PR #n (or one with nobody named). */
 export const routeStep = (route, n) => route.find((s) => s.pr === n) ?? { pr: n, words: null, from: null, into: null, reviewer: null, merger: null, youMayMerge: true, squash: false };
 
@@ -919,21 +930,24 @@ const whoWords = (p, { merges = false, youMay = false } = {}) => (p ? (p.you ? '
 
 /**
  * Who reviews and merges each pull request, for Settings → Workflow: each repository's route from
- * its profile, in words. routes(): [{ name, prRoute }]. named: false when the profile has no route
- * (then it is the usual one with nobody named).
+ * its profile, in words. routes(): [{ name, prRoute, hotfixRoute }]. named: false when the profile has no route
+ * (then it is the usual one with nobody named). lane: 'release', or 'hotfix' for the profile's hotfixRoute (lib/lane.js),
+ * listed after its repository's release route and only when the profile has one.
  */
 export async function routesView(routes) {
   let list = [];
   try { list = (await routes?.()) ?? []; } catch { list = []; }
-  return list.map((r) => ({
-    name: String(r?.name ?? 'A repository'),
-    named: Array.isArray(r?.prRoute) && r.prRoute.length > 0,
-    steps: parseRoute(r?.prRoute).map((s) => ({
-      pr: s.pr, from: s.from, into: s.into,
-      reviews: whoWords(s.reviewer),
-      merges: whoWords(s.merger, { merges: true, youMay: s.youMayMerge }),
-    })),
+  const stepsOf = (lines) => parseRoute(lines).map((s) => ({
+    pr: s.pr, from: s.from, into: s.into,
+    reviews: whoWords(s.reviewer),
+    merges: whoWords(s.merger, { merges: true, youMay: s.youMayMerge }),
   }));
+  return list.flatMap((r) => {
+    const name = String(r?.name ?? 'A repository');
+    const out = [{ name, lane: 'release', named: Array.isArray(r?.prRoute) && r.prRoute.length > 0, steps: stepsOf(r?.prRoute) }];
+    if (Array.isArray(r?.hotfixRoute) && r.hotfixRoute.length) out.push({ name: `${name}: hotfix lane`, lane: 'hotfix', named: true, steps: stepsOf(r.hotfixRoute) });
+    return out;
+  });
 }
 
 // ---------- The runner's half: createReviewRounds ----------
@@ -1104,7 +1118,7 @@ export function createReviewRounds(deps) {
     const lock = deps.lockFor?.(f.dir) ?? null;
     const view = reviewView({
       job: { slug: f.slug, title: f.title, ticket: f.ticket ?? null }, pr: prForView(pr, { routeNumber: routeOfPr(fx, pr.number), label: labelOf(fx, pr.number) }),
-      round, route: fx.route, runActive, lock, now: now(), approvalReset: Boolean(mem.resetAt), remindedAt: mem.remindedAt ?? null, stagingNext: pr.base === 'staging' ? 'staging QA, then PR #3 with the release' : null,
+      round, route: fx.route, runActive, lock, now: now(), approvalReset: Boolean(mem.resetAt), remindedAt: mem.remindedAt ?? null, stagingNext: pr.base === 'staging' ? 'staging QA, then PR #3 with the release' : pr.base === 'main' && fx.lane?.hotfix ? 'a bot brings main back into staging' : null,
       ...ctx,
     });
     if (!view?.state) { views.delete(slug); deps.driver?.dropRoundCard?.(f.dir, 'resolved'); return publish(slug, null); }
@@ -1217,11 +1231,14 @@ export function createReviewRounds(deps) {
       if (!r.prsKnown || !repo) continue;
       const twoStep = Boolean(r.org && r.fork);
       const profile = await deps.profileFor?.(r.repo).catch(() => null);
-      const route = parseRoute(profile?.prRoute, { twoStep });
+      const releaseRoute = parseRoute(profile?.prRoute, { twoStep });
       const mine = [r.fork?.slug?.split('/')[0], ...(Array.isArray(me) ? me : [me])].filter(Boolean);
       for (const lane of r.lanes ?? []) {
         const f = jobs.find((j) => j.slug === lane.slug);
         if (!f || f.closed || f.guess) continue;
+        // A job in the hotfix lane (lib/lane.js; the flow lane says so from its hotfix/ branch): the profile's hotfixRoute,
+        // whose PR #2 goes into main.
+        const route = routeForLane(profile, lane, { twoStep, release: releaseRoute });
         const fx = facts.get(f.slug) ?? { prs: new Map() };
         Object.assign(fx, { f, lane, repo, route, twoStep, org: r.org?.remote ?? null, fork: r.fork?.remote ?? null, forkOwner: r.fork?.slug?.split('/')[0] ?? null, base: r.main?.ref?.split('/').slice(1).join('/') ?? 'main', checks: Array.isArray(profile?.checks) ? profile.checks : [] });
         facts.set(f.slug, fx);

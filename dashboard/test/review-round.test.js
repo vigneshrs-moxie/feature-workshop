@@ -56,7 +56,7 @@ test('routesView: who reviews and merges each PR, per repository, in words for S
     { name: 'Orbit', prRoute: ['PR #1: your fork into moxie (you review and merge it)', 'PR #2: moxie into staging (Raj @raj-moxie reviews and merges it)', 'PR #3: staging into main (the release owner reviews and merges it)'] },
     { name: 'Plain', prRoute: null },
   ]);
-  assert.deepEqual(views[0], { name: 'Orbit', named: true, steps: [
+  assert.deepEqual(views[0], { name: 'Orbit', lane: 'release', named: true, steps: [
     { pr: 1, from: 'your fork', into: 'moxie', reviews: 'You', merges: 'You' },
     { pr: 2, from: 'moxie', into: 'staging', reviews: 'Raj', merges: 'Raj' },
     { pr: 3, from: 'staging', into: 'main', reviews: 'the release owner', merges: 'the release owner' },
@@ -65,6 +65,27 @@ test('routesView: who reviews and merges each PR, per repository, in words for S
   assert.deepEqual(views[1].steps.map((s) => [s.pr, s.reviews, s.merges]), [[1, 'You', 'You'], [2, 'Not named', 'You']]);
   assert.deepEqual(await routesView(async () => { throw new Error('no registry'); }), []);
   assert.deepEqual(await routesView(undefined), []);
+});
+
+test('routes: Orbit’s profile, its release lane (you merge PR #2 into staging) and its hotfix lane (PR #2 into main)', async () => {
+  const { loadProfile } = await import('../lib/profile.js');
+  const { routeForLane } = await import('../lib/review-round.js');
+  const p = (await loadProfile(new URL('../profiles/orbit.md', import.meta.url).pathname)).profile;
+  const release = parseRoute(p.prRoute);
+  assert.deepEqual(release.map((s) => [s.pr, s.into, s.reviewer?.name ?? null, s.merger?.name ?? null, s.youMayMerge]),
+    [[1, 'the same-named branch on moxie', 'you', 'you', true], [2, 'staging', null, 'you', true], [3, 'main', 'the release owner', 'the release owner', false]]);
+  const hotfix = parseRoute(p.hotfixRoute);
+  assert.deepEqual(hotfix.map((s) => [s.pr, s.into, s.reviewer?.name ?? null, s.merger?.name ?? null, s.youMayMerge]),
+    [[1, 'the same-named hotfix branch on moxie', 'you', 'you', true], [2, 'main', null, 'you', true]]);
+  // A job's lane picks its route: the flow lane's hotfix flag, or its hotfix/ branch.
+  assert.deepEqual(routeForLane(p, { hotfix: true }), hotfix);
+  assert.deepEqual(routeForLane(p, { branch: 'hotfix/orbit-9-x' }), hotfix);
+  assert.deepEqual(routeForLane(p, { branch: 'fix/orbit-9-x', hotfix: false }), release);
+  assert.deepEqual(routeForLane({ prRoute: p.prRoute }, { hotfix: true }), release, 'no hotfixRoute: the release route');
+  // Settings → Workflow lists both, the hotfix lane after its repository's release route.
+  const views = await routesView(async () => [{ name: 'Orbit', prRoute: p.prRoute, hotfixRoute: p.hotfixRoute }]);
+  assert.deepEqual(views.map((v) => [v.name, v.lane]), [['Orbit', 'release'], ['Orbit: hotfix lane', 'hotfix']]);
+  assert.deepEqual(views[1].steps.map((s) => [s.pr, s.into, s.reviews, s.merges]), [[1, 'the same-named hotfix branch on moxie', 'You', 'You'], [2, 'main', 'Not named', 'You']]);
 });
 
 test('a comment’s kind, as a first guess: a question asks for an answer, a nit says nit, the rest are changes', () => {

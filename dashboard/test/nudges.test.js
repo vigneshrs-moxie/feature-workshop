@@ -122,3 +122,20 @@ test('a new round on the map: status.json’s last-round PR #2 is not this round
   // Without the mark the record still counts (older jobs GitHub's read does not return).
   assert.deepEqual(ids(nudgesFor(card({ stage: 'pr2', prs }), lane('org', pr(141, 'merged'), null), { finishLine: 'main' })), []);
 });
+
+test('the hotfix lane: PR #2 is opened into main after the preview, and once open the one nudge is to merge it yourself', () => {
+  const hot = (position, pr1, pr2) => ({ ...lane(position, pr1, pr2), hotfix: true });
+  const open = nudgesFor(card({ stage: 'pr2' }), hot('org', pr(141, 'merged'), null), { finishLine: 'main' });
+  assert.deepEqual(ids(open), ['pr2-open']);
+  assert.equal(open[0].title, 'Open PR #2 into main?');
+  assert.match(open[0].text, /Vercel preview/);
+  assert.match(open[0].action.send, /org hotfix branch → main\) with the hotfix PR template/);
+  assert.doesNotMatch(open[0].action.send, /staging/);
+  for (const review of [null, 'review_required', 'approved', 'changes_requested']) {
+    const got = nudgesFor(card({ stage: 'pr2' }), hot('org', pr(141, 'merged'), pr(142, 'open', { review })), { finishLine: 'main' });
+    assert.deepEqual(ids(got), ['pr2-merge'], String(review));
+    assert.equal(got[0].title, 'Merge PR #2 into main on GitHub');
+    assert.equal(got[0].link, URL2);
+    assert.doesNotMatch(got[0].text, /Raj/);
+  }
+});

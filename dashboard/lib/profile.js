@@ -261,6 +261,8 @@ const KNOWN = {
     },
   },
   prRoute: { check: (v, say) => lines(v, say, 'must be a list of steps, one “- ” line each.') },
+  // The hotfix lane's route (lib/lane.js), written as prRoute is: its PR #2 goes into main.
+  hotfixRoute: { check: (v, say) => lines(v, say, 'must be a list of steps, one “- ” line each.') },
   riskFloors: {
     each: {
       path: { required: true, check: (v, say) => text(v) || say('must name the files it covers, like app/prisma/**.') },

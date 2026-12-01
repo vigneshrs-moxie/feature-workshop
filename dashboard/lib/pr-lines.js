@@ -29,7 +29,7 @@
 // GithubRead { at (the last read that worked), triedAt, reading, problem (in words), run (the line to run) }
 
 import { createHash } from 'node:crypto';
-import { PR2_OPEN_SENTENCE, PR2_REVIEW_SENTENCE, nudgesFor } from './nudges.js';
+import { PR2_HOTFIX_OPEN_SENTENCE, PR2_OPEN_SENTENCE, PR2_REVIEW_SENTENCE, nudgesFor } from './nudges.js';
 import { PRODUCT } from './brand.js';
 
 /** The page's opening reads GitHub when the last read is older than this. */
@@ -61,7 +61,9 @@ export const PR_SENTENCES = Object.freeze({
   'push-update': (x) => `Please push ${x.branch} to ${x.fork} as it is now: ${plural(x.count, 'commit')} PR #1${x.number ? ` (#${x.number})` : ''} doesn’t have yet, ending at ${x.head}. Push exactly that commit: \`${pushCommand(x)}\`. Only this push: nothing else goes to GitHub.`,
   // Task 21: the same push once the Foreman has fixed review comments (the replies are his to copy or post).
   'push-fixes': (x) => `Please push the fixes for the review comments: ${x.branch} to ${x.fork} as it is now, ${plural(x.count, 'commit')} PR #1${x.number ? ` (#${x.number})` : ''} doesn’t have yet, ending at ${x.head}. Push exactly that commit: \`${pushCommand(x)}\`. Only this push: don’t reply or resolve anything on GitHub, and nothing else goes to GitHub.`,
-  'open-pr2': (x) => `${PR2_OPEN_SENTENCE} From ${x.branch} into staging on ${x.org}, titled "${x.title}". Only this PR: no reviewer yet, and nothing else goes to GitHub.`,
+  'open-pr2': (x) => (x.hotfix
+    ? `${PR2_HOTFIX_OPEN_SENTENCE} From ${x.branch} into main on ${x.org}, titled "${x.title}". Only this PR: nothing else goes to GitHub.`
+    : `${PR2_OPEN_SENTENCE} From ${x.branch} into staging on ${x.org}, titled "${x.title}". Only this PR: no reviewer yet, and nothing else goes to GitHub.`),
   'request-review': () => PR2_REVIEW_SENTENCE,
 });
 /** The nudge each PR #2 action stands for: once sent, the Desk doesn't ask again (sentNudges). */
@@ -150,7 +152,9 @@ export function prLines(facts = {}) {
   const nudgeIds = (s) => new Set(lane ? nudgesFor(card, lane, { sent: s, inRound }).map((x) => x.id) : []);
   const offered = nudgeIds(sent);
   const offeredUnsent = nudgeIds([]);
-  const x = { branch, fork, forkOwner, org, title, orgBranch: Boolean(lane?.orgBranch), head: short(push?.head), headFull: push?.head ?? null, count: push?.count ?? 0 };
+  // The hotfix lane (lib/lane.js): PR #2 goes into main.
+  const hotfix = lane?.hotfix === true;
+  const x = { branch, fork, forkOwner, org, title, hotfix, orgBranch: Boolean(lane?.orgBranch), head: short(push?.head), headFull: push?.head ?? null, count: push?.count ?? 0 };
   const unlessCovered = (what) => (covered ? [] : [askAgain(what)]);
 
   /** PR #1's candidate action (before GitHub's state, the fork and what was sent are weighed), or a why. */
@@ -179,7 +183,10 @@ export function prLines(facts = {}) {
   function second() {
     const pick = (id, nudge, make) => (offered.has(nudge) ? { next: make() } : offeredUnsent.has(nudge) ? { why: 'Sent to the Foreman' } : null);
     const t2 = p1.title ?? title;
-    return pick('open-pr2', 'pr2-open', () => action('open-pr2', { ...x, title: t2 }, [`Opens PR #2: ${branch} on ${org} → staging`, `Title: ${t2}`, 'Pushes nothing: PR #2 carries what PR #1 merged.', askAgain('opens the PR')]))
+    const opens = hotfix
+      ? [`Opens PR #2: ${branch} on ${org} → main, with the hotfix template`, `Title: ${t2}`, 'Pushes nothing: PR #2 carries what PR #1 merged.', 'Only once you tried the fix on the org branch’s Vercel preview.', askAgain('opens the PR')]
+      : [`Opens PR #2: ${branch} on ${org} → staging`, `Title: ${t2}`, 'Pushes nothing: PR #2 carries what PR #1 merged.', askAgain('opens the PR')];
+    return pick('open-pr2', 'pr2-open', () => action('open-pr2', { ...x, title: t2 }, opens))
       ?? pick('request-review', 'pr2-review', () => action('request-review', x, [`Asks Raj to review PR #2${p2.number ? ` (#${p2.number})` : ''}.`, 'Pushes nothing.']))
       ?? { why: p2.state === 'not-started' && p1.state !== 'merged' ? 'after PR #1 is merged' : null };
   }
@@ -210,7 +217,8 @@ export function prLines(facts = {}) {
     const at = row.state === 'merged' ? lp?.mergedAt ?? null : row.state === 'open' || row.state === 'draft' ? lp?.createdAt ?? row.openedAt ?? null : null;
     const out = { n, number: row.number ?? null, url: row.url ?? null, title: row.title ?? null, state: row.state ?? 'not-started', word: prWord(row), at, next: null, why: null, comments: countsOf(n) };
     // A PR not open yet that waits for the one before says so, wherever the page is.
-    const waits = out.state === 'not-started' && n > 1 && byN(n - 1).state !== 'merged' ? `after PR #${n - 1} is merged` : null;
+    const waits = n === 3 && hotfix && out.state === 'not-started' ? 'None: a hotfix goes straight into main'
+      : out.state === 'not-started' && n > 1 && byN(n - 1).state !== 'merged' ? `after PR #${n - 1} is merged` : null;
     if (n === 3 || quiet) { out.why = waits; return out; }
     const c = round?.ready && row.number && round.number === row.number ? sendBack(row) : n === 1 ? first() : second();
     if (!c.next) { out.why = c.why ?? null; return out; }

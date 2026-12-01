@@ -435,3 +435,18 @@ test('pr lines (Phase 4): a job with no branch yet says so on PR #1', async () =
   assert.equal(NO_BRANCH, l.why);
   assert.equal(line(facts({ push: null }), 1).why, null, 'unknown: nothing said');
 });
+
+test('pr lines: a hotfix job’s PR #2 opens into main with the hotfix template, after the preview; it has no PR #3', () => {
+  const HOT = 'hotfix/orbit-9-damage-list';
+  const list = [{ ...gh(247, HOT, 'MERGED', { mergedAt: '2026-11-14T14:02:00Z' }), headRefName: HOT, headRepositoryOwner: { login: 'you' } }];
+  const lane = laneOf({ slug: 'x', title: 'X' }, { branch: HOT, fork: { exists: true, ahead: 0, behind: 0 }, org: { exists: true } }, { org: { slug: ORG.slug }, fork: { owner: 'you' }, staging: { ref: 'moxie/staging' }, prs: list.map(prOf), inMain: {} });
+  assert.equal(lane.hotfix, true);
+  const f = { ...facts({ stage: 'pr2', status: [{ number: 1, state: 'merged' }], push: { pushed: true, head: TWO[0].sha, count: 0, commits: [], behind: 0 } }), lane, rows: prRows([{ number: 1, state: 'merged' }], lane) };
+  const l2 = line(f, 2);
+  assert.equal(l2.next.id, 'open-pr2');
+  assert.equal(l2.next.says[0], `Opens PR #2: ${HOT} on acme/portal → main, with the hotfix template`);
+  assert.ok(l2.next.says.includes('Only once you tried the fix on the org branch’s Vercel preview.'));
+  assert.match(l2.next.sends, /^Please open PR #2 \(org hotfix branch → main\) with the hotfix PR template.* From hotfix\/orbit-9-damage-list into main on acme\/portal/);
+  assert.doesNotMatch(l2.next.sends, /staging/);
+  assert.equal(line(f, 3).why, 'None: a hotfix goes straight into main');
+});

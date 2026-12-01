@@ -8,7 +8,9 @@
 //
 // Where a job is comes from its PRs, not from git ancestry: PRs are squash-merged, so a branch's
 // own commits never show up in staging. "In staging" = its PR into staging merged; "in main" = that
-// PR's merge commit is in the org's main. The counts (ahead/behind main and staging, unpushed,
+// PR's merge commit is in the org's main. A job in the hotfix lane (lib/lane.js: its branch starts
+// with hotfix/) skips staging: its PR #2 goes from the org hotfix branch into main, and "in main" is
+// that PR merged (a bot brings main back into staging afterwards). The counts (ahead/behind main and staging, unpushed,
 // uncommitted) come from local git, after a fetch.
 //
 //   gatherRepo()   the facts for one repo: git (read-only; `fetch` also runs git fetch --prune of
@@ -207,10 +209,12 @@ export function laneOf(job, jf, repoFacts) {
   const fromFork = (p) => !forkOwner || p.headOwner === forkOwner || p.headOwner !== repoFacts.org?.slug?.split('/')[0];
   const hasStaging = Boolean(repoFacts.staging);
   const twoStep = Boolean(repoFacts.org && repoFacts.fork); // fork → org branch → staging
+  // The hotfix lane: its PR #2 goes into main, never into staging.
+  const hotfix = /^hotfix\//.test(jf?.branch ?? job.branch ?? '');
   const pr1 = twoStep ? pickPr(prs.filter((p) => p.base === jf?.branch && fromFork(p))) : null;
-  const toStaging = hasStaging ? pickPr(prs.filter((p) => p.base === 'staging')) : null;
+  const toStaging = hasStaging && !hotfix ? pickPr(prs.filter((p) => p.base === 'staging')) : null;
   const toMain = pickPr(prs.filter((p) => p.base === 'main'));
-  let pr2 = toStaging ?? (!hasStaging ? toMain : null);
+  let pr2 = hotfix ? toMain : toStaging ?? (!hasStaging ? toMain : null);
   // A new round of work: a PR #1 opened after the last merge into staging. That merge was an earlier
   // round's; this round hasn't reached staging yet, so it isn't the arrow's PR now. Judged by time (a
   // sync PR #1 opened before that merge can carry a higher number, Nov 18); by number when a date is missing.
@@ -228,7 +232,7 @@ export function laneOf(job, jf, repoFacts) {
   else {
     if (hasStaging && toStaging?.state === 'merged') position = 'staging';
     if (hasStaging && toStaging?.state === 'merged' && toStaging.mergeCommit && repoFacts.inMain?.[toStaging.mergeCommit]) position = 'main';
-    if (!hasStaging && toMain?.state === 'merged') position = 'main';
+    if ((!hasStaging || hotfix) && toMain?.state === 'merged') position = 'main';
   }
   return {
     slug: job.slug, title: job.title ?? null, branch: jf?.branch ?? job.branch ?? null, worktree: jf?.worktree ?? null,
@@ -237,6 +241,8 @@ export function laneOf(job, jf, repoFacts) {
     unpushed: jf?.fork?.exists ? jf.fork.ahead ?? 0 : null, forkBehind: jf?.fork?.exists ? jf.fork.behind ?? 0 : null,
     dirty: jf?.dirty ?? null, pushed: Boolean(jf?.fork?.exists), orgBranch: Boolean(jf?.org?.exists),
     pr1, pr2,
+    // The hotfix lane (lib/lane.js): PR #2 is the one into main, and its merge puts the work in main.
+    hotfix,
     // A new round: PR #2 and #3 are not started this round, whatever status.json recorded for the last one.
     newRound,
   };

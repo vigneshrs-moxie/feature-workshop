@@ -12,6 +12,10 @@
 //   pr2-merged  the same for PR #2 (at pr2)        → "PR #n is merged: tell the Foreman?" (yes
 //               tells it, so it carries on instead of asking you to merge; 2026-10-22)
 //
+// A job in the hotfix lane (lib/lane.js; its flow lane says hotfix): PR #2 goes into main, with the
+// hotfix template, once the fix was tried on the org branch's preview ("Open PR #2 into main?"), and
+// nobody else reviews it: while it is open the one nudge is "Merge PR #2 into main on GitHub".
+//
 // The dashboard never merges or approves anything itself: a link nudge opens GitHub; an ask nudge
 // sends one sentence to the job's Foreman, which does the git work as the skill's pr2 stage does.
 // `afterLine` marks a nudge on a job past your finish line: the Desk lists those under a quieter
@@ -28,6 +32,8 @@ export const NUDGE_IDS = ['pr1-merge', 'pr2-open', 'pr2-review', 'pr2-changes', 
 export const ROUND_COVERS = ['pr1-merge', 'pr2-review', 'pr2-changes', 'pr2-merge'];
 /** The ask nudges' fixed sentences (the job page's PR lines send the same words: lib/pr-lines.js). */
 export const PR2_OPEN_SENTENCE = 'Please open PR #2 (org branch → staging).';
+/** The hotfix lane's PR #2 (lib/lane.js): into main, never staging. */
+export const PR2_HOTFIX_OPEN_SENTENCE = 'Please open PR #2 (org hotfix branch → main) with the hotfix PR template, once the fix was tested on my computer and on the org branch’s Vercel preview.';
 export const PR2_REVIEW_SENTENCE = 'Please request Raj’s review on PR #2.';
 
 const prState = (p) => String(p?.state ?? '').toLowerCase();
@@ -77,6 +83,7 @@ export function nudgesFor(card, lane, { finishLine, dismissed = [], sent = [], i
   const afterLine = Boolean(finish?.reached);
   const out = [];
   const add = (id, kind, title, text, extra) => out.push({ id, kind, title, text, link: null, action: null, ...extra, afterLine });
+  const hotfix = lane?.hotfix === true;
 
   // Merged on GitHub while the Foreman, still at that PR's stage, has it as not merged yet.
   const unseen = (n, p) => isMerged(p) && card.stage === `pr${n}` && lane?.[`pr${n}`] === p
@@ -94,11 +101,22 @@ export function nudgesFor(card, lane, { finishLine, dismissed = [], sent = [], i
       `PR #1${num(pr1)} is open from your fork to the Moxie branch. Read it over and merge it there; merges stay yours.${checks}`,
       { link: pr1.url ?? null });
   } else if (isMerged(pr1) && !unseen(1, pr1) && pr2 === null && !pastStage(card.stage, 'pr2') && (lane?.position ?? 'org') === 'org') {
-    add('pr2-open', 'ask', 'Open PR #2 to staging?',
-      'PR #1 is merged: your work is on the Moxie branch. Yes asks the Foreman to open PR #2 (Moxie branch → staging).',
-      { action: { send: PR2_OPEN_SENTENCE } });
+    if (hotfix) {
+      add('pr2-open', 'ask', 'Open PR #2 into main?',
+        'PR #1 is merged: the hotfix is on the Moxie hotfix branch. Try it on that branch’s Vercel preview first; then yes asks the Foreman to open PR #2 (Moxie hotfix branch → main) with the hotfix template.',
+        { action: { send: PR2_HOTFIX_OPEN_SENTENCE } });
+    } else {
+      add('pr2-open', 'ask', 'Open PR #2 to staging?',
+        'PR #1 is merged: your work is on the Moxie branch. Yes asks the Foreman to open PR #2 (Moxie branch → staging).',
+        { action: { send: PR2_OPEN_SENTENCE } });
+    }
   }
-  if (isOpen(pr2)) {
+  if (isOpen(pr2) && hotfix) {
+    const checks = pr2.checks === 'failing' ? ' Its checks are failing.' : '';
+    add('pr2-merge', 'link', 'Merge PR #2 into main on GitHub',
+      `PR #2${num(pr2)} takes the hotfix into main. Merge it there yourself; a bot brings main back into staging afterwards.${checks}`,
+      { link: pr2.url ?? null });
+  } else if (isOpen(pr2)) {
     if (pr2.review === 'approved') {
       add('pr2-merge', 'link', 'Merge PR #2 on GitHub',
         `Raj approved PR #2${num(pr2)}. Merge it on GitHub; the work lands in staging.`,

@@ -96,3 +96,16 @@ test('finish line: an unknown setting reads as the default, and a lane without `
   assert.equal(finishLineReached(card(), { position: 'staging', pr1: null, pr2: null }, 'staging').reached, true);
   assert.equal(finishLineReached(undefined, undefined, undefined).reached, false);
 });
+
+test('finish line: a hotfix whose PR #2 into main merged is in main, and the staging line is met too', () => {
+  const merged = '2026-12-01T10:00:00.000Z';
+  const hot = { slug: 'h', position: 'main', reached: 4, hotfix: true, pr1: { number: 1, state: 'merged', mergedAt: MERGED_1 }, pr2: { number: 2, state: 'merged', mergedAt: merged } };
+  for (const setting of ['pr1-open', 'pr1-merged', 'staging', 'main']) assert.equal(finishLineReached(card(), hot, setting).reached, true, setting);
+  assert.equal(finishLineReached(card(), hot, 'main').landed, 'main');
+  assert.equal(finishLineReached(card(), hot, 'main').at, merged, 'a hotfix got to main when its PR #2 merged');
+  assert.equal(finishLineReached(card(), hot, 'staging').by, 'staging');
+  // PR #2 into main still open: on the org branch, nothing landed.
+  const open = { ...hot, position: 'org', reached: 2, pr2: { number: 2, state: 'open' } };
+  assert.equal(finishLineReached(card(), open, 'staging').reached, false);
+  assert.equal(finishLineReached(card(), open, 'staging').landed, null);
+});

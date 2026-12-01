@@ -35,6 +35,9 @@ const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 const SHA = /^[0-9a-f]{40}$/;
 // As auto-rules.js has them: branches that are never a job's, and a name git may read as a commit.
 const PROTECTED = /^(main|master|staging|stage|production|prod|develop|development|trunk|release([/-].*)?|releases\/.*|hotfix\/.*)$/i;
+// The job's own hotfix branch (lib/lane.js): hotfix/<its slug>, orbit-<n>-<title> as Starbase names it. Any other hotfix/
+// name stays protected (as auto-rules.js has it).
+const OWN_HOTFIX = /^hotfix\/[a-z]+-\d+(?:-[a-z0-9]+)*$/;
 const COMMIT_NAME = /^[0-9a-f]{40}$/i;
 
 const MAC = process.platform === 'darwin';
@@ -56,12 +59,16 @@ function gitEnv() {
   return { ...env, GIT_TERMINAL_PROMPT: '0', ...(env.GIT_SSH_COMMAND ? {} : { GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' }) };
 }
 
-/** Is this a name for a job's branch: a plain one, never a protected one, HEAD, a full ref, a commit's, or one that starts with a remote's name? */
-export function isJobBranch(branch, remotes = []) {
+/**
+ * Is this a name for a job's branch: a plain one, never a protected one, HEAD, a full ref, a commit's, or one that starts with a
+ * remote's name? slug: the job's own; its hotfix branch hotfix/<slug> (lib/lane.js) is a job's branch, no other hotfix/ name is.
+ */
+export function isJobBranch(branch, remotes = [], { slug = null } = {}) {
   const b = typeof branch === 'string' ? branch : '';
   if (!/^[A-Za-z0-9][\w./-]{0,199}$/.test(b) || b.includes('..') || b.includes('//') || b.endsWith('/') || b.endsWith('.')) return false;
   if (b.split('/').some((x) => x.startsWith('.') || x.endsWith('.lock')) || b === 'HEAD' || b.startsWith('refs/')) return false;
-  if (PROTECTED.test(b) || NEVER_JOB_BRANCH.test(b) || COMMIT_NAME.test(b)) return false;
+  const ownHotfix = typeof slug === 'string' && Boolean(slug) && OWN_HOTFIX.test(b) && b === `hotfix/${slug}`;
+  if ((PROTECTED.test(b) && !ownHotfix) || NEVER_JOB_BRANCH.test(b) || COMMIT_NAME.test(b)) return false;
   return !(b.includes('/') && ['origin', ...ORG_REMOTES, ...remotes].includes(b.split('/')[0]));
 }
 
@@ -163,7 +170,7 @@ export async function makeAutoWorktree({ repo, slug, branch, orgRemote, orgRepo,
   if (typeof repo !== 'string' || !path.isAbsolute(repo)) fail('The job\'s repository is not known, so its worktree can\'t be made.');
   if (typeof slug !== 'string' || !NAME.test(slug)) fail('The job\'s name can\'t be used for a worktree\'s folder.');
   if (typeof orgRemote !== 'string' || !NAME.test(orgRemote) || typeof orgRepo !== 'string' || !REPO.test(orgRepo)) fail('This repository has no org remote on GitHub that Starbase knows, so the job\'s worktree and its org branch can\'t be made.');
-  if (!isJobBranch(branch, [orgRemote])) fail(`"${String(branch).slice(0, 60)}" is not a name for a job's branch.`);
+  if (!isJobBranch(branch, [orgRemote], { slug })) fail(`"${String(branch).slice(0, 60)}" is not a name for a job's branch.`);
   if (typeof profileWorktree !== 'string' || !path.isAbsolute(profileWorktree)) fail('Where the job\'s worktree goes is not known.');
   if (typeof gh !== 'function') fail('GitHub can\'t be asked from here, so the org branch can\'t be made.');
 

@@ -247,3 +247,25 @@ test('Phase 4: gh’s own offline words get the friendly line', async () => {
   const { githubProblem } = await import('../lib/flow.js');
   assert.equal(githubProblem('error connecting to api.github.com').words, 'GitHub didn’t answer. The network looks down: it tries again by itself.');
 });
+
+test('flow: a hotfix lane job skips staging: its PR #2 is the one into main, and that merge puts it in main', () => {
+  const rf = (prs = [], extra = {}) => ({ org: { slug: 'org/app' }, fork: { owner: 'me' }, staging: { ref: 'moxie/staging' }, prs, inMain: {}, ...extra });
+  const pr = (number, base, state, extra = {}) => ({ number, head: 'hotfix/orbit-9-x', base, state, headOwner: base === 'hotfix/orbit-9-x' ? 'me' : 'org', ...extra });
+  const jf = (extra = {}) => ({ branch: 'hotfix/orbit-9-x', fork: { exists: true, ahead: 0, behind: 0 }, org: { exists: false }, ...extra });
+  const at = (prs) => laneOf({ slug: 'x' }, jf(), rf(prs));
+  assert.equal(at([]).hotfix, true);
+  assert.equal(at([pr(1, 'hotfix/orbit-9-x', 'merged')]).position, 'org');
+  const open = at([pr(1, 'hotfix/orbit-9-x', 'merged'), pr(2, 'main', 'open')]);
+  assert.equal(open.position, 'org');
+  assert.equal(open.pr2.number, 2, 'PR #2 is the one into main');
+  const merged = at([pr(1, 'hotfix/orbit-9-x', 'merged'), pr(2, 'main', 'merged', { mergeCommit: 'm', mergedAt: '2026-12-01T10:00:00Z' })]);
+  assert.equal(merged.position, 'main');
+  assert.equal(merged.reached, 4);
+  // A PR of the hotfix branch into staging is not its PR #2.
+  assert.equal(at([pr(1, 'hotfix/orbit-9-x', 'merged'), pr(3, 'staging', 'merged', { mergeCommit: 's' })]).pr2, null);
+  // A release-lane job is as before: a PR into main is not its PR #2 while the repo has staging.
+  const release = laneOf({ slug: 'y' }, { branch: 'fix/orbit-9-x', fork: { exists: true }, org: { exists: false } }, rf([{ number: 4, head: 'fix/orbit-9-x', base: 'main', state: 'merged', headOwner: 'org' }]));
+  assert.equal(release.hotfix, false);
+  assert.equal(release.pr2, null);
+  assert.notEqual(release.position, 'main');
+});

@@ -18,14 +18,20 @@ kinds:
   hotfix: hotfix
 worktree: "../orbit-{slug}"
 
-# Fork branch, then the same-named org branch, then staging, then main (skills/orbit-ship/SKILL.md).
-# In the brackets: who reviews and who merges each one (review rounds, lib/review-round.js reads
-# them): "<who> reviews it", "<who> reviews and merges it", "<who> merges it", "you may merge it",
-# and "@login" after a name for that person's GitHub login.
+# The release lane: fork branch, then the same-named org branch, then staging, then main
+# (skills/orbit-ship/SKILL.md). In the brackets: who reviews and who merges each one (review rounds,
+# lib/review-round.js reads them): "<who> reviews it", "<who> reviews and merges it", "<who> merges
+# it", "you may merge it", and "@login" after a name for that person's GitHub login.
 prRoute:
   - "PR #1: your fork's branch into the same-named branch on moxie (you review and merge it)"
-  - "PR #2: the moxie branch into staging (Raj @rajmehta0311 reviews and merges it)"
-  - "PR #3: staging into main (the release owner reviews and merges it)"
+  - "PR #2: the moxie branch into staging (you merge it)"
+  - "PR #3: staging into main (the weekly release PR: the release bot opens it, not a job; the release owner reviews and merges it)"
+
+# The hotfix lane (lib/lane.js): a production bug of severity critical or high. Its branch is
+# hotfix/orbit-<n>-<title>, from moxie/main, and its PR #2 goes into main, never into staging.
+hotfixRoute:
+  - "PR #1: your fork's hotfix branch into the same-named hotfix branch on moxie (you review and merge it)"
+  - "PR #2: the moxie hotfix branch into main (with the hotfix template, once it was tested on your computer and on the branch's preview; you merge it)"
 
 # Changes here raise the review level to at least the one given (as lib/level-rules.js does today).
 riskFloors:
@@ -85,13 +91,21 @@ How work is done in Orbit, for the app and for people reading this.
 - **Remotes.** `origin` is your fork; `moxie` is the org repository, which is never pushed to. Work
   starts from the latest `moxie/main`.
 - **A job from a ticket** is called `orbit-<number>-<short title>`. Its branch is
-  `feature/<that name>`, or `fix/<that name>` for a bug, with the same name in the fork and the org.
-  Its worktree is the folder `orbit-<that name>` next to your main checkout.
-- **Pull requests** go from your fork's branch to the org branch of the same name (PR #1), then to
-  `staging` (PR #2), then `staging` to `main` (PR #3). `skills/orbit-ship/SKILL.md` has the details.
-- **Who reviews and merges.** You review and merge PR #1. Raj reviews PR #2 and merges it; when he
-  asks for changes, the fix goes to your fork, then by a follow-up PR #1 onto the moxie branch, and
-  he is asked again (`skills/orbit-ship/review-rounds.md`). The release owner reviews and merges PR #3.
+  `feature/<that name>`, or `fix/<that name>` for a bug, or `hotfix/<that name>` for a bug in the
+  hotfix lane, with the same name in the fork and the org. Its worktree is the folder
+  `orbit-<that name>` next to your main checkout.
+- **Pull requests (the release lane)** go from your fork's branch to the org branch of the same name
+  (PR #1), then to `staging` (PR #2). The weekly release PR, `staging` into `main` (PR #3), is opened
+  by the release bot; it is not part of a job. `skills/orbit-ship/SKILL.md` has the details.
+- **The hotfix lane.** A production bug of severity critical or high (Starbase reads the ticket's
+  severity when the job starts, or you pick the lane in New job) gets a `hotfix/` branch from
+  `moxie/main`. PR #1 goes from your fork's hotfix branch to the same-named org hotfix branch; PR #2
+  goes from that branch into `main`, with the hotfix PR template, once the fix was tested on your
+  computer and then on the org branch's Vercel preview. A bot brings `main` back into `staging`
+  afterwards. A bug that exists only on staging is never a hotfix. CI only lets `hotfix/*` (and
+  `staging`) into `main`, so the branch name must start with `hotfix/`.
+- **Who reviews and merges.** You review and merge PR #1, and you merge PR #2 yourself in either
+  lane: no one else's approval is needed. The release owner reviews and merges the weekly release PR.
 - **Try it on your computer** runs the app in `app/` on its own port from 3001 to 3099, with
   `app/.env.local` copied from your main checkout, pointed at that port and with sign-in skipped
   (`DEV_BYPASS_AUTH=true`). The app only listens on this computer.
