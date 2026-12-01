@@ -1,0 +1,68 @@
+// The lane a job's work takes to main (lib/lane.js): release, or hotfix for an urgent production bug.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { LANES, LANE_CHOICES, laneFor, laneLine, laneDecidedOf, laneChoiceOf } from '../lib/lane.js';
+
+test('lane: the lists', () => {
+  assert.deepEqual(LANES, ['release', 'hotfix']);
+  assert.deepEqual(LANE_CHOICES, ['auto', 'release', 'hotfix']);
+  assert.equal(laneChoiceOf('hotfix'), 'hotfix');
+  assert.equal(laneChoiceOf('main'), 'auto');
+  assert.equal(laneChoiceOf(undefined), 'auto');
+});
+
+test('lane: auto puts a critical or high bug in the hotfix lane, by its severity', () => {
+  for (const severity of ['critical', 'high']) {
+    const d = laneFor({ kind: 'bug', severity, choice: 'auto' });
+    assert.deepEqual(d, { lane: 'hotfix', by: 'severity', why: `ticket severity is ${severity}` });
+  }
+});
+
+test('lane: auto keeps a medium or low bug, and one with no severity, in the release lane', () => {
+  assert.deepEqual(laneFor({ kind: 'bug', severity: 'medium' }), { lane: 'release', by: 'severity', why: 'ticket severity is medium' });
+  assert.deepEqual(laneFor({ kind: 'bug', severity: 'low' }), { lane: 'release', by: 'severity', why: 'ticket severity is low' });
+  for (const severity of [null, undefined, '', 'URGENT', 3]) {
+    const d = laneFor({ kind: 'bug', severity });
+    assert.equal(d.lane, 'release');
+    assert.equal(d.by, 'default');
+    assert.match(d.why, /not known/);
+  }
+});
+
+test('lane: a feature is always release, even when it asks for hotfix', () => {
+  assert.equal(laneFor({ kind: 'feature', severity: 'critical' }).lane, 'release');
+  const asked = laneFor({ kind: 'feature', severity: 'critical', choice: 'hotfix' });
+  assert.equal(asked.lane, 'release');
+  assert.equal(asked.by, 'you');
+  assert.match(asked.why, /feature never goes in the hotfix lane/);
+});
+
+test('lane: your choice wins over the severity on a bug', () => {
+  assert.deepEqual(laneFor({ kind: 'bug', severity: 'low', choice: 'hotfix' }), { lane: 'hotfix', by: 'you', why: 'you chose the hotfix lane' });
+  assert.deepEqual(laneFor({ kind: 'bug', severity: 'critical', choice: 'release' }), { lane: 'release', by: 'you', why: 'you chose the release lane' });
+  // Orbit down: severity unknown, the start asked for hotfix.
+  assert.equal(laneFor({ kind: 'bug', severity: null, choice: 'hotfix' }).lane, 'hotfix');
+  // Anything else as a choice reads as auto.
+  assert.equal(laneFor({ kind: 'bug', severity: 'high', choice: 'sideways' }).lane, 'hotfix');
+});
+
+test('lane: the Foreman’s line', () => {
+  const hot = laneLine(laneFor({ kind: 'bug', severity: 'high' }), 'hotfix/orbit-12-dial-drops');
+  assert.match(hot, /^Lane: hotfix \(ticket severity is high\)\. Branch hotfix\/orbit-12-dial-drops, from moxie\/main\./);
+  assert.match(hot, /Vercel preview/);
+  assert.match(hot, /PR #2 goes into main with the hotfix template, never into staging/);
+  assert.match(hot, /exists only on staging it is not a hotfix: stop and ask/);
+  assert.equal(laneLine(laneFor({ kind: 'feature' })), 'Lane: release. PR #2 goes into staging; the Monday release takes it to main.');
+  assert.match(laneLine(laneFor({ kind: 'bug', choice: 'release' })), /^Lane: release \(you chose the release lane\)\./);
+  assert.equal(laneLine(null), null);
+  assert.equal(laneLine({ lane: 'sideways' }), null);
+});
+
+test('lane: a decided lane read back from options.json', () => {
+  assert.deepEqual(laneDecidedOf({ lane: 'hotfix', by: 'severity', why: 'ticket severity is high' }), { lane: 'hotfix', by: 'severity', why: 'ticket severity is high' });
+  assert.deepEqual(laneDecidedOf({ lane: 'release', by: 'someone' }), { lane: 'release', by: 'default', why: '' });
+  assert.equal(laneDecidedOf({ lane: 'main' }), null);
+  assert.equal(laneDecidedOf('hotfix'), null);
+  assert.equal(laneDecidedOf(null), null);
+});
