@@ -16,7 +16,8 @@
 //   laneReason   string | null: the lane's own sentence
 //   stateLine    string: the one line shown when nothing waits for him
 //   facts        { level: number | null, repo: string | null, branch: string | null, cost: number, model: string | null,
-//                  hotfix: { why } | null (the hotfix lane, lib/lane.js: the header's "Hotfix" chip) }
+//                  hotfix: { why } | null (the hotfix lane, lib/lane.js: the header's "Hotfix" chip),
+//                  laneUnsure: boolean (a bug in the release lane only because its severity could not be read) }
 //   auto         the card's Auto with its tag and what it decided (runner jobDetail `auto`), or null
 //   run          null | { id, status, startedAt, lastAction }: the job's newest run (Stop needs its id)
 //   drive        { mode: 'none' | 'workshop' | 'running' | 'terminal' | 'terminal-open' }
@@ -760,6 +761,7 @@ export function buildJobPage(facts) {
       cost: Number(card.cost?.totalUsd) || 0,
       model,
       hotfix: card.hotfix && typeof card.hotfix.why === 'string' ? { why: card.hotfix.why } : null,
+      laneUnsure: card.laneUnsure === true,
     },
     auto: detail.auto ?? card.auto ?? null,
     run: pick(detail.run, ['id', 'status', 'startedAt', 'lastAction']),

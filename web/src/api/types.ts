@@ -156,6 +156,8 @@ export interface Job {
   level?: LevelNumber | null;
   /** The hotfix lane (dashboard/lib/lane.js): why the job is in it, for its "Hotfix" chip; null or absent in the release lane. */
   hotfix?: JobHotfix | null;
+  /** A bug job in the release lane only because its ticket's severity could not be read (dashboard/lib/lane.js laneUnsure). */
+  laneUnsure?: boolean;
   /** The Foreman's suggested level and its one-line reason (status.json, with its first brief). */
   suggestedLevel?: LevelNumber | null;
   levelReason?: string | null;

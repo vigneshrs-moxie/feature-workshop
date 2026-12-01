@@ -1,7 +1,7 @@
 // The hotfix lane's chip (dashboard/lib/lane.js): a word and why in its title; nothing in the release lane.
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { HotfixChip, hotfixTitle } from './HotfixChip';
+import { HotfixChip, LANE_UNSURE_TITLE, hotfixTitle } from './HotfixChip';
 
 describe('HotfixChip', () => {
   it('says Hotfix, with why and where PR #2 goes in its title', () => {
@@ -14,5 +14,10 @@ describe('HotfixChip', () => {
   it('shows nothing for a job in the release lane', () => {
     const { container } = render(<><HotfixChip hotfix={null} /><HotfixChip /></>);
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it('says "Lane unsure" in words for a bug whose severity could not be read, with why in its title', () => {
+    render(<HotfixChip hotfix={null} unsure />);
+    expect(screen.getByText('Lane unsure')).toHaveAttribute('title', LANE_UNSURE_TITLE);
   });
 });

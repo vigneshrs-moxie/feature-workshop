@@ -296,7 +296,7 @@ export function JobHeader({ job, branch, dir, policyOverride, run, worktree, det
         <ForemanFace job={job} usage={usage} />
         <h2 className="pane-title job-title">{job.title || job.slug}</h2>
         <LevelChip job={job} ready={detailLoaded} />
-        <HotfixChip hotfix={job.hotfix} />
+        <HotfixChip hotfix={job.hotfix} unsure={job.laneUnsure === true} />
         <JobMenu job={job} dir={dir} policyOverride={policyOverride} run={run} worktree={worktree} started={started} />
       </div>
       {/* Play: the trail (the stages as a path, who is on the current one, and what happens next). */}

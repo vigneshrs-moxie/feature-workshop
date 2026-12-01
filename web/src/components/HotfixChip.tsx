@@ -5,7 +5,11 @@ import { Chip } from './Chip';
 /** The chip's title: why the job is in the hotfix lane, and what that means for its PR #2. */
 export const hotfixTitle = (why: string) => `Hotfix lane: ${why}. Its PR #2 goes into main, not staging; a bot brings main back into staging afterwards.`;
 
-export function HotfixChip({ hotfix }: { hotfix?: { why: string } | null }) {
-  if (!hotfix) return null;
+/** The "Lane unsure" hint's title: a bug put in the release lane because its ticket's severity could not be read. */
+export const LANE_UNSURE_TITLE = 'Release lane, because the ticket’s severity could not be read when the job started. If this is a critical or high production bug, it belongs in the hotfix lane: tell the Foreman before its branch is made.';
+
+/** unsure: a bug job in the release lane only because its severity could not be read: a small "Lane unsure" in words. */
+export function HotfixChip({ hotfix, unsure = false }: { hotfix?: { why: string } | null; unsure?: boolean }) {
+  if (!hotfix) return unsure ? <span className="lane-unsure" title={LANE_UNSURE_TITLE}>Lane unsure</span> : null;
   return <Chip tone="warn" icon="flame" className="hotfix-chip" title={hotfixTitle(hotfix.why)}>Hotfix</Chip>;
 }

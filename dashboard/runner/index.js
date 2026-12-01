@@ -1215,6 +1215,9 @@ export async function createRunner(config) {
       level: f.level, suggestedLevel: f.suggestedLevel, levelReason: f.levelReason, rulesLevel: f.rulesLevel,
       // The hotfix lane (lib/lane.js): { why } for a job in it (the "Hotfix" chip), else null.
       hotfix: hotfixView(f.options, f.locate?.branchGuessed ? null : f.branch),
+      // A bug job put in the release lane only because its ticket's severity could not be read (lib/lane.js laneUnsure):
+      // a small "Lane unsure" where the Hotfix chip goes.
+      ...(laneUnsure(f.options?.lane_decided, f.kind) ? { laneUnsure: true } : {}),
       // A stack suggested in the first brief (packet K2): the Job page offers "Run as a stack instead".
       stackSuggested: f.stackSuggested ?? null,
       // A gate left waiting past the parking time: still Needs you, with a "parked" chip.

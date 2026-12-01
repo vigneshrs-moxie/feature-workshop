@@ -388,7 +388,7 @@ test('the payload carries the facts the page needs, and the fields later tasks f
   assert.equal(p.keyUrl, 'https://orbit.example.com/admin/feedback/ORBIT-901');
   assert.equal(p.title, 'Widget export');
   assert.equal(p.kind, 'feature');
-  assert.deepEqual(p.facts, { level: 2, repo: 'widgets', branch: 'feature/widget-export', cost: 12.5, model: 'Opus 5.5', hotfix: null });
+  assert.deepEqual(p.facts, { level: 2, repo: 'widgets', branch: 'feature/widget-export', cost: 12.5, model: 'Opus 5.5', hotfix: null, laneUnsure: false });
   assert.deepEqual(p.auto, { on: true, tag: 'auto', decided: ['a', 'b'] });
   assert.deepEqual(p.run, { id: 'r9', status: 'done', startedAt: T(8), lastAction: 'Wrote the brief' });
   assert.deepEqual(p.drive, { mode: 'terminal-open' });
@@ -708,4 +708,10 @@ test('the hotfix lane: the payload says why, for the header’s Hotfix chip; not
   assert.equal(buildJobPage(f).facts.hotfix, null);
   f.card.hotfix = { why: 7 };
   assert.equal(buildJobPage(f).facts.hotfix, null);
+  // A bug whose severity could not be read: "Lane unsure", only when the card says so.
+  assert.equal(buildJobPage(f).facts.laneUnsure, false);
+  f.card.laneUnsure = true;
+  assert.equal(buildJobPage(f).facts.laneUnsure, true);
+  f.card.laneUnsure = 'yes';
+  assert.equal(buildJobPage(f).facts.laneUnsure, false);
 });

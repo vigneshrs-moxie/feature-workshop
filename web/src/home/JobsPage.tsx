@@ -207,7 +207,7 @@ const JobCard = memo(function JobCard({ job, now, play, review, full, onPeek, pe
         : job.laneReason && <span className="job-card-reason">{job.laneReason}</span>}
       <div className="job-card-foot">
         <Chip tone={chipTone(lane, chip.word)} icon={chip.icon} className={`state-chip is-${lane}`}>{chip.word}</Chip>
-        <HotfixChip hotfix={job.hotfix} />
+        <HotfixChip hotfix={job.hotfix} unsure={job.laneUnsure === true} />
         <WhatAutoDecided slug={job.slug} auto={job.auto} />
         <span className="job-card-end">
           {t && <span className="muted job-card-time">{relativeTime(t, now)}</span>}

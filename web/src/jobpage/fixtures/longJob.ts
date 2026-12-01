@@ -44,7 +44,8 @@ export const longJob: LongJobFixture = {
       "branch": "feature/crew-schedule-export",
       "cost": 96.4,
       "model": "Opus 5.5",
-      "hotfix": null
+      "hotfix": null,
+      "laneUnsure": false
     },
     "auto": {
       "on": false,
